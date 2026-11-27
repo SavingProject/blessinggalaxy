@@ -1,0 +1,3135 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  KeyRound,
+  Lock,
+  Network,
+  Coins,
+  UserCheck,
+  ShieldCheck,
+  Plus,
+  Trash2,
+  Save,
+  LogOut,
+  ArrowLeft,
+  CheckCircle2,
+  AlertTriangle,
+  Bot,
+  CheckSquare,
+  Pencil,
+  Wallet,
+  RefreshCw,
+  Copy,
+  Check,
+  ExternalLink,
+  Image as ImageIcon,
+  Type,
+} from 'lucide-react';
+import {
+  ADMIN_DASHBOARD_DEFAULT_FONT_SIZE,
+  ADMIN_DASHBOARD_MAX_FONT_SIZE,
+  ADMIN_DASHBOARD_MIN_FONT_SIZE,
+  AdminBlockchainDashboardConfig,
+  AdminBlockchainNetworkItem,
+  AdminExchangeTokenItem,
+  AdminRenderFpsOption,
+  ALLOWED_RENDER_FPS_OPTIONS,
+  BLOCK_TO_WBLESS_SELL_RATE,
+  clampAdminDashboardFontSize,
+  DEFAULT_MIN_BLOCK_TO_TOKEN_SWAP,
+  DEFAULT_MIN_TOKEN_TO_BLOCK_SWAP,
+  DEFAULT_RENDER_FPS,
+  DEFAULT_TEST_MODE_BOT_DIFFICULTY,
+  DEFAULT_TEST_MODE_ENABLED,
+  DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED,
+  normalizeAdminBlockchainConfig,
+  normalizeAdminRenderFps,
+  normalizeTestModeBotDifficulty,
+  SERVER_SIMULATION_TICK_RATE_HZ,
+  TestModeBotDifficulty,
+  WBLESS_TO_BLOCK_BUY_RATE,
+  GalaxyZoneSummary,
+  TOTAL_GALAXY_ZONES,
+} from '../game/rules';
+import { DynamicAssetIcon } from './DynamicAssetIcon';
+
+const ADMIN_SESSION_STORAGE_KEY = 'bless_galaxy_single_admin_token_v1';
+const ADMIN_FONT_SIZE_STORAGE_KEY = 'bless_galaxy_admin_font_size_v1';
+
+interface AdminGameWalletTokenBalance {
+  tokenId: string;
+  name: string;
+  symbol: string;
+  contractAddress: string;
+  decimals: number;
+  isNativeCurrency: boolean;
+  iconUrl: string;
+  enabledForUsers: boolean;
+  balance: number | null;
+  synced: boolean;
+}
+
+interface AdminGameWalletNetworkBalance {
+  networkId: string;
+  networkName: string;
+  chainId: number;
+  currencySymbol: string;
+  currencyDecimals: number;
+  rpcUrl: string;
+  blockExplorerUrl: string;
+  iconUrl: string;
+  enabledForUsers: boolean;
+  nativeBalance: number | null;
+  rpcReachable: boolean;
+  tokens: AdminGameWalletTokenBalance[];
+}
+
+export interface AdminDashboardPageProps {
+  onEnterZoneObserver?: (zoneId: number) => void;
+}
+
+export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
+  onEnterZoneObserver,
+}) => {
+  const [loading, setLoading] = useState(true);
+  const [hasPasswordSet, setHasPasswordSet] = useState(false);
+  const [adminUsername, setAdminUsername] = useState('admin');
+  const [sessionToken, setSessionToken] = useState<string | null>(() => {
+    try {
+      return sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  });
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+
+  // Login / First-time key setup form
+  const [passwordInput, setPasswordInput] = useState('');
+  const [initialUsernameInput, setInitialUsernameInput] = useState('admin');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+
+  // Dashboard state
+  const [config, setConfig] = useState<AdminBlockchainDashboardConfig | null>(null);
+  const [newUsernameInput, setNewUsernameInput] = useState('');
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [savingBusy, setSavingBusy] = useState(false);
+
+  // Control de tamaño de letra del dashboard de admin (mínimo 11, máximo 17)
+  const [adminFontSize, setAdminFontSize] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(ADMIN_FONT_SIZE_STORAGE_KEY));
+      if (Number.isFinite(saved) && saved > 0) {
+        return clampAdminDashboardFontSize(saved);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return ADMIN_DASHBOARD_DEFAULT_FONT_SIZE;
+  });
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const originalRootFontSize = document.documentElement.style.fontSize;
+    return () => {
+      document.documentElement.style.fontSize = originalRootFontSize;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.style.fontSize = `${adminFontSize}px`;
+    try {
+      localStorage.setItem(ADMIN_FONT_SIZE_STORAGE_KEY, String(adminFontSize));
+    } catch {
+      // ignore storage errors
+    }
+  }, [adminFontSize]);
+
+  // Supervisión de la Wallet del Juego (Fondo Común del Sistema)
+  const [gameWalletAddress, setGameWalletAddress] = useState<string>('');
+  const [gameWalletBalances, setGameWalletBalances] = useState<AdminGameWalletNetworkBalance[]>([]);
+  const [gameWalletCheckedAt, setGameWalletCheckedAt] = useState<number | null>(null);
+  const [gameWalletLoading, setGameWalletLoading] = useState<boolean>(false);
+  const [gameWalletError, setGameWalletError] = useState<string | null>(null);
+  const [gameWalletNetworkFilter, setGameWalletNetworkFilter] = useState<string>('all');
+  const [copiedGameWalletAddr, setCopiedGameWalletAddr] = useState<boolean>(false);
+
+  // Supervisión y Observación en Vivo de las 8 Zonas Galácticas (Modo Observador Sin Base)
+  const [zoneSummaries, setZoneSummaries] = useState<GalaxyZoneSummary[]>([]);
+  const [selectedObserverZoneId, setSelectedObserverZoneId] = useState<number>(1);
+  const [zonesLoading, setZonesLoading] = useState<boolean>(false);
+
+  // Network editor state
+  const [editingNetwork, setEditingNetwork] = useState<AdminBlockchainNetworkItem | null>(null);
+  const [isAddingNewNetwork, setIsAddingNewNetwork] = useState(false);
+  const [newNetName, setNewNetName] = useState('');
+  const [newNetChainId, setNewNetChainId] = useState('');
+  const [newNetRpcUrl, setNewNetRpcUrl] = useState('');
+  const [newNetSymbol, setNewNetSymbol] = useState('BLESS');
+  const [newNetExplorer, setNewNetExplorer] = useState('');
+  const [newNetIconUrl, setNewNetIconUrl] = useState('');
+
+  // Token / Native Currency mode & Minimum Swap amounts editor state
+  const [useNativeCurrencyOnly, setUseNativeCurrencyOnly] = useState(false);
+  const [tokenContractAddress, setTokenContractAddress] = useState('');
+  const [tokenSymbol, setTokenSymbol] = useState('WBLESS');
+  const [tokenDecimals, setTokenDecimals] = useState(18);
+  const [minBlockToTokenSwap, setMinBlockToTokenSwap] = useState<number>(
+    DEFAULT_MIN_BLOCK_TO_TOKEN_SWAP
+  );
+  const [minTokenToBlockSwap, setMinTokenToBlockSwap] = useState<number>(
+    DEFAULT_MIN_TOKEN_TO_BLOCK_SWAP
+  );
+  const [testModeEnabled, setTestModeEnabled] = useState<boolean>(DEFAULT_TEST_MODE_ENABLED);
+  const [testModeBotDifficulty, setTestModeBotDifficulty] = useState<TestModeBotDifficulty>(
+    DEFAULT_TEST_MODE_BOT_DIFFICULTY
+  );
+  const [renderFps, setRenderFps] = useState<AdminRenderFpsOption>(DEFAULT_RENDER_FPS);
+  const [wsShipDeltaOnlyEnabled, setWsShipDeltaOnlyEnabled] = useState<boolean>(
+    DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED
+  );
+
+  // Estado para el Gestor Multi-Red / Multi-Token del Exchange y Checklists de usuarios
+  const [tokenList, setTokenList] = useState<AdminExchangeTokenItem[]>([]);
+  const [networksEnabledDraft, setNetworksEnabledDraft] = useState<Record<string, boolean>>({});
+  const [tokensEnabledDraft, setTokensEnabledDraft] = useState<Record<string, boolean>>({});
+  const [editingTokenId, setEditingTokenId] = useState<string | null>(null);
+  const [tokFormNetworkId, setTokFormNetworkId] = useState<string>('');
+  const [tokFormName, setTokFormName] = useState<string>('');
+  const [tokFormSymbol, setTokFormSymbol] = useState<string>('');
+  const [tokFormIsNative, setTokFormIsNative] = useState<boolean>(false);
+  const [tokFormContract, setTokFormContract] = useState<string>('');
+  const [tokFormDecimals, setTokFormDecimals] = useState<number>(18);
+  const [tokFormIconUrl, setTokFormIconUrl] = useState<string>('');
+  const [tokFormBlocksPerToken, setTokFormBlocksPerToken] = useState<string>(
+    String(WBLESS_TO_BLOCK_BUY_RATE)
+  );
+  const [tokFormTokensPerBlock, setTokFormTokensPerBlock] = useState<string>(
+    String(BLOCK_TO_WBLESS_SELL_RATE)
+  );
+  const [tokFormMinBlock, setTokFormMinBlock] = useState<string>(
+    String(DEFAULT_MIN_BLOCK_TO_TOKEN_SWAP)
+  );
+  const [tokFormMinToken, setTokFormMinToken] = useState<string>(
+    String(DEFAULT_MIN_TOKEN_TO_BLOCK_SWAP)
+  );
+  const [tokFormEnabledForUsers, setTokFormEnabledForUsers] = useState<boolean>(true);
+
+  const syncLocalEditorsFromConfig = (cfgRaw: AdminBlockchainDashboardConfig, uname: string) => {
+    const cfg = normalizeAdminBlockchainConfig(cfgRaw);
+    setConfig(cfg);
+    setAdminUsername(uname);
+    setNewUsernameInput(uname);
+    setUseNativeCurrencyOnly(Boolean(cfg.useNativeCurrencyOnly));
+    setTokenContractAddress(cfg.tokenContractAddress || '');
+    setTokenSymbol(cfg.tokenSymbol || 'WBLESS');
+    setTokenDecimals(cfg.tokenDecimals || 18);
+    setMinBlockToTokenSwap(
+      typeof cfg.minBlockToTokenSwap === 'number' && cfg.minBlockToTokenSwap > 0
+        ? cfg.minBlockToTokenSwap
+        : DEFAULT_MIN_BLOCK_TO_TOKEN_SWAP
+    );
+    setMinTokenToBlockSwap(
+      typeof cfg.minTokenToBlockSwap === 'number' && cfg.minTokenToBlockSwap > 0
+        ? cfg.minTokenToBlockSwap
+        : DEFAULT_MIN_TOKEN_TO_BLOCK_SWAP
+    );
+    setTestModeEnabled(
+      typeof cfg.testModeEnabled === 'boolean' ? cfg.testModeEnabled : DEFAULT_TEST_MODE_ENABLED
+    );
+    setTestModeBotDifficulty(normalizeTestModeBotDifficulty(cfg.testModeBotDifficulty));
+    setRenderFps(normalizeAdminRenderFps(cfg.renderFps));
+    setWsShipDeltaOnlyEnabled(
+      typeof cfg.wsShipDeltaOnlyEnabled === 'boolean'
+        ? cfg.wsShipDeltaOnlyEnabled
+        : DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED
+    );
+    setTokenList(cfg.tokens);
+
+    const netMap: Record<string, boolean> = {};
+    for (const net of cfg.networks) {
+      netMap[net.id] = net.enabledForUsers !== false;
+    }
+    setNetworksEnabledDraft(netMap);
+
+    const tokMap: Record<string, boolean> = {};
+    for (const tok of cfg.tokens) {
+      tokMap[tok.id] = tok.enabledForUsers !== false;
+    }
+    setTokensEnabledDraft(tokMap);
+
+    const activeNet =
+      cfg.networks.find((n) => n.id === cfg.activeNetworkId) || cfg.networks[0] || null;
+    if (activeNet) {
+      setEditingNetwork({ ...activeNet });
+      setTokFormNetworkId((prev) =>
+        prev && cfg.networks.some((n) => n.id === prev) ? prev : activeNet.id
+      );
+    }
+  };
+
+  const fetchGameWalletBalances = useCallback(
+    async (tokOverride?: string | null, networkFilterOverride?: string) => {
+      const activeSession = tokOverride ?? sessionToken;
+      if (!activeSession) return;
+      setGameWalletLoading(true);
+      setGameWalletError(null);
+      try {
+        const netFilter = typeof networkFilterOverride === 'string' ? networkFilterOverride : 'all';
+        const qs =
+          netFilter && netFilter !== 'all' ? `?networkId=${encodeURIComponent(netFilter)}` : '';
+        const res = await fetch(`/api/admin/game-wallet-balances${qs}`, {
+          headers: {
+            Authorization: `Bearer ${activeSession}`,
+          },
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          setGameWalletError(
+            data.error || 'No se pudieron consultar los saldos de la wallet del juego.'
+          );
+          return;
+        }
+        if (typeof data.walletAddress === 'string' && data.walletAddress) {
+          setGameWalletAddress(data.walletAddress);
+        }
+        if (Array.isArray(data.networks)) {
+          setGameWalletBalances(data.networks);
+        }
+        setGameWalletCheckedAt(typeof data.checkedAt === 'number' ? data.checkedAt : Date.now());
+      } catch (err) {
+        setGameWalletError(
+          (err as Error)?.message || 'Error al consultar saldos on-chain de la wallet del juego.'
+        );
+      } finally {
+        setGameWalletLoading(false);
+      }
+    },
+    [sessionToken]
+  );
+
+  const handleCopyGameWalletAddress = async () => {
+    if (!gameWalletAddress) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(gameWalletAddress);
+      }
+      setCopiedGameWalletAddr(true);
+      window.setTimeout(() => setCopiedGameWalletAddr(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const fetchAdminZoneSummaries = useCallback(async () => {
+    setZonesLoading(true);
+    try {
+      const res = await fetch('/api/state?playerId=__ADMIN_OBSERVER__&zoneId=1', {
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data?.zoneSummaries)) {
+        setZoneSummaries(data.zoneSummaries as GalaxyZoneSummary[]);
+      }
+    } catch {
+      // ignore network errors
+    } finally {
+      setZonesLoading(false);
+    }
+  }, []);
+
+  const handleLaunchZoneObserver = (zoneId: number) => {
+    const normalized = Math.max(1, Math.min(TOTAL_GALAXY_ZONES, Math.floor(zoneId || 1)));
+    setSelectedObserverZoneId(normalized);
+    if (onEnterZoneObserver) {
+      onEnterZoneObserver(normalized);
+    } else if (typeof window !== 'undefined') {
+      window.location.href = `/?adminObserveZone=${normalized}`;
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    const init = async () => {
+      setLoading(true);
+      try {
+        const statusRes = await fetch('/api/admin/status');
+        const statusData = await statusRes.json();
+        if (cancelled) return;
+        if (statusData.ok) {
+          setHasPasswordSet(Boolean(statusData.hasPasswordSet));
+          setAdminUsername(statusData.username || 'admin');
+          setInitialUsernameInput(statusData.username || 'admin');
+        }
+
+        if (sessionToken) {
+          const cfgRes = await fetch('/api/admin/config', {
+            headers: {
+              Authorization: `Bearer ${sessionToken}`,
+            },
+          });
+          if (cfgRes.ok) {
+            const cfgData = await cfgRes.json();
+            if (!cancelled && cfgData.ok && cfgData.config) {
+              setIsAuthenticated(true);
+              if (typeof cfgData.gameWalletAddress === 'string') {
+                setGameWalletAddress(cfgData.gameWalletAddress);
+              }
+              syncLocalEditorsFromConfig(cfgData.config, cfgData.username || 'admin');
+              void fetchGameWalletBalances(sessionToken, 'all');
+              void fetchAdminZoneSummaries();
+            }
+          } else {
+            sessionStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
+            setSessionToken(null);
+            setIsAuthenticated(false);
+          }
+        }
+      } catch {
+        // ignore network init errors
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    void init();
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchAdminZoneSummaries, fetchGameWalletBalances, sessionToken]);
+
+  const handleLoginOrInitialKeySetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    if (!passwordInput || passwordInput.trim().length < 4) {
+      setAuthError('La clave del administrador debe tener al menos 4 caracteres.');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          password: passwordInput.trim(),
+          username: !hasPasswordSet ? initialUsernameInput.trim() || 'admin' : undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setAuthError(data.error || 'Clave de administrador incorrecta.');
+        return;
+      }
+      try {
+        sessionStorage.setItem(ADMIN_SESSION_STORAGE_KEY, data.sessionToken);
+      } catch {
+        // ignore storage quota errors
+      }
+      setSessionToken(data.sessionToken);
+      setHasPasswordSet(true);
+      setIsAuthenticated(true);
+      setPasswordInput('');
+      if (typeof data.gameWalletAddress === 'string') {
+        setGameWalletAddress(data.gameWalletAddress);
+      }
+      syncLocalEditorsFromConfig(data.config, data.username || 'admin');
+      void fetchGameWalletBalances(data.sessionToken, 'all');
+      void fetchAdminZoneSummaries();
+      if (data.isInitialSetup) {
+        setFeedbackMsg(
+          'Clave del único administrador creada y guardada cifrada en disco correctamente.'
+        );
+      }
+    } catch (err) {
+      setAuthError((err as Error)?.message || 'Error al verificar clave de administrador.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLogout = () => {
+    try {
+      sessionStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    setSessionToken(null);
+    setIsAuthenticated(false);
+    setPasswordInput('');
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+  };
+
+  const handleSaveAdminProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sessionToken) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    const trimmedUser = newUsernameInput.trim();
+    if (trimmedUser.length < 2) {
+      setErrorMsg('El nombre de usuario del administrador debe tener al menos 2 caracteres.');
+      return;
+    }
+    setSavingBusy(true);
+    try {
+      const res = await fetch('/api/admin/profile', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          newUsername: trimmedUser,
+          newPassword: newPasswordInput.trim() ? newPasswordInput.trim() : undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(data.error || 'No se pudo actualizar el usuario administrador.');
+        return;
+      }
+      if (typeof data.sessionToken === 'string' && data.sessionToken) {
+        try {
+          sessionStorage.setItem(ADMIN_SESSION_STORAGE_KEY, data.sessionToken);
+        } catch {
+          // ignore
+        }
+        setSessionToken(data.sessionToken);
+      }
+      setAdminUsername(data.username);
+      setNewUsernameInput(data.username);
+      setNewPasswordInput('');
+      setFeedbackMsg(
+        data.message ||
+          `Nombre de usuario de administrador cambiado a "${data.username}" y cifrado en disco.`
+      );
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || 'Error al guardar perfil de administrador.');
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleSelectActiveNetwork = async (networkId: string) => {
+    if (!sessionToken || !config) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setSavingBusy(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          activeNetworkId: networkId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(data.error || 'No se pudo activar la red seleccionada.');
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      setFeedbackMsg('Red blockchain activa actualizada y cifrada en disco.');
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || 'Error al cambiar red activa.');
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleSaveEditedNetwork = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sessionToken || !editingNetwork) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setSavingBusy(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          upsertNetwork: {
+            ...editingNetwork,
+            chainId: Number(editingNetwork.chainId),
+          },
+          activeNetworkId: editingNetwork.id,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(data.error || 'No se pudo guardar la red blockchain.');
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      setFeedbackMsg(
+        `Red "${editingNetwork.networkName}" (Chain ID ${editingNetwork.chainId}) guardada cifrada en disco.`
+      );
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || 'Error al guardar la red blockchain.');
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleAddNewNetwork = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sessionToken) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    const parsedChainId = Math.floor(Number(newNetChainId));
+    if (!newNetName.trim() || !Number.isFinite(parsedChainId) || parsedChainId <= 0) {
+      setErrorMsg('Ingresa un nombre de red y un Chain ID numérico válido.');
+      return;
+    }
+    if (!newNetRpcUrl.trim()) {
+      setErrorMsg('Ingresa el RPC URL de la red blockchain.');
+      return;
+    }
+    const newId = `net-${parsedChainId}-${Date.now().toString(36)}`;
+    setSavingBusy(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          upsertNetwork: {
+            id: newId,
+            networkName: newNetName.trim(),
+            chainId: parsedChainId,
+            rpcUrl: newNetRpcUrl.trim(),
+            currencySymbol: newNetSymbol.trim() || 'ETH',
+            blockExplorerUrl: newNetExplorer.trim(),
+            iconUrl: newNetIconUrl.trim(),
+          },
+          activeNetworkId: newId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(data.error || 'No se pudo agregar la nueva red blockchain.');
+        return;
+      }
+      setIsAddingNewNetwork(false);
+      setNewNetName('');
+      setNewNetChainId('');
+      setNewNetRpcUrl('');
+      setNewNetSymbol('BLESS');
+      setNewNetExplorer('');
+      setNewNetIconUrl('');
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      setFeedbackMsg('Nueva red blockchain agregada, activada y guardada cifrada en disco.');
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || 'Error al agregar red blockchain.');
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleDeleteNetwork = async (netId: string) => {
+    if (!sessionToken || !config || config.networks.length <= 1) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setSavingBusy(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          deleteNetworkId: netId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(data.error || 'No se pudo eliminar la red.');
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      setFeedbackMsg('Red blockchain eliminada y configuración cifrada actualizada.');
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || 'Error al eliminar red.');
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleSaveTokenAndCurrencyConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sessionToken) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    const parsedMinBlock = Math.floor(Number(minBlockToTokenSwap));
+    const parsedMinToken = Number(minTokenToBlockSwap);
+    if (!Number.isFinite(parsedMinBlock) || parsedMinBlock <= 0) {
+      setErrorMsg('El mínimo de Block para intercambiar por el token debe ser mayor que 0.');
+      return;
+    }
+    if (!Number.isFinite(parsedMinToken) || parsedMinToken <= 0) {
+      setErrorMsg('El mínimo del token para intercambiar por Block debe ser mayor que 0.');
+      return;
+    }
+    setSavingBusy(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          useNativeCurrencyOnly,
+          tokenContractAddress: tokenContractAddress.trim(),
+          tokenSymbol: tokenSymbol.trim() || 'WBLESS',
+          tokenDecimals: Number(tokenDecimals) || 18,
+          minBlockToTokenSwap: parsedMinBlock,
+          minTokenToBlockSwap: parsedMinToken,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(data.error || 'No se pudo guardar la configuración del token / moneda nativa.');
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      setFeedbackMsg(
+        useNativeCurrencyOnly
+          ? `Configurado en modo SOLO MONEDA NATIVA y mínimos de intercambio (${parsedMinBlock.toLocaleString()} Block / ${parsedMinToken} ${activeNet?.currencySymbol || 'BLESS'}) guardados cifrados en disco.`
+          : `Contrato de token (${tokenSymbol.trim()}: ${tokenContractAddress.trim()}) y mínimos de intercambio (${parsedMinBlock.toLocaleString()} Block / ${parsedMinToken} ${tokenSymbol.trim() || 'WBLESS'}) guardados cifrados en disco.`
+      );
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || 'Error al guardar configuración de token.');
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const resetExchangeTokenForm = (preferredNetworkId?: string) => {
+    setEditingTokenId(null);
+    setTokFormNetworkId(
+      preferredNetworkId || config?.activeNetworkId || config?.networks[0]?.id || ''
+    );
+    setTokFormName('');
+    setTokFormSymbol('');
+    setTokFormIsNative(false);
+    setTokFormContract('');
+    setTokFormDecimals(18);
+    setTokFormIconUrl('');
+    setTokFormBlocksPerToken(String(WBLESS_TO_BLOCK_BUY_RATE));
+    setTokFormTokensPerBlock(String(BLOCK_TO_WBLESS_SELL_RATE));
+    setTokFormMinBlock(String(DEFAULT_MIN_BLOCK_TO_TOKEN_SWAP));
+    setTokFormMinToken(String(DEFAULT_MIN_TOKEN_TO_BLOCK_SWAP));
+    setTokFormEnabledForUsers(true);
+  };
+
+  const handleLoadTokenIntoEditor = (tok: AdminExchangeTokenItem) => {
+    setEditingTokenId(tok.id);
+    setTokFormNetworkId(tok.networkId);
+    setTokFormName(tok.name);
+    setTokFormSymbol(tok.symbol);
+    setTokFormIsNative(Boolean(tok.isNativeCurrency));
+    setTokFormContract(tok.contractAddress || '');
+    setTokFormDecimals(tok.decimals || 18);
+    setTokFormIconUrl(tok.iconUrl || '');
+    setTokFormBlocksPerToken(String(tok.blocksPerToken));
+    setTokFormTokensPerBlock(String(tok.tokensPerBlock));
+    setTokFormMinBlock(String(tok.minBlockToTokenSwap));
+    setTokFormMinToken(String(tok.minTokenToBlockSwap));
+    setTokFormEnabledForUsers(tok.enabledForUsers !== false);
+  };
+
+  const handleSaveExchangeToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sessionToken) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+
+    const parsedBlocksPerToken = Number(tokFormBlocksPerToken);
+    const parsedTokensPerBlock = Number(tokFormTokensPerBlock);
+    const parsedMinBlock = Math.floor(Number(tokFormMinBlock));
+    const parsedMinToken = Number(tokFormMinToken);
+
+    if (!tokFormNetworkId) {
+      setErrorMsg('Selecciona la red EVM a la que pertenece el token.');
+      return;
+    }
+    if (!tokFormSymbol.trim()) {
+      setErrorMsg('Ingresa el símbolo del token (ej. WBLESS, USDT, ETH).');
+      return;
+    }
+    if (!tokFormIsNative && !tokFormContract.trim()) {
+      setErrorMsg('Ingresa la dirección del contrato ERC-20 del token (0x...).');
+      return;
+    }
+    if (!Number.isFinite(parsedBlocksPerToken) || parsedBlocksPerToken <= 0) {
+      setErrorMsg('El precio en Block por 1 Token debe ser mayor que 0.');
+      return;
+    }
+    if (!Number.isFinite(parsedTokensPerBlock) || parsedTokensPerBlock <= 0) {
+      setErrorMsg('La cantidad de Token por 1 Block debe ser mayor que 0.');
+      return;
+    }
+    if (!Number.isFinite(parsedMinBlock) || parsedMinBlock <= 0) {
+      setErrorMsg('La cantidad mínima de Block para intercambiar debe ser mayor que 0.');
+      return;
+    }
+    if (!Number.isFinite(parsedMinToken) || parsedMinToken <= 0) {
+      setErrorMsg('La cantidad mínima de Token para intercambiar debe ser mayor que 0.');
+      return;
+    }
+
+    setSavingBusy(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          upsertToken: {
+            ...(editingTokenId ? { id: editingTokenId } : {}),
+            networkId: tokFormNetworkId,
+            name: tokFormName.trim() || tokFormSymbol.trim().toUpperCase(),
+            symbol: tokFormSymbol.trim().toUpperCase(),
+            isNativeCurrency: tokFormIsNative,
+            contractAddress: tokFormIsNative ? '' : tokFormContract.trim(),
+            decimals: Number(tokFormDecimals) || 18,
+            iconUrl: tokFormIconUrl.trim(),
+            blocksPerToken: parsedBlocksPerToken,
+            tokensPerBlock: parsedTokensPerBlock,
+            minBlockToTokenSwap: parsedMinBlock,
+            minTokenToBlockSwap: parsedMinToken,
+            enabledForUsers: tokFormEnabledForUsers,
+          },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(data.error || 'No se pudo guardar el token del Exchange.');
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      const savedSymbol = tokFormSymbol.trim().toUpperCase();
+      resetExchangeTokenForm(tokFormNetworkId);
+      setFeedbackMsg(
+        `Token ${savedSymbol} guardado cifrado en disco y disponible automáticamente en el Exchange sin aviso.`
+      );
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || 'Error al guardar el token del Exchange.');
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleDeleteExchangeToken = async (tokId: string) => {
+    if (!sessionToken || tokenList.length <= 1) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setSavingBusy(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          deleteTokenId: tokId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(data.error || 'No se pudo eliminar el token.');
+        return;
+      }
+      if (editingTokenId === tokId) {
+        resetExchangeTokenForm();
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      setFeedbackMsg('Token eliminado y catálogo del Exchange actualizado en disco.');
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || 'Error al eliminar el token.');
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleSaveExchangeChecklist = async () => {
+    if (!sessionToken) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setSavingBusy(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          networksEnabledMap: networksEnabledDraft,
+          tokensEnabledMap: tokensEnabledDraft,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(data.error || 'No se pudo guardar el checklist de redes y tokens.');
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      setFeedbackMsg(
+        'Checklist de redes EVM y tokens guardado cifrado en disco. Los cambios ya están disponibles automáticamente para los usuarios sin avisar.'
+      );
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || 'Error al guardar el checklist.');
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const scrollToAdminSection = (sectionId: string) => {
+    const el = document.getElementById(sectionId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="fixed inset-0 h-screen w-screen overflow-y-auto bg-slate-950 text-slate-100 flex items-center justify-center p-6">
+        <div className="rounded-xl border border-cyan-500/30 bg-slate-900/90 px-6 py-5 text-sm text-cyan-300">
+          Verificando bóveda cifrada del Administrador (/admin)...
+        </div>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return (
+      <div
+        data-testid="admin-login-screen"
+        className="fixed inset-0 h-screen w-screen overflow-y-auto bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-4"
+      >
+        <div className="w-full max-w-md rounded-2xl border border-cyan-500/40 bg-slate-900/95 p-6 shadow-2xl my-auto">
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2.5 rounded-xl bg-cyan-500/15 border border-cyan-500/40 text-cyan-300">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div>
+                <h1 className="text-base font-bold text-white tracking-wide uppercase">
+                  Dashboard de Administrador
+                </h1>
+                <p className="text-[0.72rem] text-slate-400">
+                  Bóveda Cifrada en Disco · Único Administrador
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <div
+                data-testid="admin-login-font-size-controls"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-1.5 py-1 text-xs text-slate-200"
+                title={`Tamaño de letra (${ADMIN_DASHBOARD_MIN_FONT_SIZE}-${ADMIN_DASHBOARD_MAX_FONT_SIZE})`}
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAdminFontSize((prev) => clampAdminDashboardFontSize(prev - 1))
+                  }
+                  disabled={adminFontSize <= ADMIN_DASHBOARD_MIN_FONT_SIZE}
+                  className="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-700 disabled:opacity-40 font-bold cursor-pointer"
+                >
+                  A-
+                </button>
+                <span className="font-mono text-[0.72rem] text-cyan-300 px-0.5">
+                  {adminFontSize}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAdminFontSize((prev) => clampAdminDashboardFontSize(prev + 1))
+                  }
+                  disabled={adminFontSize >= ADMIN_DASHBOARD_MAX_FONT_SIZE}
+                  className="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-700 disabled:opacity-40 font-bold cursor-pointer"
+                >
+                  A+
+                </button>
+              </div>
+              <a
+                href="/"
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-700"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Juego
+              </a>
+            </div>
+          </div>
+
+          <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-950/25 p-3 text-xs text-amber-200">
+            {hasPasswordSet ? (
+              <span>
+                Usuario Administrador único registrado:{' '}
+                <strong className="text-white">{adminUsername}</strong>. Ingresa tu clave para
+                desbloquear el dashboard cifrado.
+              </span>
+            ) : (
+              <span>
+                <strong>Configuración Inicial del Único Administrador:</strong> Solamente puede
+                existir un único administrador. Define tu clave maestra para cifrar y bloquear el
+                dashboard en disco.
+              </span>
+            )}
+          </div>
+
+          {authError && (
+            <div className="mb-4 rounded-lg border border-rose-500/50 bg-rose-950/40 p-2.5 text-xs text-rose-200 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+              <span>{authError}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleLoginOrInitialKeySetup} className="space-y-3.5">
+            {!hasPasswordSet && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Nombre de Usuario del Único Administrador
+                </label>
+                <input
+                  type="text"
+                  data-testid="admin-initial-username-input"
+                  value={initialUsernameInput}
+                  onChange={(e) => setInitialUsernameInput(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-cyan-400 focus:outline-none"
+                  placeholder="admin"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1">
+                {hasPasswordSet
+                  ? `Clave del Administrador (${adminUsername})`
+                  : 'Definir Clave del Único Administrador'}
+              </label>
+              <div className="relative">
+                <input
+                  type="password"
+                  data-testid="admin-password-input"
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  autoFocus
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white focus:border-cyan-400 focus:outline-none"
+                  placeholder="Ingresa la clave de administrador..."
+                />
+                <KeyRound className="w-4 h-4 text-slate-500 absolute right-3 top-2.5" />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              data-testid="admin-submit-key-btn"
+              disabled={authBusy}
+              className="w-full rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 px-4 py-2.5 text-xs font-bold uppercase tracking-wider text-white transition cursor-pointer"
+            >
+              {authBusy
+                ? 'Verificando Bóveda Cifrada...'
+                : hasPasswordSet
+                ? 'Acceder al Dashboard de Admin'
+                : 'Guardar Clave y Activar Único Admin'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  const activeNet =
+    config?.networks.find((n) => n.id === config.activeNetworkId) || config?.networks[0] || null;
+
+  return (
+    <div
+      id="admin-dashboard-scroll-container"
+      data-testid="admin-dashboard-screen"
+      className="fixed inset-0 h-screen w-screen bg-slate-950 text-slate-100 p-4 md:p-8 pb-28 overflow-y-auto overflow-x-hidden overscroll-contain scroll-smooth"
+    >
+      <div id="admin-section-top" className="max-w-5xl mx-auto space-y-6 pb-16">
+        {/* Header */}
+        <div className="rounded-2xl border border-cyan-500/40 bg-slate-900/95 p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="p-3 rounded-xl bg-cyan-500/15 border border-cyan-500/40 text-cyan-300">
+              <ShieldCheck className="w-6 h-6" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h1 className="text-lg font-bold text-white uppercase tracking-wide">
+                  Panel de Control del Administrador Único
+                </h1>
+                <span className="rounded bg-emerald-500/20 border border-emerald-500/40 px-2 py-0.5 text-[0.72rem] font-semibold text-emerald-300">
+                  Cifrado en Disco (AES-256-GCM)
+                </span>
+              </div>
+              <p className="text-xs text-slate-400">
+                Administrador actual:{' '}
+                <strong className="text-cyan-300" data-testid="admin-current-username">
+                  {adminUsername}
+                </strong>{' '}
+                · Red activa:{' '}
+                <strong className="text-amber-300">
+                  {activeNet?.networkName} (Chain ID {activeNet?.chainId})
+                </strong>{' '}
+                · Modo de activo:{' '}
+                <strong className="text-emerald-300">
+                  {config?.useNativeCurrencyOnly
+                    ? `Solo Moneda Nativa (${activeNet?.currencySymbol || 'BLESS'})`
+                    : `Moneda Nativa (${activeNet?.currencySymbol || 'BLESS'}) + Token (${config?.tokenSymbol || 'WBLESS'})`}
+                </strong>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Control de Tamaño de Letra del Dashboard de Admin (mín 11 · máx 17) */}
+            <div
+              data-testid="admin-font-size-control"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-slate-950/85 px-2.5 py-1.5 text-xs text-slate-200"
+              title={`Ajustar tamaño de texto para mejor lectura (máximo ${ADMIN_DASHBOARD_MAX_FONT_SIZE})`}
+            >
+              <Type className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span className="text-[0.72rem] font-semibold text-slate-300 hidden sm:inline">
+                Letra:
+              </span>
+              <button
+                type="button"
+                data-testid="admin-font-size-decrease-btn"
+                onClick={() =>
+                  setAdminFontSize((prev) => clampAdminDashboardFontSize(prev - 1))
+                }
+                disabled={adminFontSize <= ADMIN_DASHBOARD_MIN_FONT_SIZE}
+                className="rounded border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 px-2 py-0.5 text-xs font-extrabold text-white cursor-pointer"
+                title="Disminuir tamaño de letra"
+              >
+                A-
+              </button>
+              <input
+                type="range"
+                data-testid="admin-font-size-slider"
+                min={ADMIN_DASHBOARD_MIN_FONT_SIZE}
+                max={ADMIN_DASHBOARD_MAX_FONT_SIZE}
+                step={1}
+                value={adminFontSize}
+                onChange={(e) =>
+                  setAdminFontSize(clampAdminDashboardFontSize(Number(e.target.value)))
+                }
+                aria-label="Tamaño de letra del dashboard"
+                className="w-16 accent-cyan-400 cursor-pointer"
+              />
+              <span
+                data-testid="admin-font-size-value"
+                className="font-mono text-xs font-bold text-cyan-300 min-w-[3.2rem] text-center"
+              >
+                {adminFontSize} / {ADMIN_DASHBOARD_MAX_FONT_SIZE}
+              </span>
+              <button
+                type="button"
+                data-testid="admin-font-size-increase-btn"
+                onClick={() =>
+                  setAdminFontSize((prev) => clampAdminDashboardFontSize(prev + 1))
+                }
+                disabled={adminFontSize >= ADMIN_DASHBOARD_MAX_FONT_SIZE}
+                className="rounded border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 px-2 py-0.5 text-xs font-extrabold text-white cursor-pointer"
+                title={`Aumentar tamaño de letra (máximo ${ADMIN_DASHBOARD_MAX_FONT_SIZE})`}
+              >
+                A+
+              </button>
+            </div>
+
+            <a
+              href="/"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Volver al Juego
+            </a>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs font-semibold text-rose-200 hover:bg-rose-900/50 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              Cerrar Sesión
+            </button>
+          </div>
+        </div>
+
+        {/* Barra de Navegación Rápida del Dashboard para desplazarse fácilmente a cualquier sección */}
+        <div
+          data-testid="admin-quick-nav-bar"
+          className="sticky top-2 z-30 rounded-xl border border-cyan-500/35 bg-slate-900/95 backdrop-blur-md px-3.5 py-2.5 shadow-xl flex flex-wrap items-center justify-between gap-2"
+        >
+          <div className="text-[0.72rem] font-bold uppercase tracking-wider text-cyan-300">
+            Navegación del Dashboard:
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="admin-nav-zones-observer-btn"
+              onClick={() => scrollToAdminSection('admin-section-zones-observer')}
+              className="rounded-lg border border-sky-400/55 bg-sky-950/60 hover:bg-sky-900/70 px-2.5 py-1.5 text-xs font-extrabold text-sky-200 transition cursor-pointer"
+            >
+              👁 Observar Zonas (1-8)
+            </button>
+            <button
+              type="button"
+              data-testid="admin-nav-game-wallet-btn"
+              onClick={() => scrollToAdminSection('admin-section-game-wallet')}
+              className="rounded-lg border border-teal-500/45 bg-teal-950/45 hover:bg-teal-900/55 px-2.5 py-1.5 text-xs font-semibold text-teal-200 transition cursor-pointer"
+            >
+              Wallet del Juego (Saldos)
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollToAdminSection('admin-section-profile')}
+              className="rounded-lg border border-slate-700 bg-slate-800/90 hover:bg-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-200 transition cursor-pointer"
+            >
+              Usuario Admin
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollToAdminSection('admin-section-token')}
+              className="rounded-lg border border-amber-500/40 bg-amber-950/40 hover:bg-amber-900/50 px-2.5 py-1.5 text-xs font-semibold text-amber-200 transition cursor-pointer"
+            >
+              Token y Mínimos Swap
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollToAdminSection('admin-section-networks')}
+              className="rounded-lg border border-cyan-500/40 bg-cyan-950/40 hover:bg-cyan-900/50 px-2.5 py-1.5 text-xs font-semibold text-cyan-200 transition cursor-pointer"
+            >
+              Redes Blockchain
+            </button>
+            <button
+              type="button"
+              data-testid="admin-nav-exchange-catalog-btn"
+              onClick={() => scrollToAdminSection('admin-section-exchange-catalog')}
+              className="rounded-lg border border-indigo-500/40 bg-indigo-950/40 hover:bg-indigo-900/50 px-2.5 py-1.5 text-xs font-semibold text-indigo-200 transition cursor-pointer"
+            >
+              Multi-Red / Tokens y Checklist
+            </button>
+            <button
+              type="button"
+              data-testid="admin-nav-render-fps-btn"
+              onClick={() => scrollToAdminSection('admin-section-render-fps')}
+              className="rounded-lg border border-fuchsia-500/40 bg-fuchsia-950/40 hover:bg-fuchsia-900/50 px-2.5 py-1.5 text-xs font-semibold text-fuchsia-200 transition cursor-pointer"
+            >
+              Renderizado ({renderFps} FPS)
+            </button>
+            <button
+              type="button"
+              data-testid="admin-nav-test-mode-btn"
+              onClick={() => scrollToAdminSection('admin-section-test-mode')}
+              className="rounded-lg border border-emerald-500/40 bg-emerald-950/40 hover:bg-emerald-900/50 px-2.5 py-1.5 text-xs font-semibold text-emerald-200 transition cursor-pointer"
+            >
+              Modo Prueba (Bots)
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollToAdminSection('admin-section-top')}
+              className="rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 px-2 py-1.5 text-xs font-semibold text-slate-300 transition cursor-pointer"
+              title="Subir al inicio"
+            >
+              ⬆ Subir
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollToAdminSection('admin-section-test-mode')}
+              className="rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 px-2 py-1.5 text-xs font-semibold text-slate-300 transition cursor-pointer"
+              title="Bajar al final"
+            >
+              ⬇ Bajar
+            </button>
+          </div>
+        </div>
+
+        {feedbackMsg && (
+          <div className="rounded-xl border border-emerald-500/50 bg-emerald-950/40 p-3.5 text-xs text-emerald-200 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+            <span>{feedbackMsg}</span>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="rounded-xl border border-rose-500/50 bg-rose-950/40 p-3.5 text-xs text-rose-200 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        {/* Supervisión y Observación en Vivo de Todas las Zonas (1–8) como Jugador Observador Sin Base */}
+        <div
+          id="admin-section-zones-observer"
+          data-testid="admin-zones-observer-card"
+          className="scroll-mt-16 rounded-2xl border border-sky-500/45 bg-slate-900/92 p-5 shadow-xl space-y-4"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-3.5">
+            <div className="flex items-start gap-2.5">
+              <div className="p-2.5 rounded-xl bg-sky-500/15 border border-sky-500/40 text-sky-300 shrink-0">
+                <Network className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                  Supervisión y Observación en Vivo de Todas las Zonas (Zonas 1 a 8)
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Visualiza el estado de las {TOTAL_GALAXY_ZONES} zonas galácticas y selecciona cualquiera para acceder y observar en tiempo real todo lo que sucede como si fueras un jugador más pero sin base. Dentro de la zona tendrás el botón para regresar a este Dashboard.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                data-testid="admin-zone-observer-select"
+                value={selectedObserverZoneId}
+                onChange={(e) => setSelectedObserverZoneId(Number(e.target.value) || 1)}
+                className="rounded-lg border border-sky-500/50 bg-slate-950 px-3 py-1.5 text-xs font-bold text-sky-200 focus:border-sky-400 focus:outline-none"
+              >
+                {Array.from({ length: TOTAL_GALAXY_ZONES }, (_, idx) => idx + 1).map((zId) => {
+                  const sum = zoneSummaries.find((z) => z.zoneId === zId);
+                  return (
+                    <option key={zId} value={zId}>
+                      Zona {zId} {sum ? `— ${sum.nameEs} (${sum.playerCount}/${sum.totalBases} ocupadas)` : ''}
+                    </option>
+                  );
+                })}
+              </select>
+
+              <button
+                type="button"
+                data-testid="admin-enter-selected-zone-observer-btn"
+                onClick={() => handleLaunchZoneObserver(selectedObserverZoneId)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-sky-500 to-cyan-600 hover:from-sky-400 hover:to-cyan-500 px-3.5 py-1.5 text-xs font-extrabold text-slate-950 shadow-md cursor-pointer"
+              >
+                👁 Acceder y Observar Zona {selectedObserverZoneId}
+              </button>
+
+              <button
+                type="button"
+                data-testid="admin-refresh-zones-btn"
+                disabled={zonesLoading}
+                onClick={() => void fetchAdminZoneSummaries()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 px-3 py-1.5 text-xs font-semibold text-slate-200 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${zonesLoading ? 'animate-spin' : ''}`} />
+                {zonesLoading ? 'Actualizando...' : 'Actualizar Zonas'}
+              </button>
+            </div>
+          </div>
+
+          <div
+            data-testid="admin-zones-grid"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"
+          >
+            {Array.from({ length: TOTAL_GALAXY_ZONES }, (_, idx) => idx + 1).map((zId) => {
+              const sum = zoneSummaries.find((z) => z.zoneId === zId);
+              const isSelected = selectedObserverZoneId === zId;
+              const total = sum?.totalBases ?? 30;
+              const occupied = sum?.playerCount ?? 0;
+              const free = sum?.freeBasesCount ?? 30;
+              const destroyed = Math.max(0, total - occupied - free);
+              const playersCount = sum?.playerCount ?? 0;
+              return (
+                <div
+                  key={zId}
+                  data-testid={`admin-zone-card-${zId}`}
+                  onClick={() => setSelectedObserverZoneId(zId)}
+                  className={`rounded-xl border p-3.5 flex flex-col justify-between gap-3 transition cursor-pointer ${
+                    isSelected
+                      ? 'border-sky-400 bg-sky-950/35 ring-1 ring-sky-400/50'
+                      : 'border-slate-800 bg-slate-950/80 hover:border-sky-500/40'
+                  }`}
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-white">
+                        ZONA {zId}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[0.68rem] font-bold border ${
+                          occupied > 0
+                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                            : 'bg-slate-800 border-slate-700 text-slate-400'
+                        }`}
+                      >
+                        {playersCount} Jugador(es)
+                      </span>
+                    </div>
+                    <div className="text-[0.72rem] text-sky-300 font-semibold truncate">
+                      {sum?.nameEs || `Sector Galáctico ${zId}`}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 pt-1 text-center font-mono text-[0.7rem]">
+                      <div className="rounded bg-slate-900/90 border border-slate-800 px-1.5 py-1">
+                        <div className="text-slate-400 text-[0.62rem]">Ocupadas</div>
+                        <div className="font-bold text-amber-300">
+                          {occupied}/{total}
+                        </div>
+                      </div>
+                      <div className="rounded bg-slate-900/90 border border-slate-800 px-1.5 py-1">
+                        <div className="text-slate-400 text-[0.62rem]">Libres</div>
+                        <div className="font-bold text-emerald-300">{free}</div>
+                      </div>
+                      <div className="rounded bg-slate-900/90 border border-slate-800 px-1.5 py-1">
+                        <div className="text-slate-400 text-[0.62rem]">Destruidas</div>
+                        <div className="font-bold text-rose-300">{destroyed}</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid={`admin-observe-zone-btn-${zId}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleLaunchZoneObserver(zId);
+                    }}
+                    className="w-full py-1.5 px-2.5 rounded-lg bg-gradient-to-b from-sky-400 to-sky-600 hover:from-sky-300 hover:to-sky-500 text-slate-950 font-extrabold text-xs shadow cursor-pointer"
+                  >
+                    👁 Acceder a Zona {zId}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Supervisión de la Wallet del Juego (Dirección, Moneda Nativa y Tokens por Red) */}
+        <div
+          id="admin-section-game-wallet"
+          data-testid="admin-game-wallet-card"
+          className="scroll-mt-16 rounded-2xl border border-teal-500/40 bg-slate-900/90 p-5 shadow-xl space-y-4"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-3.5">
+            <div className="flex items-start gap-2.5">
+              <div className="p-2.5 rounded-xl bg-teal-500/15 border border-teal-500/40 text-teal-300 shrink-0">
+                <Wallet className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                  Supervisión de Wallet del Juego (Fondo Común)
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Supervisa en tiempo real la dirección pública de la wallet del juego, su saldo de
+                  moneda nativa y las reservas de cada token configurado en las redes EVM.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                data-testid="admin-game-wallet-network-filter"
+                value={gameWalletNetworkFilter}
+                onChange={(e) => {
+                  const nextNet = e.target.value;
+                  setGameWalletNetworkFilter(nextNet);
+                  void fetchGameWalletBalances(sessionToken, nextNet);
+                }}
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 focus:border-teal-400 focus:outline-none"
+              >
+                <option value="all">Todas las redes ({config?.networks.length || 0})</option>
+                {config?.networks.map((net) => (
+                  <option key={net.id} value={net.id}>
+                    {net.networkName} (ID {net.chainId})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                data-testid="admin-refresh-game-wallet-btn"
+                disabled={gameWalletLoading}
+                onClick={() => void fetchGameWalletBalances(sessionToken, gameWalletNetworkFilter)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 disabled:opacity-50 px-3 py-1.5 text-xs font-bold text-white shadow cursor-pointer"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 ${gameWalletLoading ? 'animate-spin' : ''}`}
+                />
+                {gameWalletLoading ? 'Consultando...' : 'Actualizar Saldos'}
+              </button>
+            </div>
+          </div>
+
+          {/* Dirección pública de la Wallet del Juego */}
+          <div className="rounded-xl border border-teal-500/30 bg-slate-950/85 p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="text-[0.72rem] font-bold uppercase tracking-wider text-teal-300">
+                Dirección Pública de la Wallet del Juego
+              </div>
+              <div
+                data-testid="admin-game-wallet-address"
+                className="font-mono text-xs sm:text-sm font-bold text-white break-all mt-0.5"
+              >
+                {gameWalletAddress || 'Cargando dirección de la wallet del juego...'}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {gameWalletCheckedAt && (
+                <span className="text-[0.72rem] text-slate-400">
+                  Actualizado:{' '}
+                  <strong className="text-slate-200">
+                    {new Date(gameWalletCheckedAt).toLocaleTimeString()}
+                  </strong>
+                </span>
+              )}
+              <button
+                type="button"
+                data-testid="admin-copy-game-wallet-address-btn"
+                disabled={!gameWalletAddress}
+                onClick={() => void handleCopyGameWalletAddress()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-teal-500/40 bg-teal-950/50 hover:bg-teal-900/60 disabled:opacity-40 px-3 py-1.5 text-xs font-semibold text-teal-200 cursor-pointer"
+              >
+                {copiedGameWalletAddr ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    Copiada
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    Copiar Dirección
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {gameWalletError && (
+            <div className="rounded-xl border border-rose-500/40 bg-rose-950/35 p-3 text-xs text-rose-200 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+              <span>{gameWalletError}</span>
+            </div>
+          )}
+
+          {/* Tarjetas organizadas por Red EVM */}
+          {gameWalletBalances.length === 0 ? (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-center text-xs text-slate-400">
+              {gameWalletLoading
+                ? 'Consultando saldos de moneda nativa y tokens en las redes configuradas...'
+                : 'Pulsa "Actualizar Saldos" para consultar las reservas on-chain de la wallet del juego.'}
+            </div>
+          ) : (
+            <div
+              data-testid="admin-game-wallet-networks-grid"
+              className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5"
+            >
+              {gameWalletBalances.map((netSnap) => {
+                const explorerBase = netSnap.blockExplorerUrl
+                  ? netSnap.blockExplorerUrl.replace(/\/+$/, '')
+                  : '';
+                const explorerAddrHref =
+                  explorerBase && gameWalletAddress
+                    ? `${explorerBase}/address/${gameWalletAddress}`
+                    : '';
+                const erc20Tokens = netSnap.tokens.filter((t) => !t.isNativeCurrency);
+                return (
+                  <div
+                    key={netSnap.networkId}
+                    data-testid={`admin-wallet-net-card-${netSnap.networkId}`}
+                    className="rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 flex flex-col justify-between gap-3"
+                  >
+                    <div className="space-y-2.5">
+                      {/* Encabezado de la red */}
+                      <div className="flex items-start justify-between gap-2 border-b border-slate-800/80 pb-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <DynamicAssetIcon
+                            iconUrl={netSnap.iconUrl}
+                            symbol={netSnap.currencySymbol}
+                            name={netSnap.networkName}
+                            size="md"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-extrabold text-white truncate">
+                              {netSnap.networkName}
+                            </div>
+                            <div className="text-[0.7rem] text-slate-400">
+                              Chain ID: {netSnap.chainId} · {netSnap.currencySymbol}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[0.65rem] font-bold border ${
+                              netSnap.rpcReachable
+                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                : 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                            }`}
+                          >
+                            {netSnap.rpcReachable ? 'RPC OK' : 'Sin respuesta'}
+                          </span>
+                          {explorerAddrHref && (
+                            <a
+                              href={explorerAddrHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title="Ver dirección en el explorador"
+                              className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Saldo de Moneda Nativa */}
+                      <div className="rounded-lg border border-teal-500/25 bg-teal-950/20 px-2.5 py-2 flex items-center justify-between gap-2">
+                        <div>
+                          <div className="text-[0.68rem] uppercase font-bold text-teal-300">
+                            Moneda Nativa
+                          </div>
+                          <div className="text-[0.7rem] text-slate-400">
+                            {netSnap.currencySymbol} (Gas y reservas)
+                          </div>
+                        </div>
+                        <div className="text-right font-mono text-sm font-extrabold text-white">
+                          {netSnap.nativeBalance !== null
+                            ? `${netSnap.nativeBalance.toLocaleString('en-US', {
+                                maximumFractionDigits: 6,
+                              })} ${netSnap.currencySymbol}`
+                            : '—'}
+                        </div>
+                      </div>
+
+                      {/* Saldos de Tokens ERC-20 configurados en esta red */}
+                      <div className="space-y-1.5">
+                        <div className="text-[0.68rem] font-bold uppercase tracking-wide text-slate-400">
+                          Tokens Configurados ({erc20Tokens.length})
+                        </div>
+                        {erc20Tokens.length === 0 ? (
+                          <div className="text-[0.72rem] text-slate-500 italic px-1">
+                            Solo moneda nativa configurada en esta red.
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5 max-h-36 overflow-y-auto pr-0.5">
+                            {erc20Tokens.map((tokSnap) => (
+                              <div
+                                key={tokSnap.tokenId}
+                                className="rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 flex items-center justify-between gap-2"
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <DynamicAssetIcon
+                                    iconUrl={tokSnap.iconUrl}
+                                    symbol={tokSnap.symbol}
+                                    name={tokSnap.name}
+                                    size="xs"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-bold text-slate-100 truncate">
+                                      {tokSnap.symbol}{' '}
+                                      <span className="font-normal text-slate-400">
+                                        ({tokSnap.name})
+                                      </span>
+                                    </div>
+                                    <div className="text-[0.65rem] font-mono text-slate-500 truncate">
+                                      {tokSnap.contractAddress}
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="text-right font-mono text-xs font-bold text-amber-300 shrink-0">
+                                  {tokSnap.balance !== null
+                                    ? tokSnap.balance.toLocaleString('en-US', {
+                                        maximumFractionDigits: 6,
+                                      })
+                                    : '—'}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {/* Columna 1: Perfil del Único Administrador */}
+          <div
+            id="admin-section-profile"
+            className="scroll-mt-16 rounded-2xl border border-slate-800 bg-slate-900/90 p-5 space-y-4"
+          >
+            <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
+              <UserCheck className="w-5 h-5 text-cyan-400" />
+              <div>
+                <h2 className="text-sm font-bold text-white uppercase">
+                  Usuario Administrador Único
+                </h2>
+                <p className="text-[0.72rem] text-slate-400">
+                  Cambiar nombre de usuario o clave maestra
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleSaveAdminProfile} className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Nombre de Usuario de Admin
+                </label>
+                <input
+                  type="text"
+                  data-testid="admin-change-username-input"
+                  value={newUsernameInput}
+                  onChange={(e) => setNewUsernameInput(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-cyan-400 focus:outline-none"
+                  placeholder="Nuevo nombre de usuario..."
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  Nueva Clave (opcional)
+                </label>
+                <input
+                  type="password"
+                  data-testid="admin-change-password-input"
+                  value={newPasswordInput}
+                  onChange={(e) => setNewPasswordInput(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-cyan-400 focus:outline-none"
+                  placeholder="Dejar en blanco para mantener la actual"
+                />
+              </div>
+
+              <button
+                type="submit"
+                data-testid="admin-save-profile-btn"
+                disabled={savingBusy}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 px-3 py-2 text-xs font-bold text-white transition cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                Guardar Usuario Admin Cifrado
+              </button>
+            </form>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-[0.72rem] text-slate-400 space-y-1">
+              <div className="font-semibold text-slate-300">Protección de Disco Cifrada:</div>
+              <p>
+                Solamente existe un único registro de administrador (`SINGLE_ADMIN_ROOT`). Sus
+                credenciales y la configuración de la red están selladas con AES-256-GCM y
+                HMAC-SHA256 en disco para que nadie pueda modificarlas ni acceder por fuera.
+              </p>
+            </div>
+          </div>
+
+          {/* Columna 2: Configuración de Token o Solo Moneda Nativa */}
+          <div
+            id="admin-section-token"
+            className="scroll-mt-16 rounded-2xl border border-slate-800 bg-slate-900/90 p-5 space-y-4"
+          >
+            <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
+              <Coins className="w-5 h-5 text-amber-400" />
+              <div>
+                <h2 className="text-sm font-bold text-white uppercase">
+                  Token y Moneda Nativa de la Red
+                </h2>
+                <p className="text-[0.72rem] text-slate-400">
+                  Contrato del token o modo solo moneda nativa
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleSaveTokenAndCurrencyConfig} className="space-y-3.5">
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-slate-300">
+                  Modo de Activo en la Wallet
+                </label>
+                <div className="grid grid-cols-1 gap-2">
+                  <button
+                    type="button"
+                    data-testid="admin-mode-token-and-native-btn"
+                    onClick={() => setUseNativeCurrencyOnly(false)}
+                    className={`rounded-xl border px-3 py-2.5 text-left text-xs transition cursor-pointer ${
+                      !useNativeCurrencyOnly
+                        ? 'border-cyan-400 bg-cyan-950/40 text-white'
+                        : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="font-bold">
+                      Usar Token (Contrato ERC-20) + Moneda Nativa
+                    </div>
+                    <div className="text-[0.72rem] opacity-80">
+                      La wallet usa el contrato del token configurado para el intercambio y la
+                      moneda nativa para el gas.
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="admin-mode-native-only-btn"
+                    onClick={() => setUseNativeCurrencyOnly(true)}
+                    className={`rounded-xl border px-3 py-2.5 text-left text-xs transition cursor-pointer ${
+                      useNativeCurrencyOnly
+                        ? 'border-emerald-400 bg-emerald-950/40 text-white'
+                        : 'border-slate-800 bg-slate-950/60 text-slate-400 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="font-bold">
+                      Solo Moneda Nativa ({activeNet?.currencySymbol || 'BLESS'}) — Sin Token
+                    </div>
+                    <div className="text-[0.72rem] opacity-80">
+                      La wallet NO necesitará ningún token; todas las operaciones y saldos usarán
+                      únicamente la moneda nativa de la red configurada.
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {!useNativeCurrencyOnly && (
+                <div className="space-y-3 pt-1">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">
+                      Contrato del Token (Dirección EVM)
+                    </label>
+                    <input
+                      type="text"
+                      data-testid="admin-token-contract-input"
+                      value={tokenContractAddress}
+                      onChange={(e) => setTokenContractAddress(e.target.value)}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white focus:border-cyan-400 focus:outline-none"
+                      placeholder="0xCF3a7ACd066Aa9556E000F59199338bCE92AF850"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-300 mb-1">
+                        Símbolo del Token
+                      </label>
+                      <input
+                        type="text"
+                        data-testid="admin-token-symbol-input"
+                        value={tokenSymbol}
+                        onChange={(e) => setTokenSymbol(e.target.value)}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-cyan-400 focus:outline-none"
+                        placeholder="WBLESS"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-300 mb-1">
+                        Decimales
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={36}
+                        value={tokenDecimals}
+                        onChange={(e) => setTokenDecimals(Number(e.target.value) || 18)}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-cyan-400 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Mínimos de Intercambio (Editables por el Administrador) */}
+              <div className="space-y-2.5 pt-2 border-t border-slate-800">
+                <div className="text-xs font-bold text-amber-300">
+                  Mínimos de Intercambio en el Exchange (Block ⇄ Token)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[0.72rem] font-semibold text-slate-300 mb-1">
+                      Mínimo de Block por Token (Defecto: 25,000)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      data-testid="admin-min-block-to-token-input"
+                      value={minBlockToTokenSwap}
+                      onChange={(e) => setMinBlockToTokenSwap(Math.max(1, Number(e.target.value) || 0))}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white focus:border-cyan-400 focus:outline-none"
+                      placeholder="25000"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[0.72rem] font-semibold text-slate-300 mb-1">
+                      Mínimo de Token por Block (Defecto: 1)
+                    </label>
+                    <input
+                      type="number"
+                      min={0.0001}
+                      step="any"
+                      data-testid="admin-min-token-to-block-input"
+                      value={minTokenToBlockSwap}
+                      onChange={(e) => setMinTokenToBlockSwap(Number(e.target.value) || 0)}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs font-mono text-white focus:border-cyan-400 focus:outline-none"
+                      placeholder="1"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                data-testid="admin-save-token-config-btn"
+                disabled={savingBusy}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 px-3 py-2 text-xs font-bold text-white transition cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                Guardar Configuración de Token / Moneda y Mínimos
+              </button>
+            </form>
+          </div>
+
+          {/* Columna 3: Redes Blockchain (Editar y Agregar) */}
+          <div
+            id="admin-section-networks"
+            className="scroll-mt-16 rounded-2xl border border-slate-800 bg-slate-900/90 p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Network className="w-5 h-5 text-emerald-400" />
+                <div>
+                  <h2 className="text-sm font-bold text-white uppercase">Redes Blockchain</h2>
+                  <p className="text-[0.72rem] text-slate-400">
+                    Por defecto la red Blessing configurada
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="admin-add-network-toggle-btn"
+                onClick={() => setIsAddingNewNetwork((prev) => !prev)}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-2.5 py-1 text-[0.72rem] font-semibold text-emerald-300 hover:bg-emerald-900/50 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {isAddingNewNetwork ? 'Cancelar' : 'Agregar Red'}
+              </button>
+            </div>
+
+            {/* Selector de redes configuradas */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-300">
+                Redes Guardadas (Selecciona la Red Activa)
+              </label>
+              <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                {config?.networks.map((net) => {
+                  const isActive = net.id === config.activeNetworkId;
+                  return (
+                    <div
+                      key={net.id}
+                      className={`flex items-center justify-between rounded-lg border px-2.5 py-2 text-xs ${
+                        isActive
+                          ? 'border-emerald-400 bg-emerald-950/35 text-white'
+                          : 'border-slate-800 bg-slate-950/70 text-slate-300'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingNetwork({ ...net });
+                          void handleSelectActiveNetwork(net.id);
+                        }}
+                        className="flex-1 text-left cursor-pointer flex items-center gap-2 min-w-0"
+                      >
+                        <DynamicAssetIcon
+                          iconUrl={net.iconUrl}
+                          symbol={net.currencySymbol}
+                          name={net.networkName}
+                          size="sm"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-bold flex items-center gap-1.5 flex-wrap">
+                            <span>{net.networkName}</span>
+                            <span className="text-[0.68rem] text-slate-400">
+                              (ID: {net.chainId} · {net.currencySymbol})
+                            </span>
+                            {isActive && (
+                              <span className="rounded bg-emerald-500/20 px-1.5 py-0.2 text-[0.65rem] text-emerald-300">
+                                ACTIVA
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[0.68rem] text-slate-400 truncate max-w-[200px]">
+                            {net.rpcUrl}
+                          </div>
+                        </div>
+                      </button>
+
+                      {config.networks.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteNetwork(net.id)}
+                          title="Eliminar red"
+                          className="p-1 text-slate-400 hover:text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Formulario para agregar nueva red */}
+            {isAddingNewNetwork ? (
+              <form
+                onSubmit={handleAddNewNetwork}
+                className="space-y-2.5 rounded-xl border border-emerald-500/30 bg-slate-950/80 p-3"
+              >
+                <div className="text-xs font-bold text-emerald-300">
+                  Agregar Nueva Red Blockchain
+                </div>
+                <div>
+                  <label className="block text-[0.72rem] text-slate-400 mb-0.5">Nombre de Red</label>
+                  <input
+                    type="text"
+                    data-testid="admin-new-net-name-input"
+                    value={newNetName}
+                    onChange={(e) => setNewNetName(e.target.value)}
+                    placeholder="Ej. Blessing Mainnet"
+                    className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[0.72rem] text-slate-400 mb-0.5">Chain ID</label>
+                    <input
+                      type="number"
+                      data-testid="admin-new-net-chainid-input"
+                      value={newNetChainId}
+                      onChange={(e) => setNewNetChainId(e.target.value)}
+                      placeholder="797966"
+                      className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[0.72rem] text-slate-400 mb-0.5">
+                      Símbolo Moneda Nativa
+                    </label>
+                    <input
+                      type="text"
+                      data-testid="admin-new-net-symbol-input"
+                      value={newNetSymbol}
+                      onChange={(e) => setNewNetSymbol(e.target.value)}
+                      placeholder="BLESS"
+                      className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[0.72rem] text-slate-400 mb-0.5">RPC URL</label>
+                  <input
+                    type="text"
+                    data-testid="admin-new-net-rpc-input"
+                    value={newNetRpcUrl}
+                    onChange={(e) => setNewNetRpcUrl(e.target.value)}
+                    placeholder="http://192.168.100.42:3000/api/rpc/aurora/797966"
+                    className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[0.72rem] text-slate-400 mb-0.5">
+                    Block Explorer URL (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={newNetExplorer}
+                    onChange={(e) => setNewNetExplorer(e.target.value)}
+                    placeholder="http://192.168.100.42:4000"
+                    className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                  />
+                </div>
+                <div>
+                  <label className="flex items-center gap-1 text-[0.72rem] text-slate-300 mb-0.5">
+                    <ImageIcon className="w-3 h-3 text-cyan-400" />
+                    Icono / Imagen de la Red (URL o URI)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <DynamicAssetIcon
+                      iconUrl={newNetIconUrl}
+                      symbol={newNetSymbol || 'NET'}
+                      name={newNetName || 'Red'}
+                      size="md"
+                    />
+                    <input
+                      type="text"
+                      data-testid="admin-new-net-icon-input"
+                      value={newNetIconUrl}
+                      onChange={(e) => setNewNetIconUrl(e.target.value)}
+                      placeholder="https://... o ipfs://... o /assets/chains/polygon.svg"
+                      className="flex-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  data-testid="admin-create-network-submit-btn"
+                  disabled={savingBusy}
+                  className="w-full rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-2 text-xs font-bold text-white cursor-pointer"
+                >
+                  Agregar y Activar Red
+                </button>
+              </form>
+            ) : (
+              editingNetwork && (
+                <form
+                  onSubmit={handleSaveEditedNetwork}
+                  className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3"
+                >
+                  <div className="text-xs font-bold text-cyan-300">
+                    Editar Red Seleccionada ({editingNetwork.networkName})
+                  </div>
+                  <div>
+                    <label className="block text-[0.72rem] text-slate-400 mb-0.5">Nombre de Red</label>
+                    <input
+                      type="text"
+                      data-testid="admin-edit-net-name-input"
+                      value={editingNetwork.networkName}
+                      onChange={(e) =>
+                        setEditingNetwork({ ...editingNetwork, networkName: e.target.value })
+                      }
+                      className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[0.72rem] text-slate-400 mb-0.5">Chain ID</label>
+                      <input
+                        type="number"
+                        data-testid="admin-edit-net-chainid-input"
+                        value={editingNetwork.chainId}
+                        onChange={(e) =>
+                          setEditingNetwork({
+                            ...editingNetwork,
+                            chainId: Number(e.target.value) || 0,
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[0.72rem] text-slate-400 mb-0.5">
+                        Moneda Nativa
+                      </label>
+                      <input
+                        type="text"
+                        data-testid="admin-edit-net-symbol-input"
+                        value={editingNetwork.currencySymbol}
+                        onChange={(e) =>
+                          setEditingNetwork({
+                            ...editingNetwork,
+                            currencySymbol: e.target.value,
+                          })
+                        }
+                        className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[0.72rem] text-slate-400 mb-0.5">RPC URL</label>
+                    <input
+                      type="text"
+                      data-testid="admin-edit-net-rpc-input"
+                      value={editingNetwork.rpcUrl}
+                      onChange={(e) =>
+                        setEditingNetwork({ ...editingNetwork, rpcUrl: e.target.value })
+                      }
+                      className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[0.72rem] text-slate-400 mb-0.5">
+                      Block Explorer URL
+                    </label>
+                    <input
+                      type="text"
+                      value={editingNetwork.blockExplorerUrl}
+                      onChange={(e) =>
+                        setEditingNetwork({
+                          ...editingNetwork,
+                          blockExplorerUrl: e.target.value,
+                        })
+                      }
+                      className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="flex items-center gap-1 text-[0.72rem] text-slate-300 mb-0.5">
+                      <ImageIcon className="w-3 h-3 text-cyan-400" />
+                      Icono / Imagen de la Red (URL o URI)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <DynamicAssetIcon
+                        iconUrl={editingNetwork.iconUrl}
+                        symbol={editingNetwork.currencySymbol}
+                        name={editingNetwork.networkName}
+                        size="md"
+                      />
+                      <input
+                        type="text"
+                        data-testid="admin-edit-net-icon-input"
+                        value={editingNetwork.iconUrl || ''}
+                        onChange={(e) =>
+                          setEditingNetwork({
+                            ...editingNetwork,
+                            iconUrl: e.target.value,
+                          })
+                        }
+                        placeholder="https://... o ipfs://... o /assets/chains/polygon.svg"
+                        className="flex-1 rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="submit"
+                    data-testid="admin-save-network-btn"
+                    disabled={savingBusy}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-2 text-xs font-bold text-white cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    Guardar Cambios de Red
+                  </button>
+                </form>
+              )
+            )}
+          </div>
+        </div>
+
+        {/* 3.5. CATÁLOGO MULTI-RED EVM, TOKENS, PRECIOS Y CHECKLIST DE USUARIOS PARA EL EXCHANGE */}
+        <div
+          id="admin-section-exchange-catalog"
+          data-testid="admin-exchange-catalog-card"
+          className="scroll-mt-16 mt-5 rounded-2xl border border-indigo-500/40 bg-slate-900/90 p-5 shadow-xl space-y-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+            <div className="flex items-center gap-2.5">
+              <CheckSquare className="w-5 h-5 text-indigo-400" />
+              <div>
+                <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                  Exchange Multi-Red EVM · Tokens, Precios y Checklist de Usuarios
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Configura los contratos de tokens por red EVM, precio de Block por Token, cantidad
+                  de Token por Block, mínimo de Block y marca en el checklist qué redes y tokens
+                  pueden usar los jugadores. Al guardar, queda disponible automáticamente sin avisar.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="admin-save-checklist-btn"
+              disabled={savingBusy}
+              onClick={() => void handleSaveExchangeChecklist()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 px-4 py-2 text-xs font-extrabold text-white shadow cursor-pointer"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Guardar Checklist (Redes y Tokens)
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+            {/* Sub-columna A (7 cols): Checklists de Redes y Tokens habilitados */}
+            <div className="xl:col-span-7 space-y-4">
+              {/* Checklist 1: Redes EVM */}
+              <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-bold uppercase tracking-wide text-emerald-300">
+                    1. Checklist de Redes EVM Habilitadas para Usuarios
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsAddingNewNetwork(true);
+                      scrollToAdminSection('admin-section-networks');
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/40 px-2 py-0.5 text-[0.72rem] font-semibold text-emerald-300 hover:bg-emerald-900/50 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    Agregar Red EVM
+                  </button>
+                </div>
+                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                  {config?.networks.map((net) => {
+                    const checked = networksEnabledDraft[net.id] ?? net.enabledForUsers !== false;
+                    const enabledTokCount = tokenList.filter(
+                      (t) =>
+                        t.networkId === net.id &&
+                        (tokensEnabledDraft[t.id] ?? t.enabledForUsers !== false)
+                    ).length;
+                    return (
+                      <label
+                        key={net.id}
+                        data-testid={`admin-checklist-network-${net.id}`}
+                        className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs cursor-pointer transition ${
+                          checked
+                            ? 'border-emerald-500/50 bg-emerald-950/25 text-white'
+                            : 'border-slate-800 bg-slate-900/60 text-slate-400'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            data-testid={`admin-checklist-network-checkbox-${net.id}`}
+                            checked={checked}
+                            onChange={(e) =>
+                              setNetworksEnabledDraft((prev) => ({
+                                ...prev,
+                                [net.id]: e.target.checked,
+                              }))
+                            }
+                            className="h-4 w-4 rounded accent-emerald-500 cursor-pointer"
+                          />
+                          <DynamicAssetIcon
+                            iconUrl={net.iconUrl}
+                            symbol={net.currencySymbol}
+                            name={net.networkName}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-bold truncate">
+                              {net.networkName}{' '}
+                              <span className="text-[0.72rem] font-normal text-slate-400">
+                                (Chain ID: {net.chainId} · {net.currencySymbol})
+                              </span>
+                            </div>
+                            <div className="text-[0.68rem] font-mono text-slate-500 truncate">
+                              {net.rpcUrl}
+                            </div>
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 rounded px-2 py-0.5 text-[0.68rem] font-bold ${
+                            checked && enabledTokCount > 0
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : checked
+                              ? 'bg-amber-500/20 text-amber-300'
+                              : 'bg-slate-800 text-slate-500'
+                          }`}
+                        >
+                          {checked
+                            ? `${enabledTokCount} token${enabledTokCount === 1 ? '' : 's'} activo${enabledTokCount === 1 ? '' : 's'}`
+                            : 'Oculta en Exchange'}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Checklist 2: Tokens configurados */}
+              <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-bold uppercase tracking-wide text-amber-300">
+                    2. Checklist de Tokens Disponibles en el Exchange ({tokenList.length})
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="admin-new-token-reset-btn"
+                    onClick={() => resetExchangeTokenForm()}
+                    className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-950/40 px-2 py-0.5 text-[0.72rem] font-semibold text-amber-300 hover:bg-amber-900/50 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    Nuevo Token
+                  </button>
+                </div>
+
+                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                  {tokenList.map((tok) => {
+                    const parentNet = config?.networks.find((n) => n.id === tok.networkId);
+                    const checked = tokensEnabledDraft[tok.id] ?? tok.enabledForUsers !== false;
+                    const isEditing = editingTokenId === tok.id;
+                    return (
+                      <div
+                        key={tok.id}
+                        data-testid={`admin-checklist-token-${tok.id}`}
+                        className={`rounded-lg border p-2.5 text-xs transition ${
+                          isEditing
+                            ? 'border-cyan-400 bg-cyan-950/30'
+                            : checked
+                            ? 'border-amber-500/40 bg-slate-900/90'
+                            : 'border-slate-800 bg-slate-950/60 opacity-75'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <label className="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0">
+                            <input
+                              type="checkbox"
+                              data-testid={`admin-checklist-token-checkbox-${tok.id}`}
+                              checked={checked}
+                              onChange={(e) =>
+                                setTokensEnabledDraft((prev) => ({
+                                  ...prev,
+                                  [tok.id]: e.target.checked,
+                                }))
+                              }
+                              className="mt-0.5 h-4 w-4 rounded accent-amber-500 cursor-pointer"
+                            />
+                            <DynamicAssetIcon
+                              iconUrl={tok.iconUrl || parentNet?.iconUrl}
+                              symbol={tok.symbol}
+                              name={tok.name}
+                              size="sm"
+                              className="mt-0.5"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-extrabold text-white">{tok.symbol}</span>
+                                <span className="text-slate-400">({tok.name})</span>
+                                <span className="rounded bg-indigo-500/20 border border-indigo-400/30 px-1.5 py-0.5 text-[0.68rem] font-semibold text-indigo-200">
+                                  {parentNet?.networkName || tok.networkId}
+                                </span>
+                                {tok.isNativeCurrency && (
+                                  <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[0.68rem] font-semibold text-emerald-300">
+                                    Moneda Nativa
+                                  </span>
+                                )}
+                              </div>
+                              {!tok.isNativeCurrency && (
+                                <div className="text-[0.68rem] font-mono text-slate-400 truncate mt-0.5">
+                                  Contrato: {tok.contractAddress} ({tok.decimals} dec)
+                                </div>
+                              )}
+                              <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[0.72rem] text-slate-300">
+                                <span>
+                                  <strong className="text-emerald-300">
+                                    1 {tok.symbol} = {tok.blocksPerToken.toLocaleString()} Block
+                                  </strong>
+                                </span>
+                                <span>
+                                  <strong className="text-amber-300">
+                                    1 Block = {tok.tokensPerBlock} {tok.symbol}
+                                  </strong>
+                                </span>
+                                <span className="text-slate-400">
+                                  Mín. Block: {tok.minBlockToTokenSwap.toLocaleString()} · Mín.{' '}
+                                  {tok.symbol}: {tok.minTokenToBlockSwap}
+                                </span>
+                              </div>
+                            </div>
+                          </label>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              data-testid={`admin-edit-token-btn-${tok.id}`}
+                              onClick={() => handleLoadTokenIntoEditor(tok)}
+                              title="Editar token y precios"
+                              className="p-1.5 rounded bg-slate-800 hover:bg-cyan-700 text-slate-300 hover:text-white cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            {tokenList.length > 1 && (
+                              <button
+                                type="button"
+                                data-testid={`admin-delete-token-btn-${tok.id}`}
+                                onClick={() => void handleDeleteExchangeToken(tok.id)}
+                                title="Eliminar token"
+                                className="p-1.5 rounded bg-slate-800 hover:bg-rose-700 text-slate-300 hover:text-white cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Sub-columna B (5 cols): Formulario Agregar / Editar Token */}
+            <div className="xl:col-span-5">
+              <form
+                onSubmit={handleSaveExchangeToken}
+                data-testid="admin-token-editor-form"
+                className="rounded-xl border border-indigo-500/35 bg-slate-950/80 p-4 space-y-3"
+              >
+                <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                  <div className="text-xs font-extrabold uppercase text-cyan-300">
+                    {editingTokenId
+                      ? `Editando Token (${tokFormSymbol || 'Token'})`
+                      : 'Agregar Nuevo Token al Exchange'}
+                  </div>
+                  {editingTokenId && (
+                    <button
+                      type="button"
+                      onClick={() => resetExchangeTokenForm()}
+                      className="text-[0.72rem] text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      Cancelar edición
+                    </button>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-[0.72rem] font-semibold text-slate-300 mb-1">
+                    Red EVM a Utilizar
+                  </label>
+                  <select
+                    data-testid="admin-tok-form-network-select"
+                    value={tokFormNetworkId}
+                    onChange={(e) => setTokFormNetworkId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white focus:border-cyan-400 focus:outline-none"
+                  >
+                    {config?.networks.map((net) => (
+                      <option key={net.id} value={net.id}>
+                        {net.networkName} (Chain ID {net.chainId} · {net.currencySymbol})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[0.72rem] font-semibold text-slate-300 mb-1">
+                      Nombre del Token
+                    </label>
+                    <input
+                      type="text"
+                      data-testid="admin-tok-form-name-input"
+                      value={tokFormName}
+                      onChange={(e) => setTokFormName(e.target.value)}
+                      placeholder="Ej. Tether USD"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[0.72rem] font-semibold text-slate-300 mb-1">
+                      Símbolo del Token
+                    </label>
+                    <input
+                      type="text"
+                      data-testid="admin-tok-form-symbol-input"
+                      value={tokFormSymbol}
+                      onChange={(e) => setTokFormSymbol(e.target.value)}
+                      placeholder="Ej. USDT"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs uppercase text-white"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="admin-tok-form-is-native-checkbox"
+                    checked={tokFormIsNative}
+                    onChange={(e) => setTokFormIsNative(e.target.checked)}
+                    className="h-4 w-4 rounded accent-emerald-500"
+                  />
+                  <span>Usar como Moneda Nativa de esta red (sin contrato ERC-20)</span>
+                </label>
+
+                {!tokFormIsNative && (
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="col-span-2">
+                      <label className="block text-[0.72rem] font-semibold text-slate-300 mb-1">
+                        Contrato del Token (0x...)
+                      </label>
+                      <input
+                        type="text"
+                        data-testid="admin-tok-form-contract-input"
+                        value={tokFormContract}
+                        onChange={(e) => setTokFormContract(e.target.value)}
+                        placeholder="0x..."
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[0.72rem] font-semibold text-slate-300 mb-1">
+                        Decimales
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={36}
+                        data-testid="admin-tok-form-decimals-input"
+                        value={tokFormDecimals}
+                        onChange={(e) => setTokFormDecimals(Number(e.target.value) || 18)}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-white"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className="flex items-center gap-1 text-[0.72rem] font-semibold text-slate-300 mb-1">
+                    <ImageIcon className="w-3 h-3 text-amber-400" />
+                    Icono / Imagen del Token (URL o URI)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <DynamicAssetIcon
+                      iconUrl={tokFormIconUrl}
+                      symbol={tokFormSymbol || 'TOK'}
+                      name={tokFormName || 'Token'}
+                      size="md"
+                    />
+                    <input
+                      type="text"
+                      data-testid="admin-tok-form-icon-input"
+                      value={tokFormIconUrl}
+                      onChange={(e) => setTokFormIconUrl(e.target.value)}
+                      placeholder="https://... o ipfs://... o /assets/chains/ethereum.svg"
+                      className="flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-800">
+                  <div>
+                    <label className="block text-[0.72rem] font-semibold text-emerald-300 mb-1">
+                      Block por 1 Token (Precio)
+                    </label>
+                    <input
+                      type="number"
+                      min={0.0001}
+                      step="any"
+                      data-testid="admin-tok-form-blocks-per-token-input"
+                      value={tokFormBlocksPerToken}
+                      onChange={(e) => setTokFormBlocksPerToken(e.target.value)}
+                      placeholder="200"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[0.72rem] font-semibold text-amber-300 mb-1">
+                      Token por 1 Block
+                    </label>
+                    <input
+                      type="number"
+                      min={0.000001}
+                      step="any"
+                      data-testid="admin-tok-form-tokens-per-block-input"
+                      value={tokFormTokensPerBlock}
+                      onChange={(e) => setTokFormTokensPerBlock(e.target.value)}
+                      placeholder="0.0033"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[0.72rem] font-semibold text-slate-300 mb-1">
+                      Cantidad Mínima de Block
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      data-testid="admin-tok-form-min-block-input"
+                      value={tokFormMinBlock}
+                      onChange={(e) => setTokFormMinBlock(e.target.value)}
+                      placeholder="25000"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[0.72rem] font-semibold text-slate-300 mb-1">
+                      Cantidad Mínima de Token
+                    </label>
+                    <input
+                      type="number"
+                      min={0.0001}
+                      step="any"
+                      data-testid="admin-tok-form-min-token-input"
+                      value={tokFormMinToken}
+                      onChange={(e) => setTokFormMinToken(e.target.value)}
+                      placeholder="1"
+                      className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs text-indigo-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="admin-tok-form-enabled-checkbox"
+                    checked={tokFormEnabledForUsers}
+                    onChange={(e) => setTokFormEnabledForUsers(e.target.checked)}
+                    className="h-4 w-4 rounded accent-indigo-500"
+                  />
+                  <span>Habilitado para que los usuarios lo elijan en el Exchange</span>
+                </label>
+
+                <button
+                  type="submit"
+                  data-testid="admin-tok-form-submit-btn"
+                  disabled={savingBusy}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-3 py-2 text-xs font-extrabold text-white shadow cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {editingTokenId
+                    ? 'Guardar Cambios del Token'
+                    : 'Agregar y Guardar Token en el Exchange'}
+                </button>
+              </form>
+            </div>
+          </div>
+        </div>
+
+        {/* 4. MODO PRUEBA (SOLO ACTIVABLE POR EL ADMIN · DESACTIVADO POR DEFECTO) */}
+        <div
+          id="admin-section-test-mode"
+          data-testid="admin-test-mode-card"
+          className="scroll-mt-16 mt-5 rounded-2xl border border-slate-800 bg-slate-900/85 p-5 shadow-xl"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4 pb-2.5 border-b border-slate-800">
+            <div className="flex items-center gap-2">
+              <Bot className="w-5 h-5 text-emerald-400" />
+              <div>
+                <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                  Modo Prueba (Bots en Bases Libres)
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Por defecto viene desactivado. Si está activado, toda base que no pertenezca a un
+                  jugador humano la usará un Bot y jugará como si fuera humano. Si alguien compra
+                  una de esas bases, se quita ese Bot quitando todos sus logros y la usa quien la
+                  compra.
+                </p>
+              </div>
+            </div>
+
+            <span
+              data-testid="admin-test-mode-status-badge"
+              className={`px-3 py-1 rounded-lg text-xs font-extrabold border ${
+                testModeEnabled
+                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                  : 'bg-slate-800 border-slate-700 text-slate-400'
+              }`}
+            >
+              {testModeEnabled ? 'MODO PRUEBA: ACTIVADO' : 'MODO PRUEBA: DESACTIVADO (POR DEFECTO)'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Selector Activar / Desactivar Modo Prueba */}
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-2.5">
+              <div className="text-xs font-bold text-slate-200">
+                Estado del Modo Prueba (Exclusivo Admin)
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  data-testid="admin-test-mode-disable-btn"
+                  onClick={() => setTestModeEnabled(false)}
+                  className={`rounded-lg px-3 py-2.5 text-xs font-extrabold border transition cursor-pointer ${
+                    !testModeEnabled
+                      ? 'bg-rose-500/20 border-rose-400 text-rose-200 shadow'
+                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Desactivado (Por Defecto)
+                </button>
+                <button
+                  type="button"
+                  data-testid="admin-test-mode-enable-btn"
+                  onClick={() => setTestModeEnabled(true)}
+                  className={`rounded-lg px-3 py-2.5 text-xs font-extrabold border transition cursor-pointer ${
+                    testModeEnabled
+                      ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200 shadow'
+                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Activado (Bots Activos)
+                </button>
+              </div>
+            </div>
+
+            {/* Selector de Inteligencia / Comportamiento del Bot: Fácil, Medio y Alto */}
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-2.5">
+              <div className="text-xs font-bold text-slate-200">
+                Nivel de Inteligencia de los Bots (Fácil, Medio, Alto)
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    {
+                      id: 'easy',
+                      label: 'Fácil',
+                      desc: 'Naves básicas y patrulla local',
+                    },
+                    {
+                      id: 'medium',
+                      label: 'Medio',
+                      desc: 'Flota media, mejoras y defensa activa',
+                    },
+                    {
+                      id: 'hard',
+                      label: 'Alto',
+                      desc: 'Máxima inteligencia táctica, Cruceros y mejoras',
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const isSel = testModeBotDifficulty === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`admin-bot-difficulty-${opt.id}-btn`}
+                      onClick={() => setTestModeBotDifficulty(opt.id)}
+                      className={`rounded-lg p-2.5 text-left border transition cursor-pointer ${
+                        isSel
+                          ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200 shadow'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <div className="text-xs font-extrabold">{opt.label}</div>
+                      <div className="text-[10px] text-slate-400 leading-tight mt-0.5">
+                        {opt.desc}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-4 flex justify-end">
+            <button
+              type="button"
+              data-testid="admin-save-test-mode-btn"
+              disabled={savingBusy}
+              onClick={async () => {
+                if (!sessionToken) return;
+                setFeedbackMsg(null);
+                setErrorMsg(null);
+                setSavingBusy(true);
+                try {
+                  const res = await fetch('/api/admin/config', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${sessionToken}`,
+                    },
+                    body: JSON.stringify({
+                      testModeEnabled,
+                      testModeBotDifficulty,
+                      renderFps,
+                    }),
+                  });
+                  const data = await res.json();
+                  if (!res.ok || !data.ok) {
+                    setErrorMsg(data.error || 'No se pudo guardar la configuración del Modo Prueba.');
+                    return;
+                  }
+                  syncLocalEditorsFromConfig(data.config, adminUsername);
+                  setFeedbackMsg(
+                    `Modo Prueba ${
+                      data.config.testModeEnabled ? 'ACTIVADO' : 'DESACTIVADO'
+                    } (Inteligencia de Bots: ${
+                      data.config.testModeBotDifficulty === 'hard'
+                        ? 'Alto'
+                        : data.config.testModeBotDifficulty === 'easy'
+                        ? 'Fácil'
+                        : 'Medio'
+                    }) guardado cifrado en disco.`
+                  );
+                } catch (err) {
+                  setErrorMsg(
+                    (err as Error)?.message || 'Error al guardar la configuración del Modo Prueba.'
+                  );
+                } finally {
+                  setSavingBusy(false);
+                }
+              }}
+              className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-xs font-extrabold text-white cursor-pointer shadow-lg"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Guardar Modo Prueba y Dificultad de Bots
+            </button>
+          </div>
+        </div>
+
+        {/* 5. PROGRAMACIÓN DE FPS DE RENDERIZADO VISUAL (60 FPS, 45 FPS, 30 FPS · POR DEFECTO 60 FPS · EXCLUSIVO ADMIN) */}
+        <div
+          id="admin-section-render-fps"
+          data-testid="admin-render-fps-card"
+          className="scroll-mt-16 mt-5 rounded-2xl border border-fuchsia-500/40 bg-slate-900/90 p-5 shadow-xl"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4 pb-2.5 border-b border-slate-800">
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                  Programación de Renderizado Visual (60 FPS · 45 FPS · 30 FPS)
+                </h2>
+                <span className="rounded bg-fuchsia-500/20 border border-fuchsia-400/50 px-2 py-0.5 text-[0.68rem] font-extrabold text-fuchsia-200">
+                  Exclusivo Admin
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-1">
+                Por defecto está configurado a <strong className="text-white">60 FPS</strong>. Los
+                FPS visuales del cliente son independientes de la frecuencia de comunicación del
+                servidor ({SERVER_SIMULATION_TICK_RATE_HZ} ticks/s con deltas diferenciales de flota
+                e interpolación continua en el cliente). Guarda los cambios para que surtan efecto
+                de inmediato en todos los jugadores.
+              </p>
+            </div>
+
+            <span
+              data-testid="admin-render-fps-status-badge"
+              className="px-3 py-1 rounded-lg text-xs font-extrabold border bg-fuchsia-500/20 border-fuchsia-400/50 text-fuchsia-200"
+            >
+              ACTIVO EN SERVIDOR: {normalizeAdminRenderFps(config?.renderFps)} FPS
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {ALLOWED_RENDER_FPS_OPTIONS.map((fpsOption) => {
+              const isSelected = renderFps === fpsOption;
+              const isSavedActive = normalizeAdminRenderFps(config?.renderFps) === fpsOption;
+              return (
+                <button
+                  key={fpsOption}
+                  type="button"
+                  data-testid={`admin-render-fps-${fpsOption}-btn`}
+                  onClick={() => setRenderFps(fpsOption)}
+                  className={`rounded-xl p-3.5 text-left border transition cursor-pointer ${
+                    isSelected
+                      ? 'bg-fuchsia-500/25 border-fuchsia-400 text-white shadow-lg'
+                      : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-white'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-base font-extrabold tracking-wide">
+                      {fpsOption} FPS
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {fpsOption === DEFAULT_RENDER_FPS && (
+                        <span className="rounded bg-cyan-500/20 border border-cyan-400/40 px-1.5 py-0.5 text-[10px] font-bold text-cyan-200">
+                          Por Defecto
+                        </span>
+                      )}
+                      {isSavedActive && (
+                        <span className="rounded bg-emerald-500/20 border border-emerald-400/40 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                          Guardado
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-xs text-slate-400 mt-1.5">
+                    {fpsOption === 60
+                      ? 'Máxima fluidez visual (60 cuadros/s) con interpolación cinemática.'
+                      : fpsOption === 45
+                      ? 'Equilibrio óptimo entre alta fluidez visual (45 cuadros/s) y consumo energético.'
+                      : 'Modo eficiente (30 cuadros/s) ideal para equipos de bajo consumo manteniendo interpolación.'}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-slate-400">
+              Seleccionado para guardar:{' '}
+              <strong className="text-fuchsia-300">{renderFps} FPS</strong> (Comunicación híbrida
+              servidor: {SERVER_SIMULATION_TICK_RATE_HZ} ticks/s · Interpolación activa)
+            </div>
+            <button
+              type="button"
+              data-testid="admin-save-render-fps-btn"
+              disabled={savingBusy}
+              onClick={async () => {
+                if (!sessionToken) return;
+                setFeedbackMsg(null);
+                setErrorMsg(null);
+                setSavingBusy(true);
+                try {
+                  const res = await fetch('/api/admin/config', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${sessionToken}`,
+                    },
+                    body: JSON.stringify({
+                      renderFps,
+                    }),
+                  });
+                  const data = await res.json();
+                  if (!res.ok || !data.ok) {
+                    setErrorMsg(
+                      data.error || 'No se pudo guardar la programación de FPS de renderizado.'
+                    );
+                    return;
+                  }
+                  syncLocalEditorsFromConfig(data.config, adminUsername);
+                  setFeedbackMsg(
+                    `Renderizado visual programado y guardado a ${normalizeAdminRenderFps(
+                      data.config.renderFps
+                    )} FPS. Aplicado en vivo para todos los jugadores.`
+                  );
+                } catch (err) {
+                  setErrorMsg(
+                    (err as Error)?.message ||
+                      'Error al guardar la programación de FPS de renderizado.'
+                  );
+                } finally {
+                  setSavingBusy(false);
+                }
+              }}
+              className="inline-flex items-center gap-2 rounded-lg bg-fuchsia-600 hover:bg-fuchsia-500 disabled:opacity-50 px-4 py-2 text-xs font-extrabold text-white cursor-pointer shadow-lg"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Guardar Programación de FPS ({renderFps} FPS)
+            </button>
+          </div>
+        </div>
+
+        {/* SINCRONIZACIÓN DELTA DE NAVES POR WEBSOCKET (EXCLUSIVO ADMIN · POR DEFECTO DESACTIVADA) */}
+        <div
+          data-testid="admin-ws-ship-delta-section"
+          className="rounded-2xl bg-slate-900/95 border border-cyan-500/40 p-5 shadow-xl"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4 pb-2.5 border-b border-slate-800">
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                  Sincronización Delta de Naves por WebSocket (Solo Cambios)
+                </h2>
+                <span className="rounded bg-cyan-500/20 border border-cyan-400/50 px-2 py-0.5 text-[0.68rem] font-extrabold text-cyan-200">
+                  Exclusivo Admin
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-1">
+                Transmite solamente los cambios delta en la posición y estado de las naves a través
+                del WebSocket, minimizando el ancho de banda sin sacrificar la fluidez. Por defecto
+                está <strong className="text-white">Desactivada</strong>. Guarda los cambios para
+                aplicarlo en vivo.
+              </p>
+            </div>
+
+            <span
+              data-testid="admin-ws-ship-delta-status-badge"
+              className={`px-3 py-1 rounded-lg text-xs font-extrabold border ${
+                config?.wsShipDeltaOnlyEnabled
+                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                  : 'bg-slate-800/80 border-slate-700 text-slate-300'
+              }`}
+            >
+              {config?.wsShipDeltaOnlyEnabled
+                ? 'ACTIVA EN SERVIDOR (SOLO DELTA)'
+                : 'DESACTIVADA EN SERVIDOR (POR DEFECTO)'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <button
+              type="button"
+              data-testid="admin-ws-ship-delta-off-btn"
+              onClick={() => setWsShipDeltaOnlyEnabled(false)}
+              className={`rounded-xl p-3.5 text-left border transition cursor-pointer ${
+                !wsShipDeltaOnlyEnabled
+                  ? 'bg-slate-800/90 border-cyan-400 text-white shadow-lg'
+                  : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-white'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-extrabold">Desactivada</span>
+                <span className="rounded bg-slate-700/70 border border-slate-600 px-1.5 py-0.5 text-[10px] font-bold text-slate-200">
+                  Por Defecto
+                </span>
+              </div>
+              <div className="text-xs text-slate-400 mt-1">
+                Sincronización estándar completa de las naves activas por WebSocket.
+              </div>
+            </button>
+
+            <button
+              type="button"
+              data-testid="admin-ws-ship-delta-on-btn"
+              onClick={() => setWsShipDeltaOnlyEnabled(true)}
+              className={`rounded-xl p-3.5 text-left border transition cursor-pointer ${
+                wsShipDeltaOnlyEnabled
+                  ? 'bg-cyan-500/20 border-cyan-400 text-white shadow-lg'
+                  : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-white'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-extrabold">Activada (Solo Cambios Delta)</span>
+                <span className="rounded bg-emerald-500/20 border border-emerald-400/40 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                  Mínimo Ancho de Banda
+                </span>
+              </div>
+              <div className="text-xs text-slate-400 mt-1">
+                Envía únicamente los cambios delta de posición y estado de cada nave por WebSocket
+                manteniendo toda la fluidez.
+              </div>
+            </button>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-slate-400">
+              Estado seleccionado para guardar:{' '}
+              <strong className={wsShipDeltaOnlyEnabled ? 'text-emerald-300' : 'text-slate-200'}>
+                {wsShipDeltaOnlyEnabled ? 'Activada (Solo Delta)' : 'Desactivada (Estándar)'}
+              </strong>
+            </div>
+            <button
+              type="button"
+              data-testid="admin-save-ws-ship-delta-btn"
+              disabled={savingBusy}
+              onClick={async () => {
+                if (!sessionToken) return;
+                setFeedbackMsg(null);
+                setErrorMsg(null);
+                setSavingBusy(true);
+                try {
+                  const res = await fetch('/api/admin/config', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${sessionToken}`,
+                    },
+                    body: JSON.stringify({
+                      wsShipDeltaOnlyEnabled,
+                    }),
+                  });
+                  const data = await res.json();
+                  if (!res.ok || !data.ok) {
+                    setErrorMsg(
+                      data.error ||
+                        'No se pudo guardar la opción de sincronización delta de naves.'
+                    );
+                    return;
+                  }
+                  syncLocalEditorsFromConfig(data.config, adminUsername);
+                  setFeedbackMsg(
+                    data.config?.wsShipDeltaOnlyEnabled
+                      ? 'Sincronización delta de naves por WebSocket ACTIVADA y guardada. Transmitiendo solo cambios de posición y estado.'
+                      : 'Sincronización delta de naves por WebSocket DESACTIVADA y guardada (modo estándar activo).'
+                  );
+                } catch (err) {
+                  setErrorMsg(
+                    (err as Error)?.message ||
+                      'Error al guardar la opción de sincronización delta de naves.'
+                  );
+                } finally {
+                  setSavingBusy(false);
+                }
+              }}
+              className="inline-flex items-center gap-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 px-4 py-2 text-xs font-extrabold text-white cursor-pointer shadow-lg"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Guardar Sincronización Delta ({wsShipDeltaOnlyEnabled ? 'Activar' : 'Desactivar'})
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

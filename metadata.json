@@ -1,0 +1,6 @@
+{
+  "name": "Bless Galaxy",
+  "description": "Juego MMO de estrategia espacial 2D en tiempo real con 150 bases estelares, batallas tácticas de flotas, economía de cristales energéticos y moneda Block, diplomacia de alianzas y persistencia continua en disco.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
