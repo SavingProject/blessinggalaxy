@@ -108,6 +108,7 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
   const [selectedNetworkId, setSelectedNetworkId] = useState<string>('');
   const [selectedTokenId, setSelectedTokenId] = useState<string>('');
   const [hasEnabledExchangeOptions, setHasEnabledExchangeOptions] = useState<boolean>(true);
+  const [externalWalletEnabled, setExternalWalletEnabled] = useState<boolean>(true);
   const selectedNetworkIdRef = useRef<string>('');
   const selectedTokenIdRef = useRef<string>('');
 
@@ -582,7 +583,14 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
             }
           }
 
+          const srvExternalWalletEnabled =
+            typeof data.externalWalletEnabled === 'boolean' ? data.externalWalletEnabled : true;
+          setExternalWalletEnabled(srvExternalWalletEnabled);
+
           if (silentCatalogSync) {
+            if (!srvExternalWalletEnabled) {
+              setWalletMode('ingame');
+            }
             return;
           }
 
@@ -620,10 +628,11 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
             }
           }
 
-          const resolvedMode: PlayerWalletMode =
-            data.walletMode === 'external' || data.walletMode === 'ingame'
-              ? data.walletMode
-              : storedLocalMode;
+          const resolvedMode: PlayerWalletMode = !srvExternalWalletEnabled
+            ? 'ingame'
+            : data.walletMode === 'external' || data.walletMode === 'ingame'
+            ? data.walletMode
+            : storedLocalMode;
 
           setWalletMode(resolvedMode);
           if (resolvedMode) {
@@ -1400,9 +1409,10 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
       ? 1
       : minBlockToTokenSwap;
 
-  const modeButtonStates = getExchangeWalletModeButtonStates(walletMode);
+  const modeButtonStates = getExchangeWalletModeButtonStates(walletMode, externalWalletEnabled);
   const swapGate = canExecuteExchangeSwap({
     walletMode,
+    externalWalletEnabled,
     isValidAmount,
     isBusy,
     nativeBlessBalance,
@@ -2495,13 +2505,19 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
                 data-testid="swap-connect-wallet-btn"
                 disabled={isBusy || !modeButtonStates.canConnectExternalWallet}
                 onClick={handleConnectWallet}
-                className={`px-3.5 py-2.5 rounded-xl font-extrabold text-xs border-t border-b-[3px] shadow transition-all cursor-pointer ${
-                  modeButtonStates.isExternalSelected
-                    ? 'bg-gradient-to-b from-amber-300 to-amber-500 text-slate-950 border-t-amber-100 border-b-amber-950 ring-2 ring-amber-300/80'
-                    : 'bg-gradient-to-b from-slate-800 to-slate-900 hover:from-amber-400/90 hover:to-amber-600/90 text-amber-200 hover:text-slate-950 border-t-amber-400/40 border-b-slate-950'
+                className={`px-3.5 py-2.5 rounded-xl font-extrabold text-xs border-t border-b-[3px] shadow transition-all ${
+                  !modeButtonStates.canConnectExternalWallet
+                    ? 'bg-slate-900/70 text-slate-500 border-t-slate-700 border-b-slate-950 opacity-60 cursor-not-allowed'
+                    : modeButtonStates.isExternalSelected
+                    ? 'bg-gradient-to-b from-amber-300 to-amber-500 text-slate-950 border-t-amber-100 border-b-amber-950 ring-2 ring-amber-300/80 cursor-pointer'
+                    : 'bg-gradient-to-b from-slate-800 to-slate-900 hover:from-amber-400/90 hover:to-amber-600/90 text-amber-200 hover:text-slate-950 border-t-amber-400/40 border-b-slate-950 cursor-pointer'
                 }`}
               >
-                {modeButtonStates.isExternalSelected
+                {!externalWalletEnabled
+                  ? lang === 'en'
+                    ? 'MetaMask / External Wallet Disabled by Admin'
+                    : 'MetaMask / Otra Wallet Desactivada por Admin'
+                  : modeButtonStates.isExternalSelected
                   ? lang === 'en'
                     ? 'MetaMask / Wallet (Default ✓)'
                     : 'MetaMask / Otra Wallet (Por Defecto ✓)'

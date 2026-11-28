@@ -406,12 +406,25 @@ export function getDefenseUpgradeDurationMs(typeId: DefenseTypeId): number {
   return getDefenseUpgradeDurationSec(typeId) * 1000;
 }
 
-export function getBaseUpgradeDurationSec(_currentLevel?: number): number {
+export function getBaseUpgradeDurationSec(
+  _currentLevel?: number,
+  customBaseUpgrade?: { upgradeTimeSec?: number } | null
+): number {
+  if (
+    typeof customBaseUpgrade?.upgradeTimeSec === 'number' &&
+    Number.isFinite(customBaseUpgrade.upgradeTimeSec) &&
+    customBaseUpgrade.upgradeTimeSec > 0
+  ) {
+    return Math.max(1, Math.round(customBaseUpgrade.upgradeTimeSec));
+  }
   return BASE_UPGRADE_TIME_SEC;
 }
 
-export function getBaseUpgradeDurationMs(_currentLevel?: number): number {
-  return BASE_UPGRADE_TIME_MS;
+export function getBaseUpgradeDurationMs(
+  currentLevel?: number,
+  customBaseUpgrade?: { upgradeTimeSec?: number } | null
+): number {
+  return getBaseUpgradeDurationSec(currentLevel, customBaseUpgrade) * 1000;
 }
 
 export function formatUpgradeCountdown(remainingMs: number): string {
@@ -502,7 +515,18 @@ export const BASE_UPGRADE_LEVEL_1_BLOCKS = 500;
 export const BASE_UPGRADE_CRYSTALS_INCREASE_PER_LEVEL = 300;
 export const BASE_UPGRADE_BLOCKS_INCREASE_PER_LEVEL = 300;
 
-export function getBaseUpgradeCost(currentLevel: number): {
+export interface AdminBaseUpgradePricingConfig {
+  level1Crystals: number; // Nivel 1 -> 2 en Crystal (por defecto 1000)
+  level1Blocks: number; // Nivel 1 -> 2 en Block (por defecto 500)
+  crystalsIncreasePerLevel: number; // +Crystal por nivel adicional (por defecto 300)
+  blocksIncreasePerLevel: number; // +Block por nivel adicional (por defecto 300)
+  upgradeTimeSec: number; // Tiempo de actualización en segundos (por defecto 7200s = 2 horas)
+}
+
+export function getBaseUpgradeCost(
+  currentLevel: number,
+  customBaseUpgrade?: Partial<AdminBaseUpgradePricingConfig> | null
+): {
   crystals: number;
   blocks: number;
   upgradeTimeSec: number;
@@ -510,11 +534,36 @@ export function getBaseUpgradeCost(currentLevel: number): {
 } {
   const clamped = Math.max(MIN_BASE_LEVEL, Math.min(MAX_BASE_LEVEL, Math.floor(currentLevel)));
   const extraLevels = clamped - 1;
+  const lv1Crystals =
+    typeof customBaseUpgrade?.level1Crystals === 'number' &&
+    Number.isFinite(customBaseUpgrade.level1Crystals) &&
+    customBaseUpgrade.level1Crystals >= 0
+      ? Math.floor(customBaseUpgrade.level1Crystals)
+      : BASE_UPGRADE_LEVEL_1_CRYSTALS;
+  const lv1Blocks =
+    typeof customBaseUpgrade?.level1Blocks === 'number' &&
+    Number.isFinite(customBaseUpgrade.level1Blocks) &&
+    customBaseUpgrade.level1Blocks >= 0
+      ? Math.floor(customBaseUpgrade.level1Blocks)
+      : BASE_UPGRADE_LEVEL_1_BLOCKS;
+  const incCrystals =
+    typeof customBaseUpgrade?.crystalsIncreasePerLevel === 'number' &&
+    Number.isFinite(customBaseUpgrade.crystalsIncreasePerLevel) &&
+    customBaseUpgrade.crystalsIncreasePerLevel >= 0
+      ? Math.floor(customBaseUpgrade.crystalsIncreasePerLevel)
+      : BASE_UPGRADE_CRYSTALS_INCREASE_PER_LEVEL;
+  const incBlocks =
+    typeof customBaseUpgrade?.blocksIncreasePerLevel === 'number' &&
+    Number.isFinite(customBaseUpgrade.blocksIncreasePerLevel) &&
+    customBaseUpgrade.blocksIncreasePerLevel >= 0
+      ? Math.floor(customBaseUpgrade.blocksIncreasePerLevel)
+      : BASE_UPGRADE_BLOCKS_INCREASE_PER_LEVEL;
+  const upgradeTimeSec = getBaseUpgradeDurationSec(clamped, customBaseUpgrade);
   return {
-    crystals: BASE_UPGRADE_LEVEL_1_CRYSTALS + extraLevels * BASE_UPGRADE_CRYSTALS_INCREASE_PER_LEVEL,
-    blocks: BASE_UPGRADE_LEVEL_1_BLOCKS + extraLevels * BASE_UPGRADE_BLOCKS_INCREASE_PER_LEVEL,
-    upgradeTimeSec: BASE_UPGRADE_TIME_SEC,
-    upgradeDurationMs: BASE_UPGRADE_TIME_MS,
+    crystals: lv1Crystals + extraLevels * incCrystals,
+    blocks: lv1Blocks + extraLevels * incBlocks,
+    upgradeTimeSec,
+    upgradeDurationMs: upgradeTimeSec * 1000,
   };
 }
 
@@ -3754,14 +3803,33 @@ export type PlayerWalletMode = 'external' | 'ingame' | null;
  * - Ambos botones permanecen habilitados (`canConnectExternalWallet = true`, `canCreateInGameWallet = true`) para que el jugador pueda seleccionar cuál va a utilizar.
  * - Si ya tiene una opción seleccionada (`walletMode`), esa se queda por defecto (`defaultSelectedMode`) hasta que seleccione la otra opción, que pasará entonces a quedar por defecto.
  */
-export function getExchangeWalletModeButtonStates(walletMode: PlayerWalletMode): {
+export const DEFAULT_EXTERNAL_WALLET_ENABLED = true; // Por defecto activo; el Admin puede activar o desactivar la conexión a MetaMask u otra wallet en los usuarios
+
+export function getExchangeWalletModeButtonStates(
+  walletMode: PlayerWalletMode,
+  externalWalletEnabled: boolean = DEFAULT_EXTERNAL_WALLET_ENABLED
+): {
   walletMode: PlayerWalletMode;
   defaultSelectedMode: PlayerWalletMode;
   isExternalSelected: boolean;
   isInGameSelected: boolean;
   canConnectExternalWallet: boolean;
   canCreateInGameWallet: boolean;
+  externalWalletEnabled: boolean;
 } {
+  const extEnabled = externalWalletEnabled !== false;
+  if (!extEnabled) {
+    const isIngame = walletMode === 'ingame';
+    return {
+      walletMode: isIngame ? 'ingame' : null,
+      defaultSelectedMode: isIngame ? 'ingame' : null,
+      isExternalSelected: false,
+      isInGameSelected: isIngame,
+      canConnectExternalWallet: false,
+      canCreateInGameWallet: true,
+      externalWalletEnabled: false,
+    };
+  }
   if (walletMode === 'external') {
     return {
       walletMode: 'external',
@@ -3770,6 +3838,7 @@ export function getExchangeWalletModeButtonStates(walletMode: PlayerWalletMode):
       isInGameSelected: false,
       canConnectExternalWallet: true,
       canCreateInGameWallet: true,
+      externalWalletEnabled: true,
     };
   }
   if (walletMode === 'ingame') {
@@ -3780,6 +3849,7 @@ export function getExchangeWalletModeButtonStates(walletMode: PlayerWalletMode):
       isInGameSelected: true,
       canConnectExternalWallet: true,
       canCreateInGameWallet: true,
+      externalWalletEnabled: true,
     };
   }
   return {
@@ -3789,6 +3859,7 @@ export function getExchangeWalletModeButtonStates(walletMode: PlayerWalletMode):
     isInGameSelected: false,
     canConnectExternalWallet: true,
     canCreateInGameWallet: true,
+    externalWalletEnabled: true,
   };
 }
 
@@ -3811,6 +3882,7 @@ export function canExecuteExchangeSwap(params: {
   nativeBlessBalance?: number;
   wblessBalance?: number;
   hasExternalWalletConnected?: boolean;
+  externalWalletEnabled?: boolean;
   direction?: 'wbless_to_block' | 'block_to_wbless';
   inputAmount?: number;
   playerBlocks?: number;
@@ -3869,6 +3941,19 @@ export function canExecuteExchangeSwap(params: {
       minBlockToTokenSwap,
       minTokenToBlockSwap,
       reason: 'Procesando transacción...',
+    };
+  }
+
+  if (params.externalWalletEnabled === false && params.walletMode === 'external') {
+    return {
+      allowed: false,
+      hasNativeDeposit,
+      hasWblessDeposit,
+      hasBothRequiredDeposits,
+      minBlockToTokenSwap,
+      minTokenToBlockSwap,
+      reason:
+        'La conexión a MetaMask u otra wallet externa está desactivada por el administrador. Selecciona y utiliza tu Dirección Interna del Juego.',
     };
   }
 
@@ -5812,7 +5897,7 @@ export const DEFAULT_TEST_MODE_BOT_DIFFICULTY: TestModeBotDifficulty = 'medium';
 export type AdminRenderFpsOption = 60 | 45 | 30;
 export const ALLOWED_RENDER_FPS_OPTIONS: readonly AdminRenderFpsOption[] = [60, 45, 30] as const;
 export const DEFAULT_RENDER_FPS: AdminRenderFpsOption = 60;
-export const DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED = false; // Por defecto desactivada; activable solo por el Admin
+export const DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED = true; // Por defecto activo (Only Cambios Delta); editable solo por el Admin
 export const SERVER_SIMULATION_TICK_RATE_HZ = 30; // 30 ticks por segundo de alta fluidez en tiempo real vía WebSocket
 export const SERVER_SIMULATION_TICK_INTERVAL_MS = Math.round(1000 / SERVER_SIMULATION_TICK_RATE_HZ); // 33 ms
 
@@ -5846,13 +5931,15 @@ export function normalizeGraphicsQuality(raw?: unknown): GraphicsQualityLevel {
 
 export function getGraphicsQualityProfile(
   rawQuality?: unknown,
-  devicePixelRatio = 1
+  devicePixelRatio = 1,
+  render2DModeEnabled = false
 ): GraphicsQualityProfile {
   const level = normalizeGraphicsQuality(rawQuality);
   const safeDpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  let baseProfile: GraphicsQualityProfile;
   switch (level) {
     case 'low':
-      return {
+      baseProfile = {
         level: 'low',
         dpr: 0.65,
         starRatio: 0.35,
@@ -5863,8 +5950,9 @@ export function getGraphicsQualityProfile(
         maxParticles: 90,
         enableGlowShadows: false,
       };
+      break;
     case 'medium':
-      return {
+      baseProfile = {
         level: 'medium',
         dpr: 0.82,
         starRatio: 0.65,
@@ -5875,8 +5963,9 @@ export function getGraphicsQualityProfile(
         maxParticles: 165,
         enableGlowShadows: false,
       };
+      break;
     case 'ultra':
-      return {
+      baseProfile = {
         level: 'ultra',
         dpr: Math.min(1.5, Math.max(1.1, safeDpr)),
         starRatio: 1.0,
@@ -5887,9 +5976,10 @@ export function getGraphicsQualityProfile(
         maxParticles: 340,
         enableGlowShadows: true,
       };
+      break;
     case 'high':
     default:
-      return {
+      baseProfile = {
         level: 'high',
         dpr: 0.98,
         starRatio: 1.0,
@@ -5900,7 +5990,23 @@ export function getGraphicsQualityProfile(
         maxParticles: 260,
         enableGlowShadows: false,
       };
+      break;
   }
+
+  if (render2DModeEnabled) {
+    return {
+      ...baseProfile,
+      dpr: Math.min(baseProfile.dpr, 0.85),
+      starRatio: Number(Math.max(0.25, baseProfile.starRatio * 0.65).toFixed(2)),
+      showAsteroids: false,
+      asteroidMinZoom: 99,
+      particleScale: Number(Math.max(0.25, baseProfile.particleScale * 0.6).toFixed(2)),
+      maxParticles: Math.max(45, Math.round(baseProfile.maxParticles * 0.5)),
+      enableGlowShadows: false,
+    };
+  }
+
+  return baseProfile;
 }
 
 export function isValidAdminRenderFps(raw?: unknown): raw is AdminRenderFpsOption {
@@ -6018,6 +6124,51 @@ export interface AdminExchangeTokenItem {
   enabledForUsers: boolean; // Checklist del Admin: si los usuarios pueden elegir este token en el Exchange
 }
 
+export type AdminConfigurableSuperWeaponKey = SuperWeaponId | 'galactic_jump';
+
+export const ADMIN_SUPER_WEAPON_KEYS: readonly AdminConfigurableSuperWeaponKey[] = [
+  'orbital_missile_launcher',
+  'freezing_tower',
+  'nano_repair_tower',
+  'laser_destroyer',
+  'atomic_plasma',
+  'galactic_jump',
+] as const;
+
+export interface AdminSuperWeaponPricingItem {
+  id: AdminConfigurableSuperWeaponKey;
+  costBlocks: number; // Precio de compra en Block
+  costCrystals: number; // Precio de compra en Crystal
+  upgradeCostBlocks: number; // Costo base de mejora por nivel en Block
+  upgradeCostCrystals: number; // Costo base de mejora por nivel en Crystal
+  useCostBlocks: number; // Consumo en Block al usar / activar (por defecto 0)
+  useCostCrystals: number; // Consumo en Crystal al usar / activar (por defecto 200 en galactic_jump, 0 en las demás)
+  fireMinCrystals?: number; // Solo para atomic_plasma: mínimo de Crystal para disparar (por defecto 50,000)
+  fireConsumePercent?: number; // Solo para atomic_plasma: % de Crystal que consume al cargar (por defecto 80%)
+}
+
+export type AdminSuperWeaponsPricingMap = Record<
+  AdminConfigurableSuperWeaponKey,
+  AdminSuperWeaponPricingItem
+>;
+
+export interface AdminClanPricingConfig {
+  permitCostBlocks: number; // Costo en Block del Permiso de Clanes para crear un clan (por defecto 50,000 Block, editable por el Admin)
+  permitCostCrystals: number; // Costo en Crystal del Permiso de Clanes para crear un clan (por defecto 50,000 Crystal, editable por el Admin)
+  joinCostBlocks: number; // Costo en Block para entrar al clan (por defecto 14,000 Block, va al dueño del clan, editable por el Admin)
+}
+
+export interface AdminGameplayPricingConfig {
+  baseUpgrade: AdminBaseUpgradePricingConfig;
+  superWeapons: AdminSuperWeaponsPricingMap;
+  clan?: AdminClanPricingConfig;
+}
+
+export const DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED = true; // Modo Memoria RAM + Servidor Oficial (sin persistencia local innecesaria)
+export const DEFAULT_RENDER_2D_MODE_ENABLED = false; // Modo 2D plano ultraligero (en vez de 2.5D) activable por el Admin para máximo rendimiento y fluidez
+
+export type AdminZoneActivationOverrides = Record<number, boolean | null | undefined>;
+
 export interface AdminBlockchainDashboardConfig {
   activeNetworkId: string;
   networks: AdminBlockchainNetworkItem[];
@@ -6033,7 +6184,13 @@ export interface AdminBlockchainDashboardConfig {
   testModeEnabled: boolean; // Modo prueba activable solo por el Admin (por defecto false = desactivado)
   testModeBotDifficulty: TestModeBotDifficulty; // Comportamiento e inteligencia de los bots en modo prueba: 'easy' | 'medium' | 'hard'
   renderFps?: AdminRenderFpsOption; // FPS de renderizado visual del juego configurable solo por el Admin: 60 | 45 | 30 (por defecto 60)
-  wsShipDeltaOnlyEnabled?: boolean; // Si es true, WebSocket transmite solo cambios delta en posición y estado de naves (por defecto false = desactivada)
+  wsShipDeltaOnlyEnabled?: boolean; // Si es true, WebSocket transmite solo cambios delta en posición y estado de naves (por defecto true = activa)
+  wsShipDeltaDefaultMigratedV2?: boolean; // Marca de migración para que bóvedas antiguas adopten Only Cambios Delta activo por defecto
+  externalWalletEnabled?: boolean; // Si es true (por defecto), los usuarios pueden conectar MetaMask u otra wallet; el Admin puede desactivarlo
+  ramServerOnlyModeEnabled?: boolean; // Si es true, desactiva escrituras automáticas/backups en localStorage y mantiene estados temporales en RAM usando el servidor como fuente oficial
+  render2DModeEnabled?: boolean; // Si es true, todo el juego se renderiza en 2D en vez de 2.5D para consumir muchos menos recursos y mejorar la fluidez
+  zoneActivationOverrides?: Record<number, boolean | null>; // Control manual del Admin para activar (true) o desactivar (false) zonas aunque esté llena o no la anterior
+  gameplayPricing?: AdminGameplayPricingConfig; // Precios y tiempos de actualización de la base + precios y consumos de las super armas + clanes editables por el Admin
   updatedAt: number;
 }
 
@@ -6242,6 +6399,12 @@ export function createDefaultAdminBlockchainConfig(): AdminBlockchainDashboardCo
     testModeBotDifficulty: DEFAULT_TEST_MODE_BOT_DIFFICULTY,
     renderFps: DEFAULT_RENDER_FPS,
     wsShipDeltaOnlyEnabled: DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED,
+    wsShipDeltaDefaultMigratedV2: true,
+    externalWalletEnabled: DEFAULT_EXTERNAL_WALLET_ENABLED,
+    ramServerOnlyModeEnabled: DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
+    render2DModeEnabled: DEFAULT_RENDER_2D_MODE_ENABLED,
+    zoneActivationOverrides: {},
+    gameplayPricing: createDefaultAdminGameplayPricingConfig(),
     updatedAt: Date.now(),
   };
 }
@@ -6447,9 +6610,26 @@ export function normalizeAdminBlockchainConfig(
     minTokenToBlockSwap: activeToken.minTokenToBlockSwap || DEFAULT_MIN_TOKEN_TO_BLOCK_SWAP,
     renderFps: normalizeAdminRenderFps(base.renderFps),
     wsShipDeltaOnlyEnabled:
-      typeof base.wsShipDeltaOnlyEnabled === 'boolean'
+      config && !config.wsShipDeltaDefaultMigratedV2
+        ? DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED
+        : typeof base.wsShipDeltaOnlyEnabled === 'boolean'
         ? base.wsShipDeltaOnlyEnabled
         : DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED,
+    wsShipDeltaDefaultMigratedV2: true,
+    externalWalletEnabled:
+      typeof base.externalWalletEnabled === 'boolean'
+        ? base.externalWalletEnabled
+        : DEFAULT_EXTERNAL_WALLET_ENABLED,
+    ramServerOnlyModeEnabled:
+      typeof base.ramServerOnlyModeEnabled === 'boolean'
+        ? base.ramServerOnlyModeEnabled
+        : DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
+    render2DModeEnabled:
+      typeof base.render2DModeEnabled === 'boolean'
+        ? base.render2DModeEnabled
+        : DEFAULT_RENDER_2D_MODE_ENABLED,
+    zoneActivationOverrides: normalizeAdminZoneActivationOverrides(base.zoneActivationOverrides),
+    gameplayPricing: normalizeAdminGameplayPricingConfig(base.gameplayPricing),
   };
 }
 
@@ -8254,6 +8434,8 @@ export function getAtomicPlasmaRepurchaseCooldownRemainingMs(
 export interface AtomicPlasmaFireCrystalCostCheck {
   allowed: boolean;
   minRequiredCrystals: number;
+  minCrystalsRequired: number;
+  consumePercent: number;
   currentCrystals: number;
   totalToConsume: number;
   remainingAfterFire: number;
@@ -8267,28 +8449,82 @@ export interface AtomicPlasmaFireCrystalCostCheck {
  * - Mientras carga (4 segundos) consume exactamente el 80% (`ATOMIC_PLASMA_FIRE_CRYSTAL_CONSUME_RATIO`) del Crystal actual.
  */
 export function calculateAtomicPlasmaFireCrystalCost(
-  currentPlayerCrystals: number
+  currentPlayerCrystals: number,
+  customPricing?:
+    | {
+        fireMinCrystals?: number;
+        fireConsumePercent?: number;
+        useCostCrystals?: number;
+        superWeapons?: Partial<
+          Record<AdminConfigurableSuperWeaponKey, Partial<AdminSuperWeaponPricingItem>>
+        >;
+      }
+    | Partial<AdminGameplayPricingConfig>
+    | null
 ): AtomicPlasmaFireCrystalCostCheck {
   const safeCrystals = Math.max(
     0,
     Math.floor(Number.isFinite(currentPlayerCrystals) ? currentPlayerCrystals : 0)
   );
-  if (safeCrystals < ATOMIC_PLASMA_FIRE_MIN_CRYSTALS) {
-    const missing = ATOMIC_PLASMA_FIRE_MIN_CRYSTALS - safeCrystals;
+  const swAtomic =
+    customPricing && 'superWeapons' in customPricing && customPricing.superWeapons
+      ? customPricing.superWeapons.atomic_plasma
+      : undefined;
+  const rawMin =
+    customPricing && 'fireMinCrystals' in customPricing && typeof customPricing.fireMinCrystals === 'number'
+      ? customPricing.fireMinCrystals
+      : swAtomic?.fireMinCrystals;
+  const rawPct =
+    customPricing &&
+    'fireConsumePercent' in customPricing &&
+    typeof customPricing.fireConsumePercent === 'number'
+      ? customPricing.fireConsumePercent
+      : swAtomic?.fireConsumePercent;
+  const rawExtraUseCrystals =
+    customPricing &&
+    'useCostCrystals' in customPricing &&
+    typeof customPricing.useCostCrystals === 'number'
+      ? customPricing.useCostCrystals
+      : swAtomic?.useCostCrystals;
+  const minRequiredCrystals =
+    typeof rawMin === 'number' && Number.isFinite(rawMin) && rawMin >= 0
+      ? Math.floor(rawMin)
+      : ATOMIC_PLASMA_FIRE_MIN_CRYSTALS;
+  const consumePercent =
+    typeof rawPct === 'number' && Number.isFinite(rawPct) && rawPct >= 0 && rawPct <= 100
+      ? Math.round(rawPct)
+      : Math.round(ATOMIC_PLASMA_FIRE_CRYSTAL_CONSUME_RATIO * 100);
+  const consumeRatio = consumePercent / 100;
+  const extraUseCrystals =
+    typeof rawExtraUseCrystals === 'number' &&
+    Number.isFinite(rawExtraUseCrystals) &&
+    rawExtraUseCrystals > 0
+      ? Math.floor(rawExtraUseCrystals)
+      : 0;
+  const effectiveMinRequired = Math.max(minRequiredCrystals, extraUseCrystals);
+  if (safeCrystals < effectiveMinRequired) {
+    const missing = effectiveMinRequired - safeCrystals;
     return {
       allowed: false,
-      minRequiredCrystals: ATOMIC_PLASMA_FIRE_MIN_CRYSTALS,
+      minRequiredCrystals: effectiveMinRequired,
+      minCrystalsRequired: effectiveMinRequired,
+      consumePercent,
       currentCrystals: safeCrystals,
       totalToConsume: 0,
       remainingAfterFire: safeCrystals,
-      reason: `Atomic Plasma requiere un mínimo de ${ATOMIC_PLASMA_FIRE_MIN_CRYSTALS.toLocaleString()} Crystal para disparar (tienes ${safeCrystals.toLocaleString()}, te faltan ${missing.toLocaleString()} Crystal).`,
-      reasonEn: `Atomic Plasma requires at least ${ATOMIC_PLASMA_FIRE_MIN_CRYSTALS.toLocaleString()} Crystal to fire (you have ${safeCrystals.toLocaleString()}, missing ${missing.toLocaleString()} Crystal).`,
+      reason: `Atomic Plasma requiere un mínimo de ${effectiveMinRequired.toLocaleString()} Crystal para disparar (tienes ${safeCrystals.toLocaleString()}, te faltan ${missing.toLocaleString()} Crystal).`,
+      reasonEn: `Atomic Plasma requires at least ${effectiveMinRequired.toLocaleString()} Crystal to fire (you have ${safeCrystals.toLocaleString()}, missing ${missing.toLocaleString()} Crystal).`,
     };
   }
-  const totalToConsume = Math.round(safeCrystals * ATOMIC_PLASMA_FIRE_CRYSTAL_CONSUME_RATIO);
+  const totalToConsume = Math.min(
+    safeCrystals,
+    Math.round(safeCrystals * consumeRatio) + extraUseCrystals
+  );
   return {
     allowed: true,
-    minRequiredCrystals: ATOMIC_PLASMA_FIRE_MIN_CRYSTALS,
+    minRequiredCrystals: effectiveMinRequired,
+    minCrystalsRequired: effectiveMinRequired,
+    consumePercent,
     currentCrystals: safeCrystals,
     totalToConsume,
     remainingAfterFire: Math.max(0, safeCrystals - totalToConsume),
@@ -8524,8 +8760,11 @@ export function canPurchaseSuperWeaponForBase(
         typeId?: SuperWeaponId;
         lastAtomicPlasmaPurchasedAt?: number | null;
         nowMs?: number;
+        gameplayPricing?: Partial<AdminGameplayPricingConfig> | null;
+        customPricing?: Partial<AdminGameplayPricingConfig> | Partial<AdminSuperWeaponPricingItem> | null;
       },
-  currentStoredCountArg?: number
+  currentStoredCountArg?: number,
+  gameplayPricingArg?: Partial<AdminGameplayPricingConfig> | null
 ): { allowed: boolean; reason?: string } {
   const baseLevel =
     typeof paramsOrBaseLevel === 'number' ? paramsOrBaseLevel : paramsOrBaseLevel.baseLevel;
@@ -8552,6 +8791,22 @@ export function canPurchaseSuperWeaponForBase(
     if (!spec) {
       return { allowed: false, reason: 'Tipo de Super Arma no válido.' };
     }
+    const rawCustom =
+      paramsOrBaseLevel.gameplayPricing ?? paramsOrBaseLevel.customPricing ?? gameplayPricingArg;
+    const isDirectItem =
+      rawCustom &&
+      typeof rawCustom === 'object' &&
+      !('superWeapons' in rawCustom) &&
+      ('costBlocks' in rawCustom || 'costCrystals' in rawCustom);
+    const effectivePricing = isDirectItem
+      ? {
+          ...getEffectiveSuperWeaponPricing(paramsOrBaseLevel.typeId, null),
+          ...(rawCustom as Partial<AdminSuperWeaponPricingItem>),
+        }
+      : getEffectiveSuperWeaponPricing(
+          paramsOrBaseLevel.typeId,
+          rawCustom as Partial<AdminGameplayPricingConfig> | null | undefined
+        );
     if (paramsOrBaseLevel.typeId === 'atomic_plasma') {
       const remCooldownMs = getAtomicPlasmaRepurchaseCooldownRemainingMs(
         paramsOrBaseLevel.lastAtomicPlasmaPurchasedAt,
@@ -8571,13 +8826,13 @@ export function canPurchaseSuperWeaponForBase(
     }
     if (
       (typeof paramsOrBaseLevel.playerBlocks === 'number' &&
-        paramsOrBaseLevel.playerBlocks < spec.costBlocks) ||
+        paramsOrBaseLevel.playerBlocks < effectivePricing.costBlocks) ||
       (typeof paramsOrBaseLevel.playerCrystals === 'number' &&
-        paramsOrBaseLevel.playerCrystals < spec.costCrystals)
+        paramsOrBaseLevel.playerCrystals < effectivePricing.costCrystals)
     ) {
       return {
         allowed: false,
-        reason: `Recursos insuficientes para comprar ${spec.name} (requiere ${spec.costBlocks} Block y ${spec.costCrystals} Crystal).`,
+        reason: `Recursos insuficientes para comprar ${spec.name} (requiere ${effectivePricing.costBlocks} Block y ${effectivePricing.costCrystals} Crystal).`,
       };
     }
   }
@@ -9145,6 +9400,8 @@ export interface GalaxyZoneSummary {
   playerCount: number;
   freeBasesCount: number;
   openForPurchase: boolean;
+  isActive?: boolean;
+  adminOverride?: boolean | null;
 }
 
 export function normalizeZoneId(zoneId: number | null | undefined, fallback = 1): number {
@@ -9266,6 +9523,30 @@ export function generateZoneHexBaseCoords(
  * Construye el resumen compacto de las 8 zonas para selección de zona por usuarios nuevos
  * y mapa galáctico: cantidad de jugadores existentes y cantidad de bases libres para comprar.
  */
+export function normalizeAdminZoneActivationOverrides(
+  raw?: Record<string | number, boolean | null | undefined> | null
+): Record<number, boolean | null> {
+  const result: Record<number, boolean | null> = {};
+  if (!raw || typeof raw !== 'object') {
+    return result;
+  }
+  for (let z = 1; z <= GALAXY_ZONE_COUNT; z++) {
+    const val = raw[z] ?? raw[String(z)];
+    if (val === true || val === false) {
+      result[z] = val;
+    } else if (val === null) {
+      result[z] = null;
+    }
+  }
+  return result;
+}
+
+/**
+ * Construye el resumen compacto de las 6 zonas para selección de zona por usuarios nuevos
+ * y mapa galáctico: cantidad de jugadores existentes, cantidad de bases libres para comprar,
+ * activación progresiva (Zona 1 activa por defecto, las demás se van activando a medida que se llena la anterior)
+ * y control manual del Admin (`zoneActivationOverrides`) para activarlas o desactivarlas aunque esté llena o no la anterior.
+ */
 export function buildGalaxyZoneSummaries(
   bases: ReadonlyArray<{
     id: string;
@@ -9277,8 +9558,17 @@ export function buildGalaxyZoneSummaries(
     reconstructionDeadlineAt?: number | null;
     rebuildingUntil?: number | null;
   }>,
-  nowMs: number = Date.now()
+  nowMsOrOverrides?: number | Record<number, boolean | null | undefined> | null,
+  zoneActivationOverrides?: Record<number, boolean | null | undefined> | null
 ): GalaxyZoneSummary[] {
+  const nowMs =
+    typeof nowMsOrOverrides === 'number' && Number.isFinite(nowMsOrOverrides)
+      ? nowMsOrOverrides
+      : Date.now();
+  const effectiveOverrides =
+    typeof nowMsOrOverrides === 'object' && nowMsOrOverrides !== null
+      ? nowMsOrOverrides
+      : zoneActivationOverrides;
   const buckets = new Map<
     number,
     { totalBases: number; playerCount: number; freeBasesCount: number }
@@ -9310,11 +9600,11 @@ export function buildGalaxyZoneSummaries(
   }
 
   // Regla de llenado progresivo de Zonas:
-  // - Las zonas deben ir completándose para poder abrir una zona nueva vacía.
+  // - La Zona 1 está activa por defecto, las demás zonas no; se van activando automáticamente a medida que se llena la zona anterior.
   // - Si una o más zonas ya tienen al menos 1 base ocupada por jugador humano Y todavía tienen bases libres,
-  //   el jugador puede elegir en cuál de esas zonas ocupadas comprar (por si en alguna zona quedaron huecos).
-  // - Solo cuando ninguna zona con jugadores tiene bases libres (ya sea porque todas están llenas o el universo está vacío),
-  //   se habilita la siguiente zona vacía de menor número con bases libres.
+  //   esas zonas permanecen abiertas.
+  // - Cuando se completa una zona (ninguna zona con jugadores tiene bases libres), se activa automáticamente la siguiente zona.
+  // - Además, el Admin puede activar (`true`) o desactivar (`false`) manualmente cualquier zona aunque esté llena o no la zona anterior.
   const partiallyOccupiedZones = new Set<number>();
   for (let z = 1; z <= GALAXY_ZONE_COUNT; z++) {
     const c = buckets.get(z)!;
@@ -9333,15 +9623,34 @@ export function buildGalaxyZoneSummaries(
     }
   }
 
+  const normalizedOverrides = normalizeAdminZoneActivationOverrides(effectiveOverrides);
   const summaries: GalaxyZoneSummary[] = [];
   for (let z = 1; z <= GALAXY_ZONE_COUNT; z++) {
     const bounds = getZoneBounds(z);
     const counts = buckets.get(z)!;
     const names = GALAXY_ZONE_NAMES[z] || { es: `Zona ${z}`, en: `Zone ${z}` };
-    const openForPurchase =
+    const overrideVal =
+      normalizedOverrides[z] === true
+        ? true
+        : normalizedOverrides[z] === false
+        ? false
+        : null;
+    const autoOpenForPurchase =
       partiallyOccupiedZones.size > 0
         ? partiallyOccupiedZones.has(z)
         : nextUnlockEmptyZoneId === z;
+    const autoActive = autoOpenForPurchase || counts.playerCount > 0 || z === 1;
+    const isActive =
+      overrideVal === true ? true : overrideVal === false ? false : autoActive;
+    const openForPurchase =
+      counts.freeBasesCount <= 0
+        ? false
+        : overrideVal === true
+        ? true
+        : overrideVal === false
+        ? false
+        : autoOpenForPurchase;
+
     summaries.push({
       zoneId: z,
       nameEs: names.es,
@@ -9354,6 +9663,8 @@ export function buildGalaxyZoneSummaries(
       playerCount: counts.playerCount,
       freeBasesCount: counts.freeBasesCount,
       openForPurchase,
+      isActive,
+      adminOverride: overrideVal,
     });
   }
   return summaries;
@@ -9364,24 +9675,26 @@ export function buildGalaxyZoneSummaries(
  */
 export function getOpenZoneIdsForBasePurchase(
   bases: Parameters<typeof buildGalaxyZoneSummaries>[0],
-  nowMs: number = Date.now()
+  nowMsOrOverrides?: number | Record<number, boolean | null | undefined> | null,
+  zoneActivationOverrides?: Record<number, boolean | null | undefined> | null
 ): number[] {
-  return buildGalaxyZoneSummaries(bases, nowMs)
+  return buildGalaxyZoneSummaries(bases, nowMsOrOverrides, zoneActivationOverrides)
     .filter((z) => z.openForPurchase)
     .map((z) => z.zoneId);
 }
 
 /**
  * Valida si un jugador nuevo puede seleccionar o comprar una Base Estelar en `targetZoneId`
- * respetando la regla de completado progresivo y elección entre zonas con al menos 1 base ocupada.
+ * respetando la regla de completado progresivo y los controles manuales del Admin.
  */
 export function canPurchaseBaseInZone(
   bases: Parameters<typeof buildGalaxyZoneSummaries>[0],
   targetZoneId: number,
-  nowMs: number = Date.now()
+  nowMsOrOverrides?: number | Record<number, boolean | null | undefined> | null,
+  zoneActivationOverrides?: Record<number, boolean | null | undefined> | null
 ): { allowed: boolean; openZoneIds: number[]; reason?: string } {
   const z = normalizeZoneId(targetZoneId, 1);
-  const summaries = buildGalaxyZoneSummaries(bases, nowMs);
+  const summaries = buildGalaxyZoneSummaries(bases, nowMsOrOverrides, zoneActivationOverrides);
   const openZoneIds = summaries.filter((s) => s.openForPurchase).map((s) => s.zoneId);
   const target = summaries.find((s) => s.zoneId === z);
   if (!target) {
@@ -9398,7 +9711,14 @@ export function canPurchaseBaseInZone(
     const openLabel =
       openZoneIds.length > 0
         ? openZoneIds.map((id) => `Zona ${id}`).join(', ')
-        : 'ninguna (todas completas)';
+        : 'ninguna (todas completas o desactivadas)';
+    if (target.adminOverride === false) {
+      return {
+        allowed: false,
+        openZoneIds,
+        reason: `La Zona ${z} está desactivada por el administrador. Zonas activas disponibles: ${openLabel}.`,
+      };
+    }
     return {
       allowed: false,
       openZoneIds,
@@ -11226,6 +11546,7 @@ export function getCrystalBridgeVisualNanobots(params: {
 // SALTO GALÁCTICO ("SALTO G") — SUPER ARMA COMPRABLE POR CANTIDADES
 // ============================================================================
 
+export const GALACTIC_JUMP_MIN_BASE_LEVEL = SUPER_WEAPON_MIN_BASE_LEVEL; // Solo se puede comprar desde el Nivel 5 de la Base Estelar
 export const GALACTIC_JUMP_MAX_SHIPS = 35; // Cada Salto Galáctico permite llevar hasta 35 naves (si selecciona más, toma 35 al azar)
 export const GALACTIC_JUMP_DURATION_SEC = 3; // Desaparecen del origen y aparecen en el destino en 3 segundos
 export const GALACTIC_JUMP_DURATION_MS = GALACTIC_JUMP_DURATION_SEC * 1000; // 3000 ms
@@ -11233,9 +11554,317 @@ export const GALACTIC_JUMP_VANISH_EFFECT_DURATION_MS = 1400; // Efecto visual al
 export const GALACTIC_JUMP_APPEAR_EFFECT_DURATION_MS = 1400; // Efecto visual al aparecer las naves en el punto indicado
 export const GALACTIC_JUMP_UNIT_COST_BLOCKS = 350; // Precio unitario en Block por cada Salto Galáctico
 export const GALACTIC_JUMP_UNIT_COST_CRYSTALS = 700; // Precio unitario en Crystal por cada Salto Galáctico
+export const GALACTIC_JUMP_USE_CRYSTAL_COST = 200; // Cuando se usa un Salto Galáctico consume 200 de Crystal por defecto (editable por el Admin)
+export const GALACTIC_JUMP_USE_BLOCK_COST = 0; // Consumo en Block al usar Salto Galáctico (0 por defecto, editable por el Admin)
 export const GALACTIC_JUMP_MAX_BATCH_PURCHASE = 99; // Cantidad máxima por compra individual
 
-export function calculateGalacticJumpPurchaseCost(quantity: number): {
+export const CLAN_CREATE_MIN_BASE_LEVEL = 5; // Mínimo Nivel 5 en la base para crear un clan
+export const MAX_CLANS_PER_ZONE = 6; // Máximo 6 clanes por zona
+export const MAX_PLAYERS_PER_CLAN = 5; // Cada clan máximo 5 jugadores contando el dueño
+export const DEFAULT_CLAN_PERMIT_COST_BLOCKS = 50_000; // Permiso de Clanes cuesta 50,000 Block (editable por el Admin)
+export const DEFAULT_CLAN_PERMIT_COST_CRYSTALS = 50_000; // Permiso de Clanes cuesta 50,000 Crystal (editable por el Admin)
+export const DEFAULT_CLAN_JOIN_COST_BLOCKS = 14_000; // Para entrar al clan el jugador paga 14,000 Block que van al dueño del clan (editable por el Admin)
+export const CLAN_BASE_RESTORE_SHARE_RATIO = 0.50; // Si la base de un miembro es exterminada, el clan puede restaurar el 50% y el otro 50% el usuario destruido
+
+export function createDefaultAdminGameplayPricingConfig(): AdminGameplayPricingConfig {
+  return {
+    baseUpgrade: {
+      level1Crystals: BASE_UPGRADE_LEVEL_1_CRYSTALS,
+      level1Blocks: BASE_UPGRADE_LEVEL_1_BLOCKS,
+      crystalsIncreasePerLevel: BASE_UPGRADE_CRYSTALS_INCREASE_PER_LEVEL,
+      blocksIncreasePerLevel: BASE_UPGRADE_BLOCKS_INCREASE_PER_LEVEL,
+      upgradeTimeSec: BASE_UPGRADE_TIME_SEC,
+    },
+    superWeapons: {
+      orbital_missile_launcher: {
+        id: 'orbital_missile_launcher',
+        costBlocks: SUPER_WEAPON_CATALOG.orbital_missile_launcher.costBlocks,
+        costCrystals: SUPER_WEAPON_CATALOG.orbital_missile_launcher.costCrystals,
+        upgradeCostBlocks: SUPER_WEAPON_CATALOG.orbital_missile_launcher.upgradeCostBlocks,
+        upgradeCostCrystals: SUPER_WEAPON_CATALOG.orbital_missile_launcher.upgradeCostCrystals,
+        useCostBlocks: 0,
+        useCostCrystals: 0,
+      },
+      freezing_tower: {
+        id: 'freezing_tower',
+        costBlocks: SUPER_WEAPON_CATALOG.freezing_tower.costBlocks,
+        costCrystals: SUPER_WEAPON_CATALOG.freezing_tower.costCrystals,
+        upgradeCostBlocks: SUPER_WEAPON_CATALOG.freezing_tower.upgradeCostBlocks,
+        upgradeCostCrystals: SUPER_WEAPON_CATALOG.freezing_tower.upgradeCostCrystals,
+        useCostBlocks: 0,
+        useCostCrystals: 0,
+      },
+      nano_repair_tower: {
+        id: 'nano_repair_tower',
+        costBlocks: SUPER_WEAPON_CATALOG.nano_repair_tower.costBlocks,
+        costCrystals: SUPER_WEAPON_CATALOG.nano_repair_tower.costCrystals,
+        upgradeCostBlocks: SUPER_WEAPON_CATALOG.nano_repair_tower.upgradeCostBlocks,
+        upgradeCostCrystals: SUPER_WEAPON_CATALOG.nano_repair_tower.upgradeCostCrystals,
+        useCostBlocks: 0,
+        useCostCrystals: 0,
+      },
+      laser_destroyer: {
+        id: 'laser_destroyer',
+        costBlocks: SUPER_WEAPON_CATALOG.laser_destroyer.costBlocks,
+        costCrystals: SUPER_WEAPON_CATALOG.laser_destroyer.costCrystals,
+        upgradeCostBlocks: SUPER_WEAPON_CATALOG.laser_destroyer.upgradeCostBlocks,
+        upgradeCostCrystals: SUPER_WEAPON_CATALOG.laser_destroyer.upgradeCostCrystals,
+        useCostBlocks: 0,
+        useCostCrystals: 0,
+      },
+      atomic_plasma: {
+        id: 'atomic_plasma',
+        costBlocks: SUPER_WEAPON_CATALOG.atomic_plasma.costBlocks,
+        costCrystals: SUPER_WEAPON_CATALOG.atomic_plasma.costCrystals,
+        upgradeCostBlocks: SUPER_WEAPON_CATALOG.atomic_plasma.upgradeCostBlocks,
+        upgradeCostCrystals: SUPER_WEAPON_CATALOG.atomic_plasma.upgradeCostCrystals,
+        useCostBlocks: 0,
+        useCostCrystals: 0,
+        fireMinCrystals: ATOMIC_PLASMA_FIRE_MIN_CRYSTALS,
+        fireConsumePercent: Math.round(ATOMIC_PLASMA_FIRE_CRYSTAL_CONSUME_RATIO * 100),
+      },
+      galactic_jump: {
+        id: 'galactic_jump',
+        costBlocks: GALACTIC_JUMP_UNIT_COST_BLOCKS,
+        costCrystals: GALACTIC_JUMP_UNIT_COST_CRYSTALS,
+        upgradeCostBlocks: 0,
+        upgradeCostCrystals: 0,
+        useCostBlocks: GALACTIC_JUMP_USE_BLOCK_COST,
+        useCostCrystals: GALACTIC_JUMP_USE_CRYSTAL_COST,
+      },
+    },
+    clan: {
+      permitCostBlocks: DEFAULT_CLAN_PERMIT_COST_BLOCKS,
+      permitCostCrystals: DEFAULT_CLAN_PERMIT_COST_CRYSTALS,
+      joinCostBlocks: DEFAULT_CLAN_JOIN_COST_BLOCKS,
+    },
+  };
+}
+
+export function normalizeAdminGameplayPricingConfig(
+  raw?:
+    | {
+        baseUpgrade?: Partial<AdminBaseUpgradePricingConfig> | null;
+        superWeapons?: Partial<
+          Record<AdminConfigurableSuperWeaponKey, Partial<AdminSuperWeaponPricingItem>>
+        > | null;
+        clan?: Partial<AdminClanPricingConfig> | null;
+      }
+    | Partial<AdminGameplayPricingConfig>
+    | null
+): AdminGameplayPricingConfig {
+  const defaults = createDefaultAdminGameplayPricingConfig();
+  if (!raw || typeof raw !== 'object') {
+    return defaults;
+  }
+  const rawBase = raw.baseUpgrade || ({} as Partial<AdminBaseUpgradePricingConfig>);
+  const baseUpgrade: AdminBaseUpgradePricingConfig = {
+    level1Crystals:
+      typeof rawBase.level1Crystals === 'number' &&
+      Number.isFinite(rawBase.level1Crystals) &&
+      rawBase.level1Crystals >= 0
+        ? Math.floor(rawBase.level1Crystals)
+        : defaults.baseUpgrade.level1Crystals,
+    level1Blocks:
+      typeof rawBase.level1Blocks === 'number' &&
+      Number.isFinite(rawBase.level1Blocks) &&
+      rawBase.level1Blocks >= 0
+        ? Math.floor(rawBase.level1Blocks)
+        : defaults.baseUpgrade.level1Blocks,
+    crystalsIncreasePerLevel:
+      typeof rawBase.crystalsIncreasePerLevel === 'number' &&
+      Number.isFinite(rawBase.crystalsIncreasePerLevel) &&
+      rawBase.crystalsIncreasePerLevel >= 0
+        ? Math.floor(rawBase.crystalsIncreasePerLevel)
+        : defaults.baseUpgrade.crystalsIncreasePerLevel,
+    blocksIncreasePerLevel:
+      typeof rawBase.blocksIncreasePerLevel === 'number' &&
+      Number.isFinite(rawBase.blocksIncreasePerLevel) &&
+      rawBase.blocksIncreasePerLevel >= 0
+        ? Math.floor(rawBase.blocksIncreasePerLevel)
+        : defaults.baseUpgrade.blocksIncreasePerLevel,
+    upgradeTimeSec:
+      typeof rawBase.upgradeTimeSec === 'number' &&
+      Number.isFinite(rawBase.upgradeTimeSec) &&
+      rawBase.upgradeTimeSec > 0
+        ? Math.max(1, Math.round(rawBase.upgradeTimeSec))
+        : defaults.baseUpgrade.upgradeTimeSec,
+  };
+
+  const rawSw = (raw.superWeapons || {}) as Partial<
+    Record<AdminConfigurableSuperWeaponKey, Partial<AdminSuperWeaponPricingItem>>
+  >;
+  const superWeapons: AdminSuperWeaponsPricingMap = { ...defaults.superWeapons };
+  for (const key of ADMIN_SUPER_WEAPON_KEYS) {
+    const defItem = defaults.superWeapons[key];
+    const item = rawSw[key];
+    if (!item || typeof item !== 'object') {
+      superWeapons[key] = { ...defItem };
+      continue;
+    }
+    const normalizedItem: AdminSuperWeaponPricingItem = {
+      id: key,
+      costBlocks:
+        typeof item.costBlocks === 'number' &&
+        Number.isFinite(item.costBlocks) &&
+        item.costBlocks >= 0
+          ? Math.floor(item.costBlocks)
+          : defItem.costBlocks,
+      costCrystals:
+        typeof item.costCrystals === 'number' &&
+        Number.isFinite(item.costCrystals) &&
+        item.costCrystals >= 0
+          ? Math.floor(item.costCrystals)
+          : defItem.costCrystals,
+      upgradeCostBlocks:
+        typeof item.upgradeCostBlocks === 'number' &&
+        Number.isFinite(item.upgradeCostBlocks) &&
+        item.upgradeCostBlocks >= 0
+          ? Math.floor(item.upgradeCostBlocks)
+          : defItem.upgradeCostBlocks,
+      upgradeCostCrystals:
+        typeof item.upgradeCostCrystals === 'number' &&
+        Number.isFinite(item.upgradeCostCrystals) &&
+        item.upgradeCostCrystals >= 0
+          ? Math.floor(item.upgradeCostCrystals)
+          : defItem.upgradeCostCrystals,
+      useCostBlocks:
+        typeof item.useCostBlocks === 'number' &&
+        Number.isFinite(item.useCostBlocks) &&
+        item.useCostBlocks >= 0
+          ? Math.floor(item.useCostBlocks)
+          : defItem.useCostBlocks,
+      useCostCrystals:
+        typeof item.useCostCrystals === 'number' &&
+        Number.isFinite(item.useCostCrystals) &&
+        item.useCostCrystals >= 0
+          ? Math.floor(item.useCostCrystals)
+          : defItem.useCostCrystals,
+    };
+    if (key === 'atomic_plasma') {
+      normalizedItem.fireMinCrystals =
+        typeof item.fireMinCrystals === 'number' &&
+        Number.isFinite(item.fireMinCrystals) &&
+        item.fireMinCrystals >= 0
+          ? Math.floor(item.fireMinCrystals)
+          : defItem.fireMinCrystals ?? ATOMIC_PLASMA_FIRE_MIN_CRYSTALS;
+      normalizedItem.fireConsumePercent =
+        typeof item.fireConsumePercent === 'number' &&
+        Number.isFinite(item.fireConsumePercent) &&
+        item.fireConsumePercent >= 0 &&
+        item.fireConsumePercent <= 100
+          ? Math.round(item.fireConsumePercent)
+          : defItem.fireConsumePercent ?? Math.round(ATOMIC_PLASMA_FIRE_CRYSTAL_CONSUME_RATIO * 100);
+    }
+    superWeapons[key] = normalizedItem;
+  }
+
+  const rawClan = raw.clan || ({} as Partial<AdminClanPricingConfig>);
+  const defClan = defaults.clan!;
+  const clan: AdminClanPricingConfig = {
+    permitCostBlocks:
+      typeof rawClan.permitCostBlocks === 'number' &&
+      Number.isFinite(rawClan.permitCostBlocks) &&
+      rawClan.permitCostBlocks >= 0
+        ? Math.floor(rawClan.permitCostBlocks)
+        : defClan.permitCostBlocks,
+    permitCostCrystals:
+      typeof rawClan.permitCostCrystals === 'number' &&
+      Number.isFinite(rawClan.permitCostCrystals) &&
+      rawClan.permitCostCrystals >= 0
+        ? Math.floor(rawClan.permitCostCrystals)
+        : defClan.permitCostCrystals,
+    joinCostBlocks:
+      typeof rawClan.joinCostBlocks === 'number' &&
+      Number.isFinite(rawClan.joinCostBlocks) &&
+      rawClan.joinCostBlocks >= 0
+        ? Math.floor(rawClan.joinCostBlocks)
+        : defClan.joinCostBlocks,
+  };
+
+  return {
+    baseUpgrade,
+    superWeapons,
+    clan,
+  };
+}
+
+export function getEffectiveClanPricing(
+  customConfig?: Partial<AdminGameplayPricingConfig> | null
+): AdminClanPricingConfig {
+  const normalized = normalizeAdminGameplayPricingConfig(customConfig);
+  return (
+    normalized.clan || {
+      permitCostBlocks: DEFAULT_CLAN_PERMIT_COST_BLOCKS,
+      permitCostCrystals: DEFAULT_CLAN_PERMIT_COST_CRYSTALS,
+      joinCostBlocks: DEFAULT_CLAN_JOIN_COST_BLOCKS,
+    }
+  );
+}
+
+export function getEffectiveSuperWeaponPricing(
+  typeId: AdminConfigurableSuperWeaponKey,
+  customConfig?: Partial<AdminGameplayPricingConfig> | null
+): AdminSuperWeaponPricingItem & { fireMinCrystals: number; fireConsumePercent: number } {
+  const normalized = normalizeAdminGameplayPricingConfig(customConfig);
+  const item =
+    normalized.superWeapons[typeId] || createDefaultAdminGameplayPricingConfig().superWeapons[typeId];
+  return {
+    ...item,
+    fireMinCrystals: item.fireMinCrystals ?? ATOMIC_PLASMA_FIRE_MIN_CRYSTALS,
+    fireConsumePercent:
+      item.fireConsumePercent ?? Math.round(ATOMIC_PLASMA_FIRE_CRYSTAL_CONSUME_RATIO * 100),
+  };
+}
+
+export function canActivateOrUseSuperWeapon(params: {
+  typeId?: SuperWeaponId;
+  key?: SuperWeaponId;
+  playerBlocks: number;
+  playerCrystals: number;
+  gameplayPricing?: Partial<AdminGameplayPricingConfig> | null;
+  customPricing?: Partial<AdminGameplayPricingConfig> | null;
+}): {
+  allowed: boolean;
+  useCostBlocks: number;
+  useCostCrystals: number;
+  reason?: string;
+} {
+  const effectiveTypeId = (params.typeId || params.key || 'orbital_missile_launcher') as SuperWeaponId;
+  const pricing = getEffectiveSuperWeaponPricing(
+    effectiveTypeId,
+    params.gameplayPricing ?? params.customPricing
+  );
+  const spec = SUPER_WEAPON_CATALOG[effectiveTypeId];
+  const reqBlocks = Math.max(0, Math.floor(pricing.useCostBlocks || 0));
+  const reqCrystals = Math.max(0, Math.floor(pricing.useCostCrystals || 0));
+  if (params.playerBlocks < reqBlocks || params.playerCrystals < reqCrystals) {
+    const parts: string[] = [];
+    if (reqBlocks > 0) parts.push(`${reqBlocks.toLocaleString()} Block`);
+    if (reqCrystals > 0) parts.push(`${reqCrystals.toLocaleString()} Crystal`);
+    return {
+      allowed: false,
+      useCostBlocks: reqBlocks,
+      useCostCrystals: reqCrystals,
+      reason: `Recursos insuficientes para activar ${spec?.name || effectiveTypeId}: consume ${parts.join(' y ')}.`,
+    };
+  }
+  return {
+    allowed: true,
+    useCostBlocks: reqBlocks,
+    useCostCrystals: reqCrystals,
+  };
+}
+
+export function calculateGalacticJumpPurchaseCost(
+  quantity: number,
+  customUnitCosts?: {
+    costBlocks?: number;
+    costCrystals?: number;
+    unitCostBlocks?: number;
+    unitCostCrystals?: number;
+  } | null
+): {
   quantity: number;
   costBlocks: number;
   costCrystals: number;
@@ -11247,19 +11876,38 @@ export function calculateGalacticJumpPurchaseCost(quantity: number): {
       Math.floor(Number.isFinite(quantity) ? Number(quantity) : 1)
     )
   );
+  const rawBlocks = customUnitCosts?.costBlocks ?? customUnitCosts?.unitCostBlocks;
+  const rawCrystals = customUnitCosts?.costCrystals ?? customUnitCosts?.unitCostCrystals;
+  const unitBlocks =
+    typeof rawBlocks === 'number' && Number.isFinite(rawBlocks) && rawBlocks >= 0
+      ? Math.floor(rawBlocks)
+      : GALACTIC_JUMP_UNIT_COST_BLOCKS;
+  const unitCrystals =
+    typeof rawCrystals === 'number' && Number.isFinite(rawCrystals) && rawCrystals >= 0
+      ? Math.floor(rawCrystals)
+      : GALACTIC_JUMP_UNIT_COST_CRYSTALS;
   return {
     quantity: cleanQty,
-    costBlocks: cleanQty * GALACTIC_JUMP_UNIT_COST_BLOCKS,
-    costCrystals: cleanQty * GALACTIC_JUMP_UNIT_COST_CRYSTALS,
+    costBlocks: cleanQty * unitBlocks,
+    costCrystals: cleanQty * unitCrystals,
   };
 }
 
 export function canPurchaseGalacticJumps(params: {
   hasBase: boolean;
+  baseLevel?: number;
   baseIsDestroyed?: boolean;
   quantity: number;
   playerBlocks: number;
   playerCrystals: number;
+  unitCostBlocks?: number;
+  unitCostCrystals?: number;
+  customUnitCosts?: {
+    costBlocks?: number;
+    costCrystals?: number;
+    unitCostBlocks?: number;
+    unitCostCrystals?: number;
+  } | null;
 }): {
   allowed: boolean;
   quantity: number;
@@ -11267,7 +11915,13 @@ export function canPurchaseGalacticJumps(params: {
   costCrystals: number;
   reason?: string;
 } {
-  const { quantity, costBlocks, costCrystals } = calculateGalacticJumpPurchaseCost(params.quantity);
+  const { quantity, costBlocks, costCrystals } = calculateGalacticJumpPurchaseCost(
+    params.quantity,
+    params.customUnitCosts ?? {
+      unitCostBlocks: params.unitCostBlocks,
+      unitCostCrystals: params.unitCostCrystals,
+    }
+  );
   if (!params.hasBase) {
     return {
       allowed: false,
@@ -11286,6 +11940,19 @@ export function canPurchaseGalacticJumps(params: {
       reason: 'Tu Base Estelar está destruida; reconstrúyela primero.',
     };
   }
+  const effectiveBaseLevel =
+    typeof params.baseLevel === 'number' && Number.isFinite(params.baseLevel)
+      ? Math.floor(params.baseLevel)
+      : GALACTIC_JUMP_MIN_BASE_LEVEL;
+  if (effectiveBaseLevel < GALACTIC_JUMP_MIN_BASE_LEVEL) {
+    return {
+      allowed: false,
+      quantity,
+      costBlocks,
+      costCrystals,
+      reason: `Solo puedes comprar Saltos Galácticos desde el Nivel ${GALACTIC_JUMP_MIN_BASE_LEVEL} de tu Base Estelar (actual: Nivel ${effectiveBaseLevel}).`,
+    };
+  }
   if (params.playerBlocks < costBlocks || params.playerCrystals < costCrystals) {
     return {
       allowed: false,
@@ -11300,6 +11967,79 @@ export function canPurchaseGalacticJumps(params: {
     quantity,
     costBlocks,
     costCrystals,
+  };
+}
+
+export function canUseGalacticJump(params: {
+  availableJumps: number;
+  playerCrystals: number;
+  playerBlocks?: number;
+  useCostCrystals?: number;
+  useCostBlocks?: number;
+}): {
+  allowed: boolean;
+  useCostCrystals: number;
+  useCostBlocks: number;
+  costCrystals: number;
+  costBlocks: number;
+  reason?: string;
+  reasonEn?: string;
+} {
+  const reqCrystals =
+    typeof params.useCostCrystals === 'number' &&
+    Number.isFinite(params.useCostCrystals) &&
+    params.useCostCrystals >= 0
+      ? Math.floor(params.useCostCrystals)
+      : GALACTIC_JUMP_USE_CRYSTAL_COST;
+  const reqBlocks =
+    typeof params.useCostBlocks === 'number' &&
+    Number.isFinite(params.useCostBlocks) &&
+    params.useCostBlocks >= 0
+      ? Math.floor(params.useCostBlocks)
+      : GALACTIC_JUMP_USE_BLOCK_COST;
+  if (params.availableJumps < 1) {
+    return {
+      allowed: false,
+      useCostCrystals: reqCrystals,
+      useCostBlocks: reqBlocks,
+      costCrystals: reqCrystals,
+      costBlocks: reqBlocks,
+      reason: 'No tienes Saltos Galácticos disponibles. Adquiere Saltos en la sección de Super Armas.',
+      reasonEn: 'You have no Galactic Jumps available. Purchase Jumps in the Super Weapons section.',
+    };
+  }
+  const curCrystals = Math.max(0, Math.floor(Number(params.playerCrystals || 0)));
+  const curBlocks =
+    typeof params.playerBlocks === 'number' && Number.isFinite(params.playerBlocks)
+      ? Math.max(0, Math.floor(params.playerBlocks))
+      : Infinity;
+  if (curCrystals < reqCrystals || curBlocks < reqBlocks) {
+    const partsEs: string[] = [];
+    const partsEn: string[] = [];
+    if (reqCrystals > 0) {
+      partsEs.push(`${reqCrystals.toLocaleString()} Crystal`);
+      partsEn.push(`${reqCrystals.toLocaleString()} Crystal`);
+    }
+    if (reqBlocks > 0) {
+      partsEs.push(`${reqBlocks.toLocaleString()} Block`);
+      partsEn.push(`${reqBlocks.toLocaleString()} Block`);
+    }
+    return {
+      allowed: false,
+      useCostCrystals: reqCrystals,
+      useCostBlocks: reqBlocks,
+      costCrystals: reqCrystals,
+      costBlocks: reqBlocks,
+      reason: `Usar el Salto Galáctico consume ${partsEs.join(' y ')} (tienes ${curCrystals.toLocaleString()} Crystal).`,
+      reasonEn: `Using Galactic Jump consumes ${partsEn.join(' and ')} (you have ${curCrystals.toLocaleString()} Crystal).`,
+    };
+  }
+  return {
+    allowed: true,
+    useCostCrystals: reqCrystals,
+    useCostBlocks: reqBlocks,
+    costCrystals: reqCrystals,
+    costBlocks: reqBlocks,
   };
 }
 
@@ -11405,5 +12145,688 @@ export function computeGalacticJumpDestinations(params: {
     };
   });
 }
+
+// ============================================================================
+// SISTEMA DE ALIANZAS Y CLANES POR ZONA + RESTAURACIÓN 50% EQUITATIVA + ACOMODO DE NAVES
+// ============================================================================
+
+export interface GalaxyClan {
+  id: string;
+  name: string;
+  zoneId: number;
+  ownerId: string;
+  ownerName: string;
+  memberIds: string[]; // Máximo 5 jugadores contando al dueño (MAX_PLAYERS_PER_CLAN = 5)
+  memberRestoreAuthorizations: Record<string, boolean>; // Autorización de cada miembro al unirse para cubrir el 50% de restauración de base destruida
+  pendingJoinRequestPlayerIds: string[]; // Jugadores que han solicitado unirse al clan
+  pendingInvitePlayerIds: string[]; // Jugadores invitados por el dueño del clan
+  createdAt: number;
+  updatedAt: number;
+}
+
+export function canPurchaseClanPermit(params: {
+  hasBase: boolean;
+  baseIsDestroyed?: boolean;
+  baseLevel: number;
+  alreadyHasPermit?: boolean;
+  alreadyInClan?: boolean;
+  playerBlocks: number;
+  playerCrystals: number;
+  gameplayPricing?: Partial<AdminGameplayPricingConfig> | null;
+}): {
+  allowed: boolean;
+  costBlocks: number;
+  costCrystals: number;
+  reason?: string;
+} {
+  const clanPricing = getEffectiveClanPricing(params.gameplayPricing);
+  const costBlocks = clanPricing.permitCostBlocks;
+  const costCrystals = clanPricing.permitCostCrystals;
+  if (params.alreadyHasPermit) {
+    return {
+      allowed: false,
+      costBlocks,
+      costCrystals,
+      reason: 'Ya posees un Permiso de Clanes activo.',
+    };
+  }
+  if (params.alreadyInClan) {
+    return {
+      allowed: false,
+      costBlocks,
+      costCrystals,
+      reason: 'Ya perteneces a un Clan. Si deseas crear uno nuevo debes salir primero del clan actual.',
+    };
+  }
+  if (!params.hasBase || params.baseIsDestroyed) {
+    return {
+      allowed: false,
+      costBlocks,
+      costCrystals,
+      reason: 'Debes poseer una Base Estelar activa en tu zona para adquirir el Permiso de Clanes.',
+    };
+  }
+  if (params.baseLevel < CLAN_CREATE_MIN_BASE_LEVEL) {
+    return {
+      allowed: false,
+      costBlocks,
+      costCrystals,
+      reason: `Para formar un clan, tu Base Estelar debe tener mínimo Nivel ${CLAN_CREATE_MIN_BASE_LEVEL} (actual: Nivel ${params.baseLevel}).`,
+    };
+  }
+  if (params.playerBlocks < costBlocks || params.playerCrystals < costCrystals) {
+    return {
+      allowed: false,
+      costBlocks,
+      costCrystals,
+      reason: `Recursos insuficientes para comprar el Permiso de Clanes: cuesta ${costBlocks.toLocaleString()} Block y ${costCrystals.toLocaleString()} Crystal.`,
+    };
+  }
+  return {
+    allowed: true,
+    costBlocks,
+    costCrystals,
+  };
+}
+
+export function canCreateClan(params: {
+  clanName: string;
+  zoneId: number;
+  hasBase: boolean;
+  baseIsDestroyed?: boolean;
+  baseLevel: number;
+  alreadyInClan?: boolean;
+  hasClanPermit?: boolean;
+  playerBlocks: number;
+  playerCrystals: number;
+  existingClansInZoneCount: number;
+  existingClanNames?: ReadonlyArray<string>;
+  gameplayPricing?: Partial<AdminGameplayPricingConfig> | null;
+}): {
+  allowed: boolean;
+  cleanName: string;
+  permitCostBlocks: number;
+  permitCostCrystals: number;
+  needsToPayPermitNow: boolean;
+  reason?: string;
+} {
+  const clanPricing = getEffectiveClanPricing(params.gameplayPricing);
+  const permitCostBlocks = clanPricing.permitCostBlocks;
+  const permitCostCrystals = clanPricing.permitCostCrystals;
+  const cleanName = String(params.clanName || '').trim().replace(/\s+/g, ' ');
+  const needsToPayPermitNow = !params.hasClanPermit;
+
+  if (!params.hasBase || params.baseIsDestroyed) {
+    return {
+      allowed: false,
+      cleanName,
+      permitCostBlocks,
+      permitCostCrystals,
+      needsToPayPermitNow,
+      reason: 'Debes poseer una Base Estelar activa en la zona donde estás jugando para formar un clan.',
+    };
+  }
+  if (params.baseLevel < CLAN_CREATE_MIN_BASE_LEVEL) {
+    return {
+      allowed: false,
+      cleanName,
+      permitCostBlocks,
+      permitCostCrystals,
+      needsToPayPermitNow,
+      reason: `Para formar un clan el creador debe tener mínimo Nivel ${CLAN_CREATE_MIN_BASE_LEVEL} en su Base Estelar (actual: Nivel ${params.baseLevel}).`,
+    };
+  }
+  if (params.alreadyInClan) {
+    return {
+      allowed: false,
+      cleanName,
+      permitCostBlocks,
+      permitCostCrystals,
+      needsToPayPermitNow,
+      reason: 'Ya perteneces a un clan activo.',
+    };
+  }
+  if (params.existingClansInZoneCount >= MAX_CLANS_PER_ZONE) {
+    return {
+      allowed: false,
+      cleanName,
+      permitCostBlocks,
+      permitCostCrystals,
+      needsToPayPermitNow,
+      reason: `La Zona ${params.zoneId} ya alcanzó el máximo permitido de ${MAX_CLANS_PER_ZONE} clanes (${params.existingClansInZoneCount}/${MAX_CLANS_PER_ZONE}).`,
+    };
+  }
+  if (cleanName.length < 3 || cleanName.length > 26) {
+    return {
+      allowed: false,
+      cleanName,
+      permitCostBlocks,
+      permitCostCrystals,
+      needsToPayPermitNow,
+      reason: 'El nombre del clan debe tener entre 3 y 26 caracteres.',
+    };
+  }
+  if (
+    Array.isArray(params.existingClanNames) &&
+    params.existingClanNames.some((n) => String(n || '').trim().toLowerCase() === cleanName.toLowerCase())
+  ) {
+    return {
+      allowed: false,
+      cleanName,
+      permitCostBlocks,
+      permitCostCrystals,
+      needsToPayPermitNow,
+      reason: `Ya existe un clan con el nombre "${cleanName}". Elige otro nombre.`,
+    };
+  }
+  if (
+    needsToPayPermitNow &&
+    (params.playerBlocks < permitCostBlocks || params.playerCrystals < permitCostCrystals)
+  ) {
+    return {
+      allowed: false,
+      cleanName,
+      permitCostBlocks,
+      permitCostCrystals,
+      needsToPayPermitNow,
+      reason: `Para crear un clan debes comprar el Permiso de Clanes que cuesta ${permitCostBlocks.toLocaleString()} Block y ${permitCostCrystals.toLocaleString()} Crystal.`,
+    };
+  }
+  return {
+    allowed: true,
+    cleanName,
+    permitCostBlocks,
+    permitCostCrystals,
+    needsToPayPermitNow,
+  };
+}
+
+export function canJoinClan(params: {
+  playerZoneId: number;
+  clanZoneId: number;
+  currentMemberCount: number;
+  alreadyInClan?: boolean;
+  playerBlocks: number;
+  authorizedBaseRestore?: boolean;
+  gameplayPricing?: Partial<AdminGameplayPricingConfig> | null;
+}): {
+  allowed: boolean;
+  joinCostBlocks: number;
+  reason?: string;
+} {
+  const clanPricing = getEffectiveClanPricing(params.gameplayPricing);
+  const joinCostBlocks = clanPricing.joinCostBlocks;
+  if (params.alreadyInClan) {
+    return {
+      allowed: false,
+      joinCostBlocks,
+      reason: 'Ya perteneces a un clan. Debes salir de tu clan actual antes de unirte a otro.',
+    };
+  }
+  if (params.playerZoneId !== params.clanZoneId) {
+    return {
+      allowed: false,
+      joinCostBlocks,
+      reason: `Solo puedes unirte a clanes de la Zona ${params.playerZoneId} donde estás jugando (este clan pertenece a la Zona ${params.clanZoneId}).`,
+    };
+  }
+  if (params.currentMemberCount >= MAX_PLAYERS_PER_CLAN) {
+    return {
+      allowed: false,
+      joinCostBlocks,
+      reason: `Este clan ya alcanzó su capacidad máxima (${MAX_PLAYERS_PER_CLAN}/${MAX_PLAYERS_PER_CLAN} integrantes).`,
+    };
+  }
+  if (params.authorizedBaseRestore === false) {
+    return {
+      allowed: false,
+      joinCostBlocks,
+      reason:
+        'Para unirte al clan debes autorizar el aporte solidario del 50% en caso de restauración de base destruida del clan.',
+    };
+  }
+  if (params.playerBlocks < joinCostBlocks) {
+    return {
+      allowed: false,
+      joinCostBlocks,
+      reason: `Para acceder y formar parte del clan debes pagar ${joinCostBlocks.toLocaleString()} Block (se transfieren al dueño del clan).`,
+    };
+  }
+  return {
+    allowed: true,
+    joinCostBlocks,
+  };
+}
+
+/**
+ * Si el dueño del clan decide salir o es destruido y ya no existe en el juego,
+ * el nuevo dueño será automáticamente el integrante restante que más cantidad de Block y Cristal
+ * (`blocks + crystals`) tenga en ese momento.
+ */
+export function selectNextClanOwnerByWealth<
+  T extends { id: string; username: string; blocks: number; crystals: number }
+>(remainingMembers: ReadonlyArray<T>): T | null {
+  if (!Array.isArray(remainingMembers) || remainingMembers.length === 0) {
+    return null;
+  }
+  const sorted = [...remainingMembers].sort((a, b) => {
+    const wealthA = Math.max(0, Number(a.blocks || 0)) + Math.max(0, Number(a.crystals || 0));
+    const wealthB = Math.max(0, Number(b.blocks || 0)) + Math.max(0, Number(b.crystals || 0));
+    if (wealthB !== wealthA) return wealthB - wealthA;
+    if ((b.blocks || 0) !== (a.blocks || 0)) return (b.blocks || 0) - (a.blocks || 0);
+    return (b.crystals || 0) - (a.crystals || 0);
+  });
+  return sorted[0] || null;
+}
+
+/**
+ * Calcula el aporte equitativo/proporcional en Block de cada miembro del clan (incluyendo al dueño)
+ * para cubrir el 50% del costo de reconstrucción de una base exterminada del clan:
+ * - El clan cubre el 50% (`BASE_REBUILD_COST_BLOCKS * 0.50` = 1,500 Block) y el otro 50% (1,500 Block) el usuario destruido.
+ * - Al que mayor cantidad de Block tiene, más se le quita / más aporta proporcionalmente de lo que posee.
+ * - Solo participan los miembros que autorizaron la restauración al unirse (incluyendo al dueño del clan).
+ */
+export function calculateClanEquitableBaseRestoreContributions(params: {
+  totalBaseRebuildCostBlocks?: number;
+  destroyedPlayerId: string;
+  clanOwnerId: string;
+  members: ReadonlyArray<{
+    playerId: string;
+    username: string;
+    blocks: number;
+    authorizedRestore?: boolean;
+  }>;
+}): {
+  allowed: boolean;
+  totalRebuildCostBlocks: number;
+  clanShareBlocks: number;
+  destroyedPlayerShareBlocks: number;
+  totalAvailableClanBlocks: number;
+  contributions: Array<{
+    playerId: string;
+    username: string;
+    availableBlocks: number;
+    debitBlocks: number;
+    shareRatio: number;
+  }>;
+  reason?: string;
+} {
+  const totalRebuildCostBlocks = Math.max(
+    2,
+    Math.floor(
+      typeof params.totalBaseRebuildCostBlocks === 'number' &&
+        Number.isFinite(params.totalBaseRebuildCostBlocks)
+        ? params.totalBaseRebuildCostBlocks
+        : BASE_REBUILD_COST_BLOCKS
+    )
+  );
+  const clanShareBlocks = Math.round(totalRebuildCostBlocks * CLAN_BASE_RESTORE_SHARE_RATIO);
+  const destroyedPlayerShareBlocks = totalRebuildCostBlocks - clanShareBlocks;
+
+  // Filtrar miembros autorizados que aportan al 50% del clan (incluyendo al dueño).
+  // Si hay otros miembros además del jugador destruido con saldo disponible, el 50% del clan se cubre entre ellos
+  // para que el jugador destruido cubra su propio 50%; si no, todos los autorizados con saldo participan.
+  const authorizedMembers = (params.members || []).filter(
+    (m) => m && (m.authorizedRestore !== false || m.playerId === params.clanOwnerId)
+  );
+  const nonDestroyedAuthorized = authorizedMembers.filter(
+    (m) => m.playerId !== params.destroyedPlayerId && Math.floor(Number(m.blocks || 0)) > 0
+  );
+  const poolMembers =
+    nonDestroyedAuthorized.reduce((acc, m) => acc + Math.max(0, Math.floor(Number(m.blocks || 0))), 0) >=
+    clanShareBlocks
+      ? nonDestroyedAuthorized
+      : authorizedMembers.filter((m) => Math.floor(Number(m.blocks || 0)) > 0);
+
+  const totalAvailableClanBlocks = poolMembers.reduce(
+    (acc, m) => acc + Math.max(0, Math.floor(Number(m.blocks || 0))),
+    0
+  );
+
+  if (poolMembers.length === 0 || totalAvailableClanBlocks < clanShareBlocks) {
+    return {
+      allowed: false,
+      totalRebuildCostBlocks,
+      clanShareBlocks,
+      destroyedPlayerShareBlocks,
+      totalAvailableClanBlocks,
+      contributions: [],
+      reason: `Los miembros autorizados del clan no reúnen suficiente Block para cubrir el 50% de restauración (${clanShareBlocks.toLocaleString()} Block requeridos · disponible entre miembros: ${totalAvailableClanBlocks.toLocaleString()} Block).`,
+    };
+  }
+
+  // Ordenar de mayor a menor saldo de Block (el que más tiene más aporta de lo que posee)
+  const sortedPool = [...poolMembers].sort(
+    (a, b) => Math.floor(Number(b.blocks || 0)) - Math.floor(Number(a.blocks || 0))
+  );
+
+  const contributions: Array<{
+    playerId: string;
+    username: string;
+    availableBlocks: number;
+    debitBlocks: number;
+    shareRatio: number;
+  }> = [];
+
+  let allocated = 0;
+  for (let i = 0; i < sortedPool.length; i++) {
+    const m = sortedPool[i];
+    const avail = Math.max(0, Math.floor(Number(m.blocks || 0)));
+    const ratio = avail / totalAvailableClanBlocks;
+    const isLast = i === sortedPool.length - 1;
+    const rawDebit = isLast
+      ? Math.max(0, clanShareBlocks - allocated)
+      : Math.min(avail, Math.round(clanShareBlocks * ratio));
+    const debit = Math.min(avail, Math.max(0, rawDebit));
+    allocated += debit;
+    contributions.push({
+      playerId: m.playerId,
+      username: m.username,
+      availableBlocks: avail,
+      debitBlocks: debit,
+      shareRatio: Number(ratio.toFixed(4)),
+    });
+  }
+
+  // Si por redondeo quedó algún remanente, asignarlo a quienes más saldo restante tienen
+  let remainder = clanShareBlocks - allocated;
+  if (remainder > 0) {
+    for (const c of contributions) {
+      if (remainder <= 0) break;
+      const room = c.availableBlocks - c.debitBlocks;
+      if (room > 0) {
+        const add = Math.min(room, remainder);
+        c.debitBlocks += add;
+        remainder -= add;
+      }
+    }
+  } else if (remainder < 0) {
+    let excess = -remainder;
+    for (let i = contributions.length - 1; i >= 0; i--) {
+      if (excess <= 0) break;
+      const c = contributions[i];
+      if (c.debitBlocks > 0) {
+        const sub = Math.min(c.debitBlocks, excess);
+        c.debitBlocks -= sub;
+        excess -= sub;
+      }
+    }
+  }
+
+  return {
+    allowed: true,
+    totalRebuildCostBlocks,
+    clanShareBlocks,
+    destroyedPlayerShareBlocks,
+    totalAvailableClanBlocks,
+    contributions,
+  };
+}
+
+/**
+ * Reconcilia todos los clanes activos contra los jugadores existentes en el juego (`players`):
+ * - Si algún jugador es destruido y no vuelve, se sale automáticamente del clan SOLO cuando el usuario ya no existe en el juego (`!players[memberId]`).
+ * - Si el dueño del clan decide salir o es destruido y ya no existe en el juego, el nuevo dueño pasa a ser automáticamente el integrante restante que más Block + Crystal tenga en ese momento.
+ * - Los integrantes de un mismo clan son aliados entre sí (`alliedPlayerIds`) y no están en guerra entre sí (`declaredWarOnIds`).
+ */
+export function reconcileClansAndSyncAlliances<
+  P extends {
+    id: string;
+    username: string;
+    blocks: number;
+    crystals: number;
+    clanId?: string | null;
+    alliedPlayerIds: string[];
+    declaredWarOnIds?: string[];
+  }
+>(params: {
+  clans?: GalaxyClan[] | null;
+  players: Record<string, P>;
+  nowMs?: number;
+}): {
+  clans: GalaxyClan[];
+  changed: boolean;
+} {
+  const nowMs = params.nowMs ?? Date.now();
+  const rawClans = Array.isArray(params.clans) ? params.clans : [];
+  const players = params.players || {};
+  let changed = false;
+
+  const activeClans: GalaxyClan[] = [];
+  const assignedClanByPlayer = new Map<string, string>();
+
+  for (const clan of rawClans) {
+    if (!clan || !clan.id) {
+      changed = true;
+      continue;
+    }
+
+    // Filtrar miembros que aún existen en el juego y no han sido asignados a otro clan
+    const existingMemberIds: string[] = [];
+    for (const mid of Array.isArray(clan.memberIds) ? clan.memberIds : []) {
+      if (
+        mid &&
+        players[mid] &&
+        !assignedClanByPlayer.has(mid) &&
+        existingMemberIds.length < MAX_PLAYERS_PER_CLAN
+      ) {
+        existingMemberIds.push(mid);
+        assignedClanByPlayer.set(mid, clan.id);
+      } else {
+        changed = true;
+      }
+    }
+
+    if (existingMemberIds.length === 0) {
+      // El clan quedó sin ningún integrante existente en el juego -> se disuelve
+      changed = true;
+      continue;
+    }
+
+    let nextOwnerId = clan.ownerId;
+    let nextOwnerName = clan.ownerName;
+
+    if (!existingMemberIds.includes(nextOwnerId) || !players[nextOwnerId]) {
+      // Sucesión automática del dueño al miembro con mayor cantidad de Block + Crystal
+      const remainingObjects = existingMemberIds
+        .map((id) => players[id])
+        .filter((p): p is P => Boolean(p));
+      const newOwner = selectNextClanOwnerByWealth(remainingObjects);
+      if (!newOwner) {
+        changed = true;
+        continue;
+      }
+      nextOwnerId = newOwner.id;
+      nextOwnerName = newOwner.username;
+      changed = true;
+    } else if (players[nextOwnerId].username !== nextOwnerName) {
+      nextOwnerName = players[nextOwnerId].username;
+      changed = true;
+    }
+
+    const nextAuths: Record<string, boolean> = {};
+    for (const mid of existingMemberIds) {
+      nextAuths[mid] =
+        clan.memberRestoreAuthorizations && typeof clan.memberRestoreAuthorizations[mid] === 'boolean'
+          ? clan.memberRestoreAuthorizations[mid]
+          : true;
+    }
+
+    const nextRequests = (Array.isArray(clan.pendingJoinRequestPlayerIds)
+      ? clan.pendingJoinRequestPlayerIds
+      : []
+    ).filter((pid) => pid && players[pid] && !existingMemberIds.includes(pid) && !assignedClanByPlayer.has(pid));
+
+    const nextInvites = (Array.isArray(clan.pendingInvitePlayerIds)
+      ? clan.pendingInvitePlayerIds
+      : []
+    ).filter((pid) => pid && players[pid] && !existingMemberIds.includes(pid) && !assignedClanByPlayer.has(pid));
+
+    activeClans.push({
+      ...clan,
+      ownerId: nextOwnerId,
+      ownerName: nextOwnerName,
+      memberIds: existingMemberIds,
+      memberRestoreAuthorizations: nextAuths,
+      pendingJoinRequestPlayerIds: nextRequests,
+      pendingInvitePlayerIds: nextInvites,
+      updatedAt: changed ? nowMs : clan.updatedAt || nowMs,
+    });
+  }
+
+  // Sincronizar clanId y alianzas automáticas entre compañeros de clan
+  for (const p of Object.values(players)) {
+    if (!p || !p.id) continue;
+    const expectedClanId = assignedClanByPlayer.get(p.id) || null;
+    if ((p.clanId || null) !== expectedClanId) {
+      p.clanId = expectedClanId;
+      changed = true;
+    }
+    if (expectedClanId) {
+      const myClan = activeClans.find((c) => c.id === expectedClanId);
+      if (myClan) {
+        const clanmates = myClan.memberIds.filter((id) => id !== p.id);
+        const curAllies = Array.isArray(p.alliedPlayerIds) ? p.alliedPlayerIds : [];
+        // Todos los miembros del clan son aliados entre sí
+        const mergedAllies = Array.from(new Set([...curAllies, ...clanmates])).filter(
+          (id) => id !== p.id && Boolean(players[id])
+        );
+        if (
+          mergedAllies.length !== curAllies.length ||
+          mergedAllies.some((id, idx) => curAllies[idx] !== id)
+        ) {
+          p.alliedPlayerIds = mergedAllies;
+          changed = true;
+        }
+        // Los miembros de un mismo clan nunca se atacan entre sí
+        if (Array.isArray(p.declaredWarOnIds) && p.declaredWarOnIds.some((id) => clanmates.includes(id))) {
+          p.declaredWarOnIds = p.declaredWarOnIds.filter((id) => !clanmates.includes(id));
+          changed = true;
+        }
+      }
+    }
+  }
+
+  return {
+    clans: activeClans,
+    changed,
+  };
+}
+
+/**
+ * Calcula posiciones acomodadas sin obstrucción de paso ni solapamiento para un grupo de naves,
+ * organizándolas en una formación táctica despejada con carriles libres de movimiento y disparo.
+ */
+export function computeUnobstructedFleetArrangement<
+  S extends { id: string; typeId: ShipTypeId; x: number; y: number; angle?: number }
+>(params: {
+  ships: ReadonlyArray<S>;
+  centerX?: number;
+  centerY?: number;
+  facingAngle?: number;
+  zoneId?: number;
+  extraClearance?: number;
+}): Array<{
+  shipId: string;
+  x: number;
+  y: number;
+  angle: number;
+}> {
+  const ships = Array.isArray(params.ships) ? [...params.ships] : [];
+  if (ships.length === 0) return [];
+
+  // Ordenar naves de mayor a menor radio de espaciado (Cruceros al centro/frente despejado, escoltas alrededor)
+  ships.sort((a, b) => getShipSpacingRadius(b.typeId) - getShipSpacingRadius(a.typeId));
+
+  const avgX =
+    typeof params.centerX === 'number' && Number.isFinite(params.centerX)
+      ? params.centerX
+      : ships.reduce((acc, s) => acc + s.x, 0) / ships.length;
+  const avgY =
+    typeof params.centerY === 'number' && Number.isFinite(params.centerY)
+      ? params.centerY
+      : ships.reduce((acc, s) => acc + s.y, 0) / ships.length;
+  const facing =
+    typeof params.facingAngle === 'number' && Number.isFinite(params.facingAngle)
+      ? params.facingAngle
+      : typeof ships[0].angle === 'number' && Number.isFinite(ships[0].angle)
+      ? ships[0].angle
+      : 0;
+  const extraClearance =
+    typeof params.extraClearance === 'number' && Number.isFinite(params.extraClearance)
+      ? Math.max(8, params.extraClearance)
+      : 26;
+
+  const placed: Array<{ shipId: string; typeId: ShipTypeId; x: number; y: number; angle: number }> = [];
+
+  for (let i = 0; i < ships.length; i++) {
+    const s = ships[i];
+    const baseOffset =
+      ships.length === 1 || i === 0
+        ? { offsetX: 0, offsetY: 0 }
+        : getFleetSquadronFormationOffset(i, ships.length, s.typeId, facing);
+    let candX = avgX + baseOffset.offsetX * 1.22;
+    let candY = avgY + baseOffset.offsetY * 1.22;
+    const myRad = getShipSpacingRadius(s.typeId);
+
+    // Garantizar separación estricta sin obstrucción con todas las naves ya ubicadas
+    for (let pass = 0; pass < 12; pass++) {
+      let hadOverlap = false;
+      for (const other of placed) {
+        const minSep = myRad + getShipSpacingRadius(other.typeId) + extraClearance;
+        const dx = candX - other.x;
+        const dy = candY - other.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist < minSep) {
+          hadOverlap = true;
+          const pushAngle = dist > 0.5 ? Math.atan2(dy, dx) : facing + (i * Math.PI) / 3;
+          const pushDist = minSep - dist + 6;
+          candX += Math.cos(pushAngle) * pushDist;
+          candY += Math.sin(pushAngle) * pushDist;
+        }
+      }
+      if (!hadOverlap) break;
+    }
+
+    if (typeof params.zoneId === 'number' && Number.isFinite(params.zoneId)) {
+      const clamped = clampPointToZoneBounds(candX, candY, params.zoneId, 160);
+      candX = clamped.x;
+      candY = clamped.y;
+    } else {
+      candX = Math.round(candX);
+      candY = Math.round(candY);
+    }
+
+    placed.push({
+      shipId: s.id,
+      typeId: s.typeId,
+      x: candX,
+      y: candY,
+      angle: Number(facing.toFixed(3)),
+    });
+  }
+
+  return placed.map(({ shipId, x, y, angle }) => ({ shipId, x, y, angle }));
+}
+
+/**
+ * Identifica claves de almacenamiento local (localStorage / sessionStorage) correspondientes a copias de seguridad
+ * automáticas o estados del mundo/flotas/recursos que deben eliminarse cuando está activo el
+ * Modo Memoria RAM + Servidor Oficial (`ramServerOnlyModeEnabled`), conservando únicamente
+ * tokens de sesión de autenticación si existen.
+ */
+export function getUnnecessaryLocalStorageKeysToPurge(allKeys: ReadonlyArray<string>): string[] {
+  if (!Array.isArray(allKeys)) return [];
+  return allKeys.filter((key) => {
+    const k = String(key || '');
+    return (
+      k === 'bless_galaxy_silent_backup_v1' ||
+      k.startsWith('bless_galaxy_commander_backup_v2_') ||
+      k.startsWith('bless_galaxy_world_backup_') ||
+      k.startsWith('bless_galaxy_fleet_state_')
+    );
+  });
+}
+
 
 

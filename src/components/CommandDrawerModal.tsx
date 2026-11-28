@@ -101,11 +101,21 @@ import {
   normalizeGraphicsQuality,
   GALACTIC_JUMP_MAX_SHIPS,
   GALACTIC_JUMP_DURATION_SEC,
+  GALACTIC_JUMP_MIN_BASE_LEVEL,
+  GALACTIC_JUMP_USE_CRYSTAL_COST,
   GALACTIC_JUMP_UNIT_COST_BLOCKS,
   GALACTIC_JUMP_UNIT_COST_CRYSTALS,
   GALACTIC_JUMP_MAX_BATCH_PURCHASE,
   calculateGalacticJumpPurchaseCost,
   canPurchaseGalacticJumps,
+  getBaseUpgradeDurationSec,
+  getEffectiveSuperWeaponPricing,
+  getEffectiveClanPricing,
+  CLAN_CREATE_MIN_BASE_LEVEL,
+  MAX_CLANS_PER_ZONE,
+  MAX_PLAYERS_PER_CLAN,
+  GalaxyClan,
+  calculateClanEquitableBaseRestoreContributions,
   GALAXY_ZONE_COUNT,
   BASES_PER_ZONE,
 } from '../game/rules';
@@ -289,6 +299,10 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
   const [awayModePaidHoursInput, setAwayModePaidHoursInput] = useState<number>(
     savedPrefs?.awayModePaidHoursInput ?? 1
   );
+  const [newClanNameInput, setNewClanNameInput] = useState<string>('');
+  const [renameClanNameInput, setRenameClanNameInput] = useState<string>('');
+  const [clanJoinAuthorizeRestore, setClanJoinAuthorizeRestore] = useState<boolean>(true);
+  const [clanInviteTargetPlayerId, setClanInviteTargetPlayerId] = useState<string>('');
 
   const hydratedDrawerPlayerRef = useRef<string | null>(null);
   const isHydratingDrawerRef = useRef<boolean>(false);
@@ -379,7 +393,7 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
   const effectiveZoneSummaries =
     Array.isArray(world.zoneSummaries) && world.zoneSummaries.length > 0
       ? world.zoneSummaries
-      : buildGalaxyZoneSummaries(world.bases);
+      : buildGalaxyZoneSummaries(world.bases, world.zoneActivationOverrides);
   const myShips = world.ships.filter((s) => s.ownerId === currentPlayer.id);
   const myHarvesters = myShips.filter((s) => SHIP_CATALOG[s.typeId].isHarvester);
   const myWarships = myShips.filter((s) => !SHIP_CATALOG[s.typeId].isHarvester);
@@ -421,8 +435,8 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                   : 'Hangar de Flota (6 Naves · Nv 1-12)')}
               {activeTab === 'diplomacy' &&
                 (lang === 'en'
-                  ? 'Galactic Diplomacy, Alliances & Economy'
-                  : 'Diplomacia Galáctica, Alianzas y Economía')}
+                  ? 'Alliances & Clans (Zone Clans, Mutual Defense & 50% Base Restoration)'
+                  : 'Alianzas y Clanes (Clanes por Zona, Defensa Mutua y Restauración 50% de Base)')}
               {activeTab === 'galaxy_map' &&
                 (lang === 'en'
                   ? 'Galactic Cartography: 200 Star Bases'
@@ -652,7 +666,20 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
               ) : (
                 (() => {
                   const caps = getBaseCapacities(myBase.level);
-                  const upgCost = getBaseUpgradeCost(myBase.level);
+                  const upgCost = getBaseUpgradeCost(
+                    myBase.level,
+                    world.gameplayPricing?.baseUpgrade
+                  );
+                  const upgDurationSec = getBaseUpgradeDurationSec(
+                    myBase.level,
+                    world.gameplayPricing?.baseUpgrade
+                  );
+                  const upgDurationLabel =
+                    upgDurationSec >= 3600 && upgDurationSec % 3600 === 0
+                      ? `${upgDurationSec / 3600}h`
+                      : upgDurationSec >= 60
+                      ? `${Math.round(upgDurationSec / 60)}m`
+                      : `${upgDurationSec}s`;
                   const regen = getCrystalRegenProgress(myBase.crystalNode, Date.now(), myBase.level);
                   const mineSpecs = getCrystalMineSpecsForBaseLevel(myBase.level);
                   const maxCrystalCap = myBase.crystalNode.maxCapacity || mineSpecs.maxCapacity;
@@ -736,14 +763,47 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                               );
                             })()
                           ) : (
-                            <button
-                              type="button"
-                              data-testid="rebuild-destroyed-base-btn"
-                              onClick={() => onAction('rebuild_base', { baseId: myBase.id })}
-                              className="w-full py-2.5 px-4 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition-colors cursor-pointer"
-                            >
-                              Reconstruir Base Estelar ({BASE_REBUILD_COST_BLOCKS.toLocaleString()} Block · 1 Hora de Recuperación)
-                            </button>
+                            (() => {
+                              const hasClan50 = Boolean(myBase.clanRebuild50PaidByClanId);
+                              const clanPaidAmt = hasClan50
+                                ? Math.max(
+                                    0,
+                                    Math.floor(
+                                      myBase.clanRebuild50PaidAmountBlocks ||
+                                        Math.round(BASE_REBUILD_COST_BLOCKS * 0.5)
+                                    )
+                                  )
+                                : 0;
+                              const myRemainingCost = Math.max(
+                                0,
+                                BASE_REBUILD_COST_BLOCKS - clanPaidAmt
+                              );
+                              return (
+                                <div className="space-y-2">
+                                  {hasClan50 && (
+                                    <div
+                                      data-testid="clan-50-restored-badge"
+                                      className="p-2.5 rounded-lg bg-emerald-950/70 border border-emerald-400/60 text-xs text-emerald-200 font-semibold"
+                                    >
+                                      🛡 ¡Tu Clan ya restauró el 50% de tu Base Estelar (
+                                      {clanPaidAmt.toLocaleString()} Block)! Solo debes pagar tu 50%
+                                      restante ({myRemainingCost.toLocaleString()} Block) para
+                                      iniciar la recuperación.
+                                    </div>
+                                  )}
+                                  <button
+                                    type="button"
+                                    data-testid="rebuild-destroyed-base-btn"
+                                    onClick={() => onAction('rebuild_base', { baseId: myBase.id })}
+                                    className="w-full py-2.5 px-4 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition-colors cursor-pointer"
+                                  >
+                                    {hasClan50
+                                      ? `Completar Reconstrucción con Apoyo de Clan (Pagar mi 50%: ${myRemainingCost.toLocaleString()} Block · 1 Hora)`
+                                      : `Reconstruir Base Estelar (${BASE_REBUILD_COST_BLOCKS.toLocaleString()} Block · 1 Hora de Recuperación)`}
+                                  </button>
+                                </div>
+                              );
+                            })()
                           )}
                         </div>
                       )}
@@ -932,7 +992,7 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                   onClick={() => onAction('upgrade_base')}
                                   className="w-full py-2 px-3 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition-colors whitespace-nowrap"
                                 >
-                                  Subir a Nivel {myBase.level + 1} (2h · {upgCost.crystals} Cristales + {upgCost.blocks} Block)
+                                  Subir a Nivel {myBase.level + 1} ({upgDurationLabel} · {upgCost.crystals} Cristales + {upgCost.blocks} Block)
                                 </button>
                               )
                             ) : (
@@ -2497,24 +2557,755 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                 return true;
               });
 
+              const clanPricing = getEffectiveClanPricing(world.gameplayPricing);
+              const allClans: GalaxyClan[] = Array.isArray(world.clans) ? world.clans : [];
+              const zoneClans = allClans.filter(
+                (c) => normalizeZoneId(c.zoneId, 1) === effectiveZoneId
+              );
+              const myClan =
+                allClans.find(
+                  (c) =>
+                    c.id === currentPlayer.clanId ||
+                    (Array.isArray(c.memberIds) && c.memberIds.includes(currentPlayer.id))
+                ) || null;
+              const isMyClanOwner = Boolean(myClan && myClan.ownerId === currentPlayer.id);
+              const myPendingClanInvites = !myClan
+                ? zoneClans.filter(
+                    (c) =>
+                      Array.isArray(c.pendingInvitePlayerIds) &&
+                      c.pendingInvitePlayerIds.includes(currentPlayer.id)
+                  )
+                : [];
+              const invitableZonePlayers =
+                myClan && isMyClanOwner
+                  ? allOtherUsers.filter((u) => {
+                      if (u.clanId) return false;
+                      if (u.id.startsWith('faction-')) return false;
+                      const uBase = world.bases.find((b) => b.id === u.baseId);
+                      const uZone = uBase
+                        ? normalizeZoneId(uBase.zoneId, 1)
+                        : normalizeZoneId(u.zoneId, 1);
+                      return (
+                        uZone === normalizeZoneId(myClan.zoneId, 1) &&
+                        !myClan.memberIds.includes(u.id)
+                      );
+                    })
+                  : [];
+              const myClanEquitablePreview = myClan
+                ? calculateClanEquitableBaseRestoreContributions({
+                    totalBaseRebuildCostBlocks: BASE_REBUILD_COST_BLOCKS,
+                    destroyedPlayerId: '',
+                    clanOwnerId: myClan.ownerId,
+                    members: myClan.memberIds
+                      .map((mid) => world.players[mid])
+                      .filter((m): m is PlayerAccount => Boolean(m))
+                      .map((m) => ({
+                        playerId: m.id,
+                        username: m.username,
+                        blocks: m.blocks,
+                        authorizedRestore:
+                          myClan.memberRestoreAuthorizations?.[m.id] ??
+                          m.authorizesClanBaseRestore ??
+                          true,
+                      })),
+                  })
+                : null;
+
               return (
                 <div className="space-y-4">
-                  <div className="p-4 rounded-lg bg-slate-900 border border-sky-500/30 flex flex-wrap items-center justify-between gap-3">
-                    <div className="max-w-2xl">
-                      <h3 className="text-sm font-bold text-white">
-                        Sistema de Alianzas Tácticas ({allOtherUsers.length} Comandantes) y Restricción de Intercambio
-                      </h3>
-                      <p className="text-xs text-slate-300 mt-1">
-                        Para que una <strong className="text-sky-300">Alianza</strong> se ejecute cuando envías una propuesta, el otro jugador debe <strong className="text-emerald-300">aceptarla</strong>. Cuando dos comandantes son Aliados, sus armas, torretas y naves no se atacan entre sí. Por ley galáctica, <strong className="text-amber-300">los jugadores no pueden intercambiar recursos ni Block entre sí</strong>.
-                      </p>
+                  {/* SECCIÓN PRINCIPAL: CLANES DE LA ZONA (MÁX. 6 CLANES POR ZONA · MÁX. 5 JUGADORES POR CLAN) */}
+                  <div
+                    data-testid="zone-clans-panel"
+                    className="p-4 rounded-xl bg-gradient-to-br from-slate-900 via-slate-950 to-indigo-950/90 border border-teal-400/50 space-y-4 shadow-lg"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                      <div className="max-w-3xl space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2.5 py-0.5 rounded-md bg-teal-500/20 border border-teal-400/50 text-teal-300 text-xs font-extrabold uppercase tracking-wider">
+                            {lang === 'en'
+                              ? `Zone ${effectiveZoneId} Clans (${zoneClans.length}/${MAX_CLANS_PER_ZONE})`
+                              : `Clanes de la Zona ${effectiveZoneId} (${zoneClans.length}/${MAX_CLANS_PER_ZONE})`}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-sky-500/15 border border-sky-400/40 text-sky-300 text-[11px] font-bold">
+                            {lang === 'en'
+                              ? `Max ${MAX_PLAYERS_PER_CLAN} Players / Clan (including Owner)`
+                              : `Máx. ${MAX_PLAYERS_PER_CLAN} Jugadores por Clan (contando al dueño)`}
+                          </span>
+                        </div>
+                        <h3 className="text-sm font-extrabold text-white">
+                          {lang === 'en'
+                            ? 'Alliances & Clans System — Mutual Defense & 50% Equitable Base Restoration'
+                            : 'Sistema de Alianzas y Clanes — Alianza Mutua y Restauración Solidaria del 50% de Base'}
+                        </h3>
+                        <p className="text-xs text-slate-300 leading-relaxed">
+                          • <strong className="text-teal-300">Crear un Clan:</strong> Requiere tener Base Estelar mínimo en{' '}
+                          <strong className="text-white">Nivel {CLAN_CREATE_MIN_BASE_LEVEL}</strong> y adquirir el{' '}
+                          <strong className="text-amber-300">Permiso de Clanes</strong> por{' '}
+                          <strong className="text-amber-300">
+                            {clanPricing.permitCostBlocks.toLocaleString()} Block
+                          </strong>{' '}
+                          y{' '}
+                          <strong className="text-sky-300">
+                            {clanPricing.permitCostCrystals.toLocaleString()} Crystal
+                          </strong>
+                          . El dueño puede poner y editar el nombre del Clan.
+                          <br />• <strong className="text-emerald-300">Unirse a un Clan:</strong> Todos los miembros de un Clan son{' '}
+                          <strong className="text-emerald-300">aliados entre sí</strong>, no se atacan y se defienden mutuamente. Para entrar al Clan el jugador paga{' '}
+                          <strong className="text-amber-300">
+                            {clanPricing.joinCostBlocks.toLocaleString()} Block
+                          </strong>{' '}
+                          que <strong className="text-white">van directamente al dueño del Clan</strong>. Salir del Clan es libre y{' '}
+                          <strong className="text-emerald-300">sin costo</strong>.
+                          <br />• <strong className="text-sky-300">Beneficio de Restauración del 50% de Base:</strong> Si la base de un miembro es exterminada, el{' '}
+                          <strong className="text-white">dueño del Clan</strong> puede seleccionar esa base destruida y pagar el{' '}
+                          <strong className="text-emerald-300">
+                            50% ({Math.round(BASE_REBUILD_COST_BLOCKS * 0.5).toLocaleString()} Block)
+                          </strong>{' '}
+                          debitado <strong className="text-amber-300">equitativamente según lo que posee cada miembro</strong> (quien más Block tiene más aporta, incluyendo al dueño), y el otro{' '}
+                          <strong className="text-amber-300">50%</strong> lo paga el usuario destruido. Si el dueño sale o deja de existir en el juego, el nuevo dueño es automáticamente el miembro con mayor suma de{' '}
+                          <strong className="text-white">Block + Crystal</strong>.
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onAction('trade_between_players')}
+                        className="px-3 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-amber-500/40 text-amber-300 text-xs font-semibold whitespace-nowrap cursor-pointer"
+                      >
+                        Verificar Ley de Intercambio
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onAction('trade_between_players')}
-                      className="px-3.5 py-2 rounded-md bg-slate-800 hover:bg-slate-700 border border-amber-500/40 text-amber-300 text-xs font-semibold whitespace-nowrap"
-                    >
-                      Verificar Bloqueo de Intercambio de Recursos
-                    </button>
+
+                    {/* INVITACIONES DE CLAN RECIBIDAS POR EL JUGADOR */}
+                    {myPendingClanInvites.length > 0 && (
+                      <div
+                        data-testid="incoming-clan-invites-panel"
+                        className="p-3.5 rounded-xl bg-teal-950/50 border border-teal-400/60 space-y-2.5"
+                      >
+                        <div className="text-xs font-extrabold uppercase tracking-wider text-teal-200">
+                          📩 Invitaciones Oficiales de Clan Recibidas ({myPendingClanInvites.length})
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                          {myPendingClanInvites.map((invClan) => (
+                            <div
+                              key={invClan.id}
+                              data-testid={`incoming-clan-invite-${invClan.id}`}
+                              className="p-3 rounded-lg bg-slate-950/90 border border-teal-500/50 flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <div>
+                                <div className="text-xs font-extrabold text-white">
+                                  🛡 Clan &ldquo;{invClan.name}&rdquo; ({invClan.memberIds.length}/
+                                  {MAX_PLAYERS_PER_CLAN})
+                                </div>
+                                <div className="text-[11px] text-slate-300">
+                                  Dueño: <strong className="text-teal-300">{invClan.ownerName}</strong>{' '}
+                                  · Cuota de Entrada:{' '}
+                                  <strong className="text-amber-300">
+                                    {clanPricing.joinCostBlocks.toLocaleString()} Block
+                                  </strong>{' '}
+                                  (va al dueño)
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  data-testid={`accept-clan-invite-btn-${invClan.id}`}
+                                  onClick={() =>
+                                    onAction('respond_clan_invite', {
+                                      clanId: invClan.id,
+                                      accept: true,
+                                      authorizeBaseRestore: clanJoinAuthorizeRestore,
+                                    })
+                                  }
+                                  className="px-2.5 py-1.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold cursor-pointer"
+                                >
+                                  Aceptar y Pagar {clanPricing.joinCostBlocks.toLocaleString()} B
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`reject-clan-invite-btn-${invClan.id}`}
+                                  onClick={() =>
+                                    onAction('respond_clan_invite', {
+                                      clanId: invClan.id,
+                                      accept: false,
+                                    })
+                                  }
+                                  className="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
+                                >
+                                  Rechazar
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* PANEL DE MI CLAN ACTUAL O CREACIÓN DE NUEVO CLAN */}
+                    {myClan ? (
+                      <div
+                        data-testid="my-active-clan-card"
+                        className="p-4 rounded-xl bg-slate-950/90 border border-teal-400/60 space-y-3.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="px-2 py-0.5 rounded bg-teal-500/20 border border-teal-400/50 text-teal-300 text-[11px] font-extrabold uppercase">
+                                {isMyClanOwner ? '👑 Eres el Dueño del Clan' : '🛡 Miembro del Clan'}
+                              </span>
+                              <h4 className="text-base font-extrabold text-white">
+                                Clan &ldquo;{myClan.name}&rdquo;
+                              </h4>
+                              <span className="text-xs font-mono-num text-sky-300">
+                                ({myClan.memberIds.length}/{MAX_PLAYERS_PER_CLAN} Integrantes · Zona{' '}
+                                {myClan.zoneId})
+                              </span>
+                            </div>
+                            <div className="text-xs text-slate-400 mt-1">
+                              Dueño Actual:{' '}
+                              <strong className="text-amber-300">{myClan.ownerName}</strong> · Todos
+                              los integrantes son aliados automáticos y no se atacan entre sí.
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                data-testid="toggle-clan-restore-auth-checkbox"
+                                checked={
+                                  myClan.memberRestoreAuthorizations?.[currentPlayer.id] !== false
+                                }
+                                onChange={(e) =>
+                                  onAction('toggle_clan_restore_auth', {
+                                    authorized: e.target.checked,
+                                  })
+                                }
+                                className="w-3.5 h-3.5 accent-teal-400 rounded cursor-pointer"
+                              />
+                              <span>Autorizo Restauración 50% Equitativa</span>
+                            </label>
+
+                            <button
+                              type="button"
+                              data-testid="leave-clan-btn"
+                              onClick={() => onAction('leave_clan')}
+                              className="px-3 py-1.5 rounded-lg bg-rose-900/80 hover:bg-rose-700 border border-rose-500/50 text-rose-100 text-xs font-extrabold cursor-pointer"
+                            >
+                              Salir del Clan (Sin Costo)
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Controles exclusivos del Dueño del Clan: Renombrar, Invitar Jugadores y Aceptar Solicitudes */}
+                        {isMyClanOwner && (
+                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-1">
+                            {/* Renombrar Clan */}
+                            <div className="p-3 rounded-lg bg-slate-900/90 border border-slate-800 space-y-2">
+                              <div className="text-xs font-bold text-teal-300">
+                                ✏️ Cambiar Nombre del Clan
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="text"
+                                  data-testid="rename-clan-input"
+                                  maxLength={26}
+                                  value={renameClanNameInput}
+                                  onChange={(e) => setRenameClanNameInput(e.target.value)}
+                                  placeholder={myClan.name}
+                                  className="flex-1 px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700 text-xs text-white"
+                                />
+                                <button
+                                  type="button"
+                                  data-testid="rename-clan-submit-btn"
+                                  disabled={renameClanNameInput.trim().length < 3}
+                                  onClick={async () => {
+                                    await onAction('rename_clan', {
+                                      clanId: myClan.id,
+                                      name: renameClanNameInput.trim(),
+                                    });
+                                    setRenameClanNameInput('');
+                                  }}
+                                  className="px-3 py-1.5 rounded bg-teal-600 hover:bg-teal-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                                >
+                                  Guardar Nombre
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Invitar Jugador de la Zona al Clan */}
+                            <div className="p-3 rounded-lg bg-slate-900/90 border border-slate-800 space-y-2">
+                              <div className="text-xs font-bold text-sky-300">
+                                📨 Invitar Comandante de la Zona {myClan.zoneId} al Clan (Recibes +
+                                {clanPricing.joinCostBlocks.toLocaleString()} Block al aceptar)
+                              </div>
+                              {myClan.memberIds.length >= MAX_PLAYERS_PER_CLAN ? (
+                                <div className="text-xs text-amber-300">
+                                  Tu Clan ya tiene el máximo de {MAX_PLAYERS_PER_CLAN} integrantes.
+                                </div>
+                              ) : invitableZonePlayers.length === 0 ? (
+                                <div className="text-xs text-slate-400">
+                                  No hay comandantes sin clan disponibles en esta Zona para invitar.
+                                </div>
+                              ) : (
+                                <div className="flex items-center gap-2">
+                                  <select
+                                    data-testid="clan-invite-player-select"
+                                    value={
+                                      clanInviteTargetPlayerId || invitableZonePlayers[0]?.id || ''
+                                    }
+                                    onChange={(e) => setClanInviteTargetPlayerId(e.target.value)}
+                                    className="flex-1 px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700 text-xs text-white"
+                                  >
+                                    {invitableZonePlayers.map((u) => (
+                                      <option key={u.id} value={u.id}>
+                                        {u.username} ({Math.floor(u.blocks).toLocaleString()} B ·{' '}
+                                        {Math.floor(u.crystals).toLocaleString()} C)
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    data-testid="clan-send-invite-btn"
+                                    onClick={() => {
+                                      const targetId =
+                                        clanInviteTargetPlayerId ||
+                                        invitableZonePlayers[0]?.id ||
+                                        '';
+                                      if (targetId) {
+                                        onAction('invite_to_clan', { targetPlayerId: targetId });
+                                      }
+                                    }}
+                                    className="px-3 py-1.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                                  >
+                                    Invitar al Clan
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Solicitudes de Ingreso Pendientes (Solo visibles/accionables por el Dueño del Clan) */}
+                        {isMyClanOwner &&
+                          Array.isArray(myClan.pendingJoinRequestPlayerIds) &&
+                          myClan.pendingJoinRequestPlayerIds.length > 0 && (
+                            <div
+                              data-testid="clan-pending-join-requests"
+                              className="p-3 rounded-lg bg-amber-950/35 border border-amber-400/50 space-y-2"
+                            >
+                              <div className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
+                                🔔 Solicitudes para Unirse a tu Clan (
+                                {myClan.pendingJoinRequestPlayerIds.length}) — Recibirás +
+                                {clanPricing.joinCostBlocks.toLocaleString()} Block por cada miembro
+                                aceptado
+                              </div>
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                                {myClan.pendingJoinRequestPlayerIds.map((reqId) => {
+                                  const reqPlayer = world.players[reqId];
+                                  if (!reqPlayer) return null;
+                                  const reqBase = world.bases.find(
+                                    (b) => b.id === reqPlayer.baseId
+                                  );
+                                  return (
+                                    <div
+                                      key={reqId}
+                                      data-testid={`clan-join-request-item-${reqId}`}
+                                      className="p-2.5 rounded bg-slate-950 border border-amber-500/40 flex items-center justify-between gap-2"
+                                    >
+                                      <div className="min-w-0">
+                                        <div className="text-xs font-bold text-white truncate">
+                                          {reqPlayer.username}
+                                        </div>
+                                        <div className="text-[11px] text-slate-400 truncate">
+                                          {reqBase
+                                            ? `${reqBase.name} (Nv.${reqBase.level})`
+                                            : 'Sin Base'}{' '}
+                                          · {Math.floor(reqPlayer.blocks).toLocaleString()} Block
+                                        </div>
+                                      </div>
+                                      <div className="flex items-center gap-1.5 shrink-0">
+                                        <button
+                                          type="button"
+                                          data-testid={`clan-accept-request-btn-${reqId}`}
+                                          onClick={() =>
+                                            onAction('respond_clan_join_request', {
+                                              clanId: myClan.id,
+                                              requesterId: reqId,
+                                              accept: true,
+                                            })
+                                          }
+                                          className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold cursor-pointer"
+                                        >
+                                          Aceptar (+{clanPricing.joinCostBlocks.toLocaleString()} B)
+                                        </button>
+                                        <button
+                                          type="button"
+                                          data-testid={`clan-reject-request-btn-${reqId}`}
+                                          onClick={() =>
+                                            onAction('respond_clan_join_request', {
+                                              clanId: myClan.id,
+                                              requesterId: reqId,
+                                              accept: false,
+                                            })
+                                          }
+                                          className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
+                                        >
+                                          Rechazar
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+
+                        {/* Lista de Integrantes del Clan y Restauración Solidaria del 50% de Bases Destruidas */}
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
+                              Integrantes del Clan ({myClan.memberIds.length}/{MAX_PLAYERS_PER_CLAN}
+                              ) y Estado de Bases (Restauración Solidaria 50% ={' '}
+                              {Math.round(BASE_REBUILD_COST_BLOCKS * 0.5).toLocaleString()} Block
+                              Equitativos)
+                            </span>
+                            {myClanEquitablePreview?.allowed && (
+                              <span className="text-[11px] text-teal-300">
+                                Capacidad Solidaria 50%: Lista (Aporte proporcional según Block de
+                                cada miembro)
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                            {myClan.memberIds.map((memberId) => {
+                              const member = world.players[memberId];
+                              if (!member) return null;
+                              const memberBase = world.bases.find((b) => b.id === member.baseId);
+                              const isOwnerMember = member.id === myClan.ownerId;
+                              const memberWealth =
+                                Math.max(0, Number(member.blocks || 0)) +
+                                Math.max(0, Number(member.crystals || 0));
+                              const estimatedShare =
+                                myClanEquitablePreview?.contributions.find(
+                                  (c) => c.playerId === member.id
+                                )?.debitBlocks ?? 0;
+                              const isBaseDestroyed = Boolean(memberBase?.isDestroyed);
+                              const alreadyRestored50 = Boolean(
+                                memberBase?.clanRebuild50PaidByClanId
+                              );
+
+                              return (
+                                <div
+                                  key={member.id}
+                                  data-testid={`clan-member-card-${member.id}`}
+                                  className={`p-3 rounded-lg border flex flex-col justify-between gap-2 ${
+                                    isBaseDestroyed
+                                      ? 'bg-rose-950/35 border-rose-500/60'
+                                      : isOwnerMember
+                                      ? 'bg-slate-900 border-amber-400/50'
+                                      : 'bg-slate-900 border-slate-800'
+                                  }`}
+                                >
+                                  <div className="space-y-1">
+                                    <div className="flex items-center justify-between gap-1.5">
+                                      <span className="text-xs font-extrabold text-white truncate">
+                                        {isOwnerMember ? '👑 ' : '🛡 '}
+                                        {member.username}
+                                      </span>
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                          isBaseDestroyed
+                                            ? alreadyRestored50
+                                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                                              : 'bg-rose-500/25 text-rose-200 border border-rose-400/50'
+                                            : 'bg-sky-500/15 text-sky-300'
+                                        }`}
+                                      >
+                                        {isBaseDestroyed
+                                          ? alreadyRestored50
+                                            ? '50% Clan Pagado'
+                                            : 'Base Destruida'
+                                          : memberBase
+                                          ? `Base Nv.${memberBase.level}`
+                                          : 'Sin Base'}
+                                      </span>
+                                    </div>
+                                    <div className="text-[11px] text-slate-300 font-mono-num">
+                                      {Math.floor(member.blocks).toLocaleString()} B ·{' '}
+                                      {Math.floor(member.crystals).toLocaleString()} C (Total:{' '}
+                                      {Math.floor(memberWealth).toLocaleString()})
+                                    </div>
+                                    <div className="text-[10.5px] text-teal-300/90">
+                                      Aporte equitativo 50% si se restaura una base:{' '}
+                                      <strong>{estimatedShare.toLocaleString()} Block</strong>
+                                    </div>
+                                  </div>
+
+                                  {isBaseDestroyed && memberBase && (
+                                    <div className="pt-1">
+                                      {alreadyRestored50 ? (
+                                        <div className="text-[11px] font-bold text-emerald-300">
+                                          ✓ El Clan ya aportó el 50% (
+                                          {(
+                                            memberBase.clanRebuild50PaidAmountBlocks || 1500
+                                          ).toLocaleString()}{' '}
+                                          Block). {member.username} solo paga su 50% restante.
+                                        </div>
+                                      ) : isMyClanOwner ? (
+                                        <button
+                                          type="button"
+                                          data-testid={`clan-restore-50-base-btn-${memberBase.id}`}
+                                          disabled={!myClanEquitablePreview?.allowed}
+                                          onClick={() =>
+                                            onAction('clan_assist_rebuild_base', {
+                                              baseId: memberBase.id,
+                                            })
+                                          }
+                                          className="w-full py-1.5 px-2.5 rounded bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 text-xs font-extrabold cursor-pointer"
+                                        >
+                                          🛡 Restaurar 50% Base con el Clan (-
+                                          {Math.round(
+                                            BASE_REBUILD_COST_BLOCKS * 0.5
+                                          ).toLocaleString()}{' '}
+                                          B Equitativo)
+                                        </button>
+                                      ) : (
+                                        <div className="text-[11px] text-amber-300">
+                                          El dueño del Clan ({myClan.ownerName}) puede activar la
+                                          restauración del 50% para esta base.
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      /* CREAR UN NUEVO CLAN EN LA ZONA (SI EL JUGADOR NO PERTENECE A NINGUNO) */
+                      <div
+                        data-testid="create-clan-box"
+                        className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-extrabold text-teal-300 uppercase tracking-wider">
+                              Fundar un Nuevo Clan en la Zona {effectiveZoneId} (
+                              {zoneClans.length}/{MAX_CLANS_PER_ZONE} Clanes Creados)
+                            </div>
+                            <p className="text-[11px] text-slate-400 mt-0.5">
+                              Requiere Base Estelar activa en{' '}
+                              <strong className="text-white">
+                                Nivel {CLAN_CREATE_MIN_BASE_LEVEL} o superior
+                              </strong>{' '}
+                              (Tu Base:{' '}
+                              <strong
+                                className={
+                                  myBase &&
+                                  !myBase.isDestroyed &&
+                                  myBase.level >= CLAN_CREATE_MIN_BASE_LEVEL
+                                    ? 'text-emerald-300'
+                                    : 'text-rose-400'
+                                }
+                              >
+                                {myBase
+                                  ? myBase.isDestroyed
+                                    ? 'Destruida'
+                                    : `Nivel ${myBase.level}`
+                                  : 'Sin Base'}
+                              </strong>
+                              ) y el{' '}
+                              <strong className="text-amber-300">Permiso de Clanes</strong> (
+                              {clanPricing.permitCostBlocks.toLocaleString()} Block +{' '}
+                              {clanPricing.permitCostCrystals.toLocaleString()} Crystal).
+                            </p>
+                          </div>
+
+                          {currentPlayer.hasClanPermit ? (
+                            <span
+                              data-testid="clan-permit-owned-badge"
+                              className="px-2.5 py-1 rounded-md bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-xs font-extrabold"
+                            >
+                              ✓ Permiso de Clanes Adquirido
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              data-testid="buy-clan-permit-btn"
+                              disabled={
+                                !myBase ||
+                                myBase.isDestroyed ||
+                                myBase.level < CLAN_CREATE_MIN_BASE_LEVEL ||
+                                currentPlayer.blocks < clanPricing.permitCostBlocks ||
+                                currentPlayer.crystals < clanPricing.permitCostCrystals
+                              }
+                              onClick={() => onAction('buy_clan_permit')}
+                              className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                            >
+                              Comprar Permiso de Clanes (
+                              {clanPricing.permitCostBlocks.toLocaleString()} B +{' '}
+                              {clanPricing.permitCostCrystals.toLocaleString()} C)
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="text"
+                            data-testid="create-clan-name-input"
+                            maxLength={26}
+                            value={newClanNameInput}
+                            onChange={(e) => setNewClanNameInput(e.target.value)}
+                            placeholder="Nombre para tu nuevo Clan (3 a 26 caracteres)..."
+                            className="flex-1 min-w-[220px] px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white focus:border-teal-400 focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            data-testid="create-clan-submit-btn"
+                            disabled={
+                              newClanNameInput.trim().length < 3 ||
+                              zoneClans.length >= MAX_CLANS_PER_ZONE ||
+                              !myBase ||
+                              myBase.isDestroyed ||
+                              myBase.level < CLAN_CREATE_MIN_BASE_LEVEL ||
+                              (!currentPlayer.hasClanPermit &&
+                                (currentPlayer.blocks < clanPricing.permitCostBlocks ||
+                                  currentPlayer.crystals < clanPricing.permitCostCrystals))
+                            }
+                            onClick={async () => {
+                              await onAction('create_clan', { name: newClanNameInput.trim() });
+                              setNewClanNameInput('');
+                            }}
+                            className="px-4 py-2 rounded-lg bg-gradient-to-r from-teal-500 to-emerald-600 hover:from-teal-400 hover:to-emerald-500 disabled:opacity-40 text-slate-950 text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                          >
+                            {currentPlayer.hasClanPermit
+                              ? '🛡 Crear Clan con mi Permiso'
+                              : `🛡 Comprar Permiso y Crear Clan (${clanPricing.permitCostBlocks.toLocaleString()} B + ${clanPricing.permitCostCrystals.toLocaleString()} C)`}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* LISTA DE CLANES DISPONIBLES EN LA ZONA PARA OBSERVAR INTEGRANTES Y SOLICITAR UNIRSE */}
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-extrabold uppercase tracking-wider text-teal-300">
+                          Clanes Disponibles en la Zona {effectiveZoneId} ({zoneClans.length}/
+                          {MAX_CLANS_PER_ZONE})
+                        </span>
+                        {!myClan && (
+                          <label className="flex items-center gap-1.5 text-xs text-slate-200 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              data-testid="join-clan-authorize-restore-checkbox"
+                              checked={clanJoinAuthorizeRestore}
+                              onChange={(e) => setClanJoinAuthorizeRestore(e.target.checked)}
+                              className="w-3.5 h-3.5 accent-teal-400 rounded cursor-pointer"
+                            />
+                            <span>
+                              Al unirme autorizo restaurar el 50% equitativo de bases destruidas del
+                              Clan (Cuota de acceso:{' '}
+                              <strong className="text-amber-300">
+                                {clanPricing.joinCostBlocks.toLocaleString()} Block
+                              </strong>{' '}
+                              para el dueño)
+                            </span>
+                          </label>
+                        )}
+                      </div>
+
+                      {zoneClans.length === 0 ? (
+                        <div
+                          data-testid="no-zone-clans-message"
+                          className="p-4 rounded-xl bg-slate-950/75 border border-slate-800 text-center text-xs text-slate-400"
+                        >
+                          Aún no se ha formado ningún Clan en la Zona {effectiveZoneId}. Si tu Base
+                          Estelar es Nivel {CLAN_CREATE_MIN_BASE_LEVEL} o superior, ¡puedes fundar
+                          el primer Clan de la Zona!
+                        </div>
+                      ) : (
+                        <div
+                          data-testid="zone-clans-list"
+                          className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3"
+                        >
+                          {zoneClans.map((clan) => {
+                            const isMine = myClan?.id === clan.id;
+                            const isFull = clan.memberIds.length >= MAX_PLAYERS_PER_CLAN;
+                            const hasPendingReq =
+                              Array.isArray(clan.pendingJoinRequestPlayerIds) &&
+                              clan.pendingJoinRequestPlayerIds.includes(currentPlayer.id);
+                            const memberNames = clan.memberIds
+                              .map((mid) => world.players[mid]?.username || 'Comandante')
+                              .join(', ');
+
+                            return (
+                              <div
+                                key={clan.id}
+                                data-testid={`zone-clan-card-${clan.id}`}
+                                className={`p-3.5 rounded-xl border flex flex-col justify-between gap-2.5 ${
+                                  isMine
+                                    ? 'bg-teal-950/40 border-teal-400'
+                                    : 'bg-slate-950/90 border-slate-800'
+                                }`}
+                              >
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-sm font-extrabold text-white truncate">
+                                      🛡 {clan.name}
+                                    </span>
+                                    <span
+                                      className={`px-2 py-0.5 rounded text-[11px] font-mono-num font-bold ${
+                                        isFull
+                                          ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                                          : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                      }`}
+                                    >
+                                      {clan.memberIds.length}/{MAX_PLAYERS_PER_CLAN} Integrantes
+                                    </span>
+                                  </div>
+                                  <div className="text-xs text-slate-300">
+                                    Dueño: <strong className="text-amber-300">{clan.ownerName}</strong>
+                                  </div>
+                                  <div className="text-[11px] text-slate-400">
+                                    Miembros: <span className="text-slate-200">{memberNames}</span>
+                                  </div>
+                                </div>
+
+                                {!myClan && (
+                                  <button
+                                    type="button"
+                                    data-testid={`request-join-clan-btn-${clan.id}`}
+                                    disabled={
+                                      isFull ||
+                                      hasPendingReq ||
+                                      !clanJoinAuthorizeRestore ||
+                                      currentPlayer.blocks < clanPricing.joinCostBlocks
+                                    }
+                                    onClick={() =>
+                                      onAction('request_join_clan', {
+                                        clanId: clan.id,
+                                        authorizeBaseRestore: clanJoinAuthorizeRestore,
+                                      })
+                                    }
+                                    className="w-full py-1.5 px-3 rounded-lg bg-teal-500 hover:bg-teal-400 disabled:opacity-40 text-slate-950 text-xs font-extrabold cursor-pointer"
+                                  >
+                                    {hasPendingReq
+                                      ? '⏳ Solicitud Enviada al Dueño'
+                                      : isFull
+                                      ? 'Clan Completo (5/5)'
+                                      : `Solicitar Unirse (${clanPricing.joinCostBlocks.toLocaleString()} Block al dueño)`}
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   {/* Barra de Filtros de Diplomacia: Todos, Miembros de la Alianza, Enemigos en Guerra y Estados Neutrales */}
@@ -2869,6 +3660,7 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                   {effectiveZoneSummaries.map((z) => {
                     const isMyZone = z.zoneId === effectiveZoneId;
+                    const isZoneActive = Boolean(z.isActive ?? z.openForPurchase);
                     return (
                       <div
                         key={z.zoneId}
@@ -2876,13 +3668,15 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                         className={`px-3 py-2 rounded-lg border transition-all ${
                           isMyZone
                             ? 'bg-gradient-to-b from-sky-900/80 to-indigo-950/90 border-sky-400 shadow-[0_0_12px_rgba(56,189,248,0.28)]'
+                            : isZoneActive
+                            ? 'bg-slate-900/80 border-emerald-500/40'
                             : 'bg-slate-900/50 border-slate-800/80 opacity-55 select-none'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1">
                           <span
                             className={`text-xs font-extrabold ${
-                              isMyZone ? 'text-white' : 'text-slate-400'
+                              isMyZone ? 'text-white' : isZoneActive ? 'text-slate-200' : 'text-slate-400'
                             }`}
                           >
                             {lang === 'en' ? `Zone ${z.zoneId}` : `Zona ${z.zoneId}`}
@@ -2891,15 +3685,21 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                             className={`px-1.5 py-0.5 rounded text-[9.5px] font-extrabold uppercase ${
                               isMyZone
                                 ? 'bg-emerald-400 text-slate-950'
+                                : isZoneActive
+                                ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-300'
                                 : 'bg-slate-800 text-slate-400'
                             }`}
                           >
                             {isMyZone
                               ? lang === 'en'
+                                ? 'YOUR ZONE'
+                                : 'TU ZONA'
+                              : isZoneActive
+                              ? lang === 'en'
                                 ? 'ACTIVE'
                                 : 'ACTIVA'
                               : lang === 'en'
-                              ? '🔒 LOCKED'
+                              ? '🔒 INACTIVE'
                               : '🔒 INACTIVA'}
                           </span>
                         </div>
@@ -3400,8 +4200,9 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                     <button
                       type="button"
                       data-testid="config-link-metamask-btn"
-                      disabled={isLinkingMetaMask}
+                      disabled={isLinkingMetaMask || world.externalWalletEnabled === false}
                       onClick={async () => {
+                        if (world.externalWalletEnabled === false) return;
                         setIsLinkingMetaMask(true);
                         try {
                           const eth = (
@@ -3434,11 +4235,15 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                           setIsLinkingMetaMask(false);
                         }
                       }}
-                      className="w-full py-2 px-3 rounded-lg bg-gradient-to-b from-amber-300 via-orange-400 to-amber-600 hover:from-amber-200 hover:to-orange-500 text-slate-950 font-extrabold text-xs uppercase tracking-wide border-t border-t-white border-b-[3px] border-b-amber-950 cursor-pointer transition-all flex items-center justify-center gap-1.5"
+                      className="w-full py-2 px-3 rounded-lg bg-gradient-to-b from-amber-300 via-orange-400 to-amber-600 hover:from-amber-200 hover:to-orange-500 disabled:opacity-45 disabled:cursor-not-allowed text-slate-950 font-extrabold text-xs uppercase tracking-wide border-t border-t-white border-b-[3px] border-b-amber-950 cursor-pointer transition-all flex items-center justify-center gap-1.5"
                     >
                       <span>🦊</span>
                       <span>
-                        {currentPlayer.metamaskAddress
+                        {world.externalWalletEnabled === false
+                          ? lang === 'en'
+                            ? 'External Wallet Disabled by Admin'
+                            : 'Wallet Externa Desactivada por Admin'
+                          : currentPlayer.metamaskAddress
                           ? lang === 'en'
                             ? 'Update Linked MetaMask'
                             : 'Actualizar MetaMask Vinculado'
@@ -7065,6 +7870,10 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                         {storedSuperWeapons.map((sw) => {
                           const spec = SUPER_WEAPON_CATALOG[sw.typeId];
+                          const effSwPricing = getEffectiveSuperWeaponPricing(
+                            sw.typeId,
+                            world.gameplayPricing
+                          );
                           const stats = getSuperWeaponStatsForLevel(sw.typeId, sw.level);
                           const isAtomicPlasma = sw.typeId === 'atomic_plasma';
                           const maxUsesForSw = isAtomicPlasma
@@ -7072,13 +7881,16 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                             : SUPER_WEAPON_MAX_USES;
                           const canUpgrade = sw.level < SUPER_WEAPON_MAX_LEVEL;
                           const nextLv = sw.level + 1;
-                          const upgBlocks = Math.round(spec.upgradeCostBlocks * sw.level);
-                          const upgCrystals = Math.round(spec.upgradeCostCrystals * sw.level);
+                          const upgBlocks = Math.round(effSwPricing.upgradeCostBlocks * sw.level);
+                          const upgCrystals = Math.round(effSwPricing.upgradeCostCrystals * sw.level);
                           const canAffordUpgrade =
                             canUpgrade &&
                             currentPlayer.blocks >= upgBlocks &&
                             currentPlayer.crystals >= upgCrystals &&
                             baseLevel >= SUPER_WEAPON_MIN_BASE_LEVEL;
+                          const canAffordUse =
+                            currentPlayer.blocks >= effSwPricing.useCostBlocks &&
+                            currentPlayer.crystals >= effSwPricing.useCostCrystals;
                           const remUses = sw.remainingUses ?? maxUsesForSw;
                           const swCooldownRemMs = getSuperWeaponCooldownRemainingMs(
                             sw.cooldownUntil,
@@ -7183,7 +7995,8 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                       Boolean(activeSw) ||
                                       isSwOnIndividualCooldown ||
                                       remUses <= 0 ||
-                                      baseLevel < SUPER_WEAPON_MIN_BASE_LEVEL
+                                      baseLevel < SUPER_WEAPON_MIN_BASE_LEVEL ||
+                                      !canAffordUse
                                     }
                                     onClick={() =>
                                       void onAction('activate_super_weapon', {
@@ -7238,20 +8051,34 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                     )}
                   </div>
 
-                  {/* SUPER ARMA COMPRABLE POR CANTIDADES: SALTO GALÁCTICO ("SALTO G" · HASTA 35 NAVES EN 3 SEGUNDOS) */}
+                  {/* SUPER ARMA COMPRABLE POR CANTIDADES: SALTO GALÁCTICO ("SALTO G" · DESDE NIVEL 5 DE LA BASE · CONSUME 200 DE CRYSTAL AL USARSE · HASTA 35 NAVES EN 3 SEGUNDOS) */}
                   {(() => {
                     const ownedJumps = Math.max(
                       0,
                       Math.floor(Number(currentPlayer.galacticJumps ?? myBase?.galacticJumps ?? 0))
                     );
-                    const jumpCost = calculateGalacticJumpPurchaseCost(jumpPurchaseQty);
+                    const effJumpPricing = getEffectiveSuperWeaponPricing(
+                      'galactic_jump',
+                      world.gameplayPricing
+                    );
+                    const jumpCost = calculateGalacticJumpPurchaseCost(jumpPurchaseQty, {
+                      unitCostBlocks: effJumpPricing.costBlocks,
+                      unitCostCrystals: effJumpPricing.costCrystals,
+                    });
                     const jumpCheck = canPurchaseGalacticJumps({
                       hasBase: Boolean(myBase),
                       baseIsDestroyed: Boolean(myBase?.isDestroyed),
+                      baseLevel,
                       quantity: jumpPurchaseQty,
                       playerBlocks: currentPlayer.blocks,
                       playerCrystals: currentPlayer.crystals,
+                      unitCostBlocks: effJumpPricing.costBlocks,
+                      unitCostCrystals: effJumpPricing.costCrystals,
                     });
+                    const jumpUseCrystals =
+                      effJumpPricing.useCostCrystals ?? GALACTIC_JUMP_USE_CRYSTAL_COST;
+                    const jumpUseBlocks = effJumpPricing.useCostBlocks ?? 0;
+
                     return (
                       <div
                         data-testid="catalog-super-weapon-card-galactic_jump"
@@ -7288,8 +8115,8 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                   </h4>
                                   <span className="px-2 py-0.5 rounded bg-fuchsia-500/25 border border-fuchsia-300/70 text-[10px] font-black uppercase tracking-wider text-fuchsia-200">
                                     {lang === 'en'
-                                      ? `PURCHASED BY QUANTITY · UP TO ${GALACTIC_JUMP_MAX_SHIPS} SHIPS · ${GALACTIC_JUMP_DURATION_SEC}s TELEPORT`
-                                      : `COMPRA POR CANTIDADES · HASTA ${GALACTIC_JUMP_MAX_SHIPS} NAVES · ${GALACTIC_JUMP_DURATION_SEC}s TELETRANSPORTE`}
+                                      ? `BASE LV.${GALACTIC_JUMP_MIN_BASE_LEVEL}+ · CONSUMES ${jumpUseCrystals} CRYSTAL PER USE · UP TO ${GALACTIC_JUMP_MAX_SHIPS} SHIPS IN ${GALACTIC_JUMP_DURATION_SEC}s`
+                                      : `DESDE BASE NV.${GALACTIC_JUMP_MIN_BASE_LEVEL}+ · CONSUME ${jumpUseCrystals} CRYSTAL AL USAR · HASTA ${GALACTIC_JUMP_MAX_SHIPS} NAVES EN ${GALACTIC_JUMP_DURATION_SEC}s`}
                                   </span>
                                 </div>
                                 <span
@@ -7303,24 +8130,35 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                               </div>
                               <p className="text-xs text-slate-200 leading-relaxed">
                                 {lang === 'en'
-                                  ? `Allows you to select your ships and teleport them from one point to another in ${GALACTIC_JUMP_DURATION_SEC} seconds: they vanish from their current location with a quantum implosion effect and materialize ${GALACTIC_JUMP_DURATION_SEC} seconds later at the point you click. Each Galactic Jump carries up to ${GALACTIC_JUMP_MAX_SHIPS} ships (if you select more than ${GALACTIC_JUMP_MAX_SHIPS}, ${GALACTIC_JUMP_MAX_SHIPS} ships are chosen at random). When you own at least 1 Galactic Jump and select 1 or more ships, the "Salto G" button appears right next to the "Girar" button.`
-                                  : `Permite seleccionar la cantidad que desees de tus naves y aparecerlas de un punto a otro en ${GALACTIC_JUMP_DURATION_SEC} segundos: desaparecen del punto donde están con un efecto de vórtice cuántico y aparecen a los ${GALACTIC_JUMP_DURATION_SEC} segundos en el punto que señales con un efecto de materialización combinado. Cada Salto permite llevar hasta ${GALACTIC_JUMP_MAX_SHIPS} naves (si seleccionas más cantidad, tomará al azar ${GALACTIC_JUMP_MAX_SHIPS} naves y las aparecerá en el punto indicado). Cuando tienes comprado al menos 1 Salto Galáctico, al seleccionar 1 o más naves te saldrá el botón "Salto G" al lado del botón "Girar".`}
+                                  ? `Requires Base Level ${GALACTIC_JUMP_MIN_BASE_LEVEL}+ to purchase and consumes ${jumpUseCrystals} Crystal${jumpUseBlocks > 0 ? ` + ${jumpUseBlocks} Block` : ''} each time a jump is executed. Select your ships and teleport them from one point to another in ${GALACTIC_JUMP_DURATION_SEC} seconds: they vanish from their current location with a quantum implosion effect and materialize ${GALACTIC_JUMP_DURATION_SEC} seconds later at the point you click. Each Galactic Jump carries up to ${GALACTIC_JUMP_MAX_SHIPS} ships (if you select more than ${GALACTIC_JUMP_MAX_SHIPS}, ${GALACTIC_JUMP_MAX_SHIPS} ships are chosen at random).`
+                                  : `Solo se puede comprar desde el Nivel ${GALACTIC_JUMP_MIN_BASE_LEVEL} de la Base y cuando se usa consume ${jumpUseCrystals} de Crystal${jumpUseBlocks > 0 ? ` + ${jumpUseBlocks} Block` : ''}. Permite seleccionar tus naves y aparecerlas de un punto a otro en ${GALACTIC_JUMP_DURATION_SEC} segundos: desaparecen con un efecto de vórtice cuántico y aparecen a los ${GALACTIC_JUMP_DURATION_SEC} segundos en el punto que señales con un efecto de materialización combinado. Cada Salto permite llevar hasta ${GALACTIC_JUMP_MAX_SHIPS} naves (si seleccionas más cantidad, toma al azar ${GALACTIC_JUMP_MAX_SHIPS} naves).`}
                               </p>
                               <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px] font-mono-num">
-                                <span className="px-2 py-0.5 rounded bg-slate-950 border border-fuchsia-400/50 text-fuchsia-200">
+                                <span
+                                  className={`px-2 py-0.5 rounded border ${
+                                    baseLevel >= GALACTIC_JUMP_MIN_BASE_LEVEL
+                                      ? 'bg-emerald-950/70 border-emerald-400/50 text-emerald-200'
+                                      : 'bg-rose-950/70 border-rose-400/60 text-rose-200'
+                                  }`}
+                                >
                                   {lang === 'en'
-                                    ? `Capacity per Jump: Up to ${GALACTIC_JUMP_MAX_SHIPS} ships (random ${GALACTIC_JUMP_MAX_SHIPS} if more selected)`
-                                    : `Capacidad por Salto: Hasta ${GALACTIC_JUMP_MAX_SHIPS} naves (${GALACTIC_JUMP_MAX_SHIPS} al azar si seleccionas más)`}
+                                    ? `Requirement: Base Lv.${GALACTIC_JUMP_MIN_BASE_LEVEL}+ (Your Base: Lv.${baseLevel})`
+                                    : `Requisito: Base Nv.${GALACTIC_JUMP_MIN_BASE_LEVEL}+ (Tu Base: Nv.${baseLevel})`}
                                 </span>
                                 <span className="px-2 py-0.5 rounded bg-slate-950 border border-sky-400/50 text-sky-200">
                                   {lang === 'en'
-                                    ? `Transit Time: ${GALACTIC_JUMP_DURATION_SEC} seconds (Vanish + Appear Quantum FX)`
-                                    : `Tiempo de Salto: ${GALACTIC_JUMP_DURATION_SEC} segundos (Efecto Desaparición + Aparición)`}
+                                    ? `Consumption per Jump: ${jumpUseCrystals} Crystal${jumpUseBlocks > 0 ? ` + ${jumpUseBlocks} Block` : ''}`
+                                    : `Consumo al Usar: ${jumpUseCrystals} Crystal${jumpUseBlocks > 0 ? ` + ${jumpUseBlocks} Block` : ''}`}
+                                </span>
+                                <span className="px-2 py-0.5 rounded bg-slate-950 border border-fuchsia-400/50 text-fuchsia-200">
+                                  {lang === 'en'
+                                    ? `Capacity: Up to ${GALACTIC_JUMP_MAX_SHIPS} ships (${GALACTIC_JUMP_DURATION_SEC}s)`
+                                    : `Capacidad: Hasta ${GALACTIC_JUMP_MAX_SHIPS} naves (${GALACTIC_JUMP_DURATION_SEC}s)`}
                                 </span>
                                 <span className="px-2 py-0.5 rounded bg-slate-950 border border-amber-400/50 text-amber-200">
                                   {lang === 'en'
-                                    ? `Unit Price: ${GALACTIC_JUMP_UNIT_COST_BLOCKS} BLOCK + ${GALACTIC_JUMP_UNIT_COST_CRYSTALS} Crystal`
-                                    : `Precio Unitario: ${GALACTIC_JUMP_UNIT_COST_BLOCKS} BLOCK + ${GALACTIC_JUMP_UNIT_COST_CRYSTALS} Crystal`}
+                                    ? `Unit Price: ${effJumpPricing.costBlocks} BLOCK + ${effJumpPricing.costCrystals} Crystal`
+                                    : `Precio Unitario: ${effJumpPricing.costBlocks} BLOCK + ${effJumpPricing.costCrystals} Crystal`}
                                 </span>
                               </div>
                             </div>
@@ -7415,6 +8253,10 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                 ? lang === 'en'
                                   ? 'Requires Active Base'
                                   : 'Requiere Base Activa'
+                                : baseLevel < GALACTIC_JUMP_MIN_BASE_LEVEL
+                                ? lang === 'en'
+                                  ? `Requires Base Lv.${GALACTIC_JUMP_MIN_BASE_LEVEL}`
+                                  : `Requiere Base Nv.${GALACTIC_JUMP_MIN_BASE_LEVEL}`
                                 : lang === 'en'
                                 ? `Buy ${jumpCost.quantity} Galactic Jump${jumpCost.quantity > 1 ? 's' : ''}`
                                 : `Comprar ${jumpCost.quantity} Salto${jumpCost.quantity > 1 ? 's' : ''} Galáctico${jumpCost.quantity > 1 ? 's' : ''}`}
@@ -7428,6 +8270,10 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                   {/* Catálogo para Comprar las 5 Super Armas de la Base */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {superWeaponCatalogList.map((spec) => {
+                      const effSpecPricing = getEffectiveSuperWeaponPricing(
+                        spec.id,
+                        world.gameplayPricing
+                      );
                       const lv1Stats = getSuperWeaponStatsForLevel(spec.id, 1);
                       const lv2Stats = getSuperWeaponStatsForLevel(spec.id, 2);
                       const lv3Stats = getSuperWeaponStatsForLevel(spec.id, 3);
@@ -7441,19 +8287,23 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                             Date.now()
                           )
                         : 0;
-                      const specPurchaseCheck = canPurchaseSuperWeaponForBase({
-                        baseLevel,
-                        currentStoredSuperWeaponsCount: storedSuperWeapons.length,
-                        typeId: spec.id,
-                        lastAtomicPlasmaPurchasedAt: currentPlayer.lastAtomicPlasmaPurchasedAt,
-                        nowMs: Date.now(),
-                      });
+                      const specPurchaseCheck = canPurchaseSuperWeaponForBase(
+                        {
+                          baseLevel,
+                          currentStoredSuperWeaponsCount: storedSuperWeapons.length,
+                          typeId: spec.id,
+                          lastAtomicPlasmaPurchasedAt: currentPlayer.lastAtomicPlasmaPurchasedAt,
+                          nowMs: Date.now(),
+                        },
+                        undefined,
+                        world.gameplayPricing
+                      );
                       const alreadyOwnsAtomic = isAtomicSpec && ownedOfType > 0;
                       const canAfford =
                         specPurchaseCheck.allowed &&
                         !alreadyOwnsAtomic &&
-                        currentPlayer.blocks >= spec.costBlocks &&
-                        currentPlayer.crystals >= spec.costCrystals;
+                        currentPlayer.blocks >= effSpecPricing.costBlocks &&
+                        currentPlayer.crystals >= effSpecPricing.costCrystals;
                       const atomicCooldownHours = Math.ceil(atomicCooldownMs / 3_600_000);
                       const atomicCooldownDays = Math.floor(atomicCooldownHours / 24);
                       const atomicCooldownRemHours = atomicCooldownHours % 24;
@@ -7521,11 +8371,27 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                       : `Impacto Nv.1: ${lv1Stats.power} · Nv.2: ${lv2Stats.power} · Nv.3: ${lv3Stats.power} | Cúpula: 700 / 400 (cada 3s) | Carga 4s`
                                     : `Poder Nv.1: ${lv1Stats.power} · Nv.2: ${lv2Stats.power} · Nv.3: ${lv3Stats.power}`}
                                 </span>
+                                {(effSpecPricing.useCostCrystals > 0 ||
+                                  effSpecPricing.useCostBlocks > 0) && (
+                                  <span className="px-2 py-0.5 rounded bg-sky-950/85 border border-sky-400/60 text-sky-200">
+                                    {lang === 'en'
+                                      ? `Activation Cost: ${effSpecPricing.useCostCrystals} Crystal${
+                                          effSpecPricing.useCostBlocks > 0
+                                            ? ` + ${effSpecPricing.useCostBlocks} Block`
+                                            : ''
+                                        }`
+                                      : `Consumo al Activar: ${effSpecPricing.useCostCrystals} Crystal${
+                                          effSpecPricing.useCostBlocks > 0
+                                            ? ` + ${effSpecPricing.useCostBlocks} Block`
+                                            : ''
+                                        }`}
+                                  </span>
+                                )}
                                 {isAtomicSpec && (
                                   <span className="px-2 py-0.5 rounded bg-sky-950/85 border border-sky-400/60 text-sky-200">
                                     {lang === 'en'
-                                      ? `Fire Cost: Min ${ATOMIC_PLASMA_FIRE_MIN_CRYSTALS.toLocaleString()} Crystal (consumes ${Math.round(ATOMIC_PLASMA_FIRE_CRYSTAL_CONSUME_RATIO * 100)}% while charging)`
-                                      : `Disparo: Mín. ${ATOMIC_PLASMA_FIRE_MIN_CRYSTALS.toLocaleString()} Crystal (consume ${Math.round(ATOMIC_PLASMA_FIRE_CRYSTAL_CONSUME_RATIO * 100)}% al cargar)`}
+                                      ? `Fire Cost: Min ${effSpecPricing.fireMinCrystals.toLocaleString()} Crystal (consumes ${effSpecPricing.fireConsumePercent}% while charging)`
+                                      : `Disparo: Mín. ${effSpecPricing.fireMinCrystals.toLocaleString()} Crystal (consume ${effSpecPricing.fireConsumePercent}% al cargar)`}
                                   </span>
                                 )}
                                 {isAtomicSpec && atomicCooldownMs > 0 && (
@@ -7543,12 +8409,12 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                             <div className="flex flex-wrap items-center gap-3 text-xs font-mono-num font-extrabold">
                               <span className="flex items-center gap-1 text-amber-300">
                                 <BlockCoinIcon className="w-4 h-4" />
-                                {spec.costBlocks.toLocaleString()} BLOCK
+                                {effSpecPricing.costBlocks.toLocaleString()} BLOCK
                               </span>
-                              {spec.costCrystals > 0 ? (
+                              {effSpecPricing.costCrystals > 0 ? (
                                 <span className="flex items-center gap-1 text-sky-300">
                                   <EnergyCrystalIcon className="w-4 h-4" />
-                                  {spec.costCrystals.toLocaleString()} Crystal
+                                  {effSpecPricing.costCrystals.toLocaleString()} Crystal
                                 </span>
                               ) : (
                                 <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/45 text-[10px] font-black uppercase tracking-wide text-amber-200">

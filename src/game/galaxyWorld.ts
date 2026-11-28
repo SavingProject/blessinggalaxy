@@ -1,10 +1,14 @@
 import {
+  AdminGameplayPricingConfig,
   AdminRenderFpsOption,
   AwayModeScheduleConfig,
   BASE_INITIAL_PURCHASE_COST_BLOCKS,
   BASE_SEPARATION_DISTANCE,
   BASES_PER_ZONE,
+  DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
+  DEFAULT_RENDER_2D_MODE_ENABLED,
   DEFAULT_RENDER_FPS,
+  GalaxyClan,
   PlayerMenuPreferences,
   BaseAutoSuperWeaponConfig,
   BaseShapeType,
@@ -477,6 +481,10 @@ export interface StarBaseInstance {
   reservedForWaitlistPlayerId?: string | null;
   reservedForWaitlistPlayerName?: string | null;
   reservedForWaitlistExpiresAt?: number | null;
+  // Restauración del 50% de la base por el Clan (1,500 Block pagados equitativamente por los miembros del clan, restando solo 50% al usuario destruido)
+  clanRebuild50PaidByClanId?: string | null;
+  clanRebuild50PaidAmountBlocks?: number;
+  clanRebuild50PaidAt?: number | null;
 }
 
 export interface PlayerAccount {
@@ -487,6 +495,9 @@ export interface PlayerAccount {
   crystals: number; // Cristales energéticos azules
   baseId: string | null;
   zoneId?: number | null;
+  clanId?: string | null; // ID del Clan al que pertenece en su zona (máx. 6 clanes por zona, máx. 5 jugadores por clan)
+  hasClanPermit?: boolean; // Permiso de Clanes comprado (50,000 Block + 50,000 Crystal por defecto, editable por el Admin)
+  authorizesClanBaseRestore?: boolean; // Autorización de aporte equitativo del 50% para restaurar bases destruidas del clan
   unlockedCruiserPowers: CruiserSpecialPowerId[];
   alliedPlayerIds: string[];
   declaredWarOnIds?: string[];
@@ -650,6 +661,7 @@ export interface GalaxyWorldState {
   players: Record<string, PlayerAccount>;
   bases: StarBaseInstance[];
   ships: ShipInstance[];
+  clans?: GalaxyClan[];
   pirateSchedule?: PirateSlotSchedule[];
   titanusState?: TitanusWorldState;
   blessState?: BlessWorldState;
@@ -672,8 +684,18 @@ export interface GalaxyWorldState {
   baseWaitlistQueue?: BaseWaitlistTurnEntry[];
   // FPS de renderizado configurados por el Admin (60 | 45 | 30, por defecto 60)
   renderFps?: AdminRenderFpsOption;
-  // Sincronización delta-only de naves por WebSocket (activable solo por el Admin, por defecto false)
+  // Sincronización delta-only de naves por WebSocket (por defecto true, editable por el Admin)
   wsShipDeltaOnlyEnabled?: boolean;
+  // Si está activo (por defecto true) o desactivado por el Admin el acceso/conexión a MetaMask u otra wallet externa
+  externalWalletEnabled?: boolean;
+  // Controles manuales del Admin para activar (true) o desactivar (false) cada Zona (1..6) aunque esté llena o no la zona anterior
+  zoneActivationOverrides?: Record<number, boolean | null>;
+  // Precios y tiempo de actualización de la Base + precios y consumo de las Super Armas + precios de Clanes configurados por el Admin
+  gameplayPricing?: AdminGameplayPricingConfig;
+  // Modo Memoria RAM + Servidor Oficial (sin persistencia local innecesaria en localStorage/sessionStorage, por defecto true)
+  ramServerOnlyModeEnabled?: boolean;
+  // Modo 2D plano ultraligero (en vez de 2.5D) activable por el Admin para máximo rendimiento y fluidez
+  render2DModeEnabled?: boolean;
 }
 
 const BASE_PREFIXES = [
@@ -1565,6 +1587,7 @@ export function createInitialGalaxyWorld(): GalaxyWorldState {
     players,
     bases,
     ships,
+    clans: [],
     pirateSchedule: pirateScheduleByZone[1],
     titanusState: titanusByZone[1],
     blessState: blessByZone[1],
@@ -1579,5 +1602,7 @@ export function createInitialGalaxyWorld(): GalaxyWorldState {
     chatMessages: [],
     marketOrders: [],
     marketHistory: [],
+    ramServerOnlyModeEnabled: DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
+    render2DModeEnabled: DEFAULT_RENDER_2D_MODE_ENABLED,
   };
 }

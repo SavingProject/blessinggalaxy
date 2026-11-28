@@ -5662,7 +5662,8 @@ test('Hybrid WebSocket + HTTP Architecture: Coordinated state arbitration, Admin
 
     const initialConfig = getPublicActiveBlockchainConfig(tmpDir);
     assert.equal(initialConfig.renderFps, 60);
-    assert.equal(initialConfig.wsShipDeltaOnlyEnabled, false);
+    assert.equal(initialConfig.wsShipDeltaOnlyEnabled, true);
+    assert.equal(initialConfig.externalWalletEnabled, true);
 
     const updatedDeltaOn = updateAdminBlockchainDashboardConfig({
       dataDir: tmpDir,
@@ -6003,10 +6004,12 @@ test('Crystal Nanobot Bridge replaces harvester ships: closed semi-transparent c
   assert.equal(validRebuild.costBlocks, 30);
   assert.equal(validRebuild.costCrystals, 80);
 
-  // 6. Salto Galáctico (Salto G): quantity purchase in Super Weapons, 3s teleport, max 35 ships (random 35 if >35 selected)
+  // 6. Salto Galáctico (Salto G): requires Base Level 5+, consumes 200 Crystal on use, quantity purchase in Super Weapons, 3s teleport, max 35 ships (random 35 if >35 selected)
   assert.equal(GALACTIC_JUMP_MAX_SHIPS, 35);
   assert.equal(GALACTIC_JUMP_DURATION_SEC, 3);
   assert.equal(GALACTIC_JUMP_DURATION_MS, 3000);
+  assert.equal(GALACTIC_JUMP_MIN_BASE_LEVEL, 5);
+  assert.equal(GALACTIC_JUMP_USE_CRYSTAL_COST, 200);
   assert.equal(GALACTIC_JUMP_VANISH_EFFECT_DURATION_MS, 1400);
   assert.equal(GALACTIC_JUMP_APPEAR_EFFECT_DURATION_MS, 1400);
 
@@ -6015,9 +6018,21 @@ test('Crystal Nanobot Bridge replaces harvester ships: closed semi-transparent c
   assert.equal(cost5.costBlocks, 5 * GALACTIC_JUMP_UNIT_COST_BLOCKS);
   assert.equal(cost5.costCrystals, 5 * GALACTIC_JUMP_UNIT_COST_CRYSTALS);
 
+  // Base Level < 5 cannot purchase Galactic Jump
+  const cannotBuyBelowLv5 = canPurchaseGalacticJumps({
+    hasBase: true,
+    baseIsDestroyed: false,
+    baseLevel: 4,
+    quantity: 1,
+    playerBlocks: 5000,
+    playerCrystals: 5000,
+  });
+  assert.equal(cannotBuyBelowLv5.allowed, false);
+
   const canBuy = canPurchaseGalacticJumps({
     hasBase: true,
     baseIsDestroyed: false,
+    baseLevel: 5,
     quantity: 3,
     playerBlocks: 3 * GALACTIC_JUMP_UNIT_COST_BLOCKS,
     playerCrystals: 3 * GALACTIC_JUMP_UNIT_COST_CRYSTALS,
@@ -6027,11 +6042,27 @@ test('Crystal Nanobot Bridge replaces harvester ships: closed semi-transparent c
   const cannotBuy = canPurchaseGalacticJumps({
     hasBase: true,
     baseIsDestroyed: false,
+    baseLevel: 5,
     quantity: 3,
     playerBlocks: 100,
     playerCrystals: 100,
   });
   assert.equal(cannotBuy.allowed, false);
+
+  // Using a Galactic Jump consumes 200 Crystal by default
+  const cannotUseWithout200Crystal = canUseGalacticJump({
+    availableJumps: 2,
+    playerCrystals: 199,
+  });
+  assert.equal(cannotUseWithout200Crystal.allowed, false);
+  assert.equal(cannotUseWithout200Crystal.useCostCrystals, 200);
+
+  const canUseWith200Crystal = canUseGalacticJump({
+    availableJumps: 2,
+    playerCrystals: 200,
+  });
+  assert.equal(canUseWith200Crystal.allowed, true);
+  assert.equal(canUseWith200Crystal.useCostCrystals, 200);
 
   // When <= 35 ships selected, all selected ships jump
   const twentyShips = Array.from({ length: 20 }, (_, i) => ({
@@ -6072,6 +6103,502 @@ test('Crystal Nanobot Bridge replaces harvester ships: closed semi-transparent c
   assert.equal(firstDest.toY, 30_000);
 });
 
+import {
+  DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED,
+  DEFAULT_EXTERNAL_WALLET_ENABLED,
+  GALACTIC_JUMP_MIN_BASE_LEVEL,
+  GALACTIC_JUMP_USE_CRYSTAL_COST,
+  canUseGalacticJump,
+  getEffectiveSuperWeaponPricing,
+  canActivateOrUseSuperWeapon,
+  normalizeAdminGameplayPricingConfig,
+} from './rules';
 
+test('Admin New Controls: Only Cambios Delta active by default, External Wallet (MetaMask) toggle, Progressive Zone 1..6 activation + Admin manual zone overrides, and Admin editable Base Upgrade & Super Weapons pricing/consumption', () => {
+  // 1. Only Cambios Delta and External Wallet are active by default
+  assert.equal(DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED, true);
+  assert.equal(DEFAULT_EXTERNAL_WALLET_ENABLED, true);
 
+  // External wallet toggle in exchange wallet mode & swap execution
+  const statesWhenEnabled = getExchangeWalletModeButtonStates('external', true);
+  assert.equal(statesWhenEnabled.externalWalletEnabled, true);
+  assert.equal(statesWhenEnabled.canConnectExternalWallet, true);
+  assert.equal(statesWhenEnabled.defaultSelectedMode, 'external');
+  assert.equal(statesWhenEnabled.isExternalSelected, true);
+
+  const statesWhenDisabled = getExchangeWalletModeButtonStates('external', false);
+  assert.equal(statesWhenDisabled.externalWalletEnabled, false);
+  assert.equal(statesWhenDisabled.canConnectExternalWallet, false);
+  assert.equal(statesWhenDisabled.defaultSelectedMode, null);
+  assert.equal(statesWhenDisabled.isExternalSelected, false);
+
+  const statesIngameWhenDisabled = getExchangeWalletModeButtonStates('ingame', false);
+  assert.equal(statesIngameWhenDisabled.defaultSelectedMode, 'ingame');
+  assert.equal(statesIngameWhenDisabled.isInGameSelected, true);
+
+  const swapRejectedWhenMetamaskDisabled = canExecuteExchangeSwap({
+    walletMode: 'external',
+    externalWalletEnabled: false,
+    isValidAmount: true,
+    hasExternalWalletConnected: true,
+  });
+  assert.equal(swapRejectedWhenMetamaskDisabled.allowed, false);
+
+  // 2. Progressive Zone activation: Zone 1 active initially, Zone 2 activates when Zone 1 is full, plus Admin manual override
+  const world = createInitialGalaxyWorld();
+  // Ensure all bases start unclaimed for progressive test
+  for (const b of world.bases) {
+    b.ownerId = null;
+    b.ownerName = null;
+    b.isAiFaction = false;
+    b.isDestroyed = false;
+  }
+
+  const initialZones = buildGalaxyZoneSummaries(world.bases);
+  assert.equal(initialZones.length, 6);
+  assert.equal(initialZones[0].zoneId, 1);
+  assert.equal(initialZones[0].isActive, true);
+  assert.equal(initialZones[0].openForPurchase, true);
+  for (let z = 2; z <= 6; z++) {
+    assert.equal(initialZones[z - 1].isActive, false);
+    assert.equal(initialZones[z - 1].openForPurchase, false);
+  }
+
+  // Fill Zone 1 completely (all 30 bases owned) -> Zone 2 automatically activates!
+  for (const b of world.bases) {
+    if (b.zoneId === 1) {
+      b.ownerId = `p-z1-${b.index}`;
+      b.ownerName = `CmdZ1_${b.index}`;
+    }
+  }
+  const afterZ1Full = buildGalaxyZoneSummaries(world.bases);
+  assert.equal(afterZ1Full[0].freeBasesCount, 0);
+  assert.equal(afterZ1Full[1].zoneId, 2);
+  assert.equal(afterZ1Full[1].isActive, true);
+  assert.equal(afterZ1Full[1].openForPurchase, true);
+  assert.equal(afterZ1Full[2].isActive, false);
+
+  // Admin manual overrides: activate Zone 5 even though Zone 2..4 aren't full, and deactivate Zone 2
+  const withOverrides = buildGalaxyZoneSummaries(world.bases, { 2: false, 5: true });
+  assert.equal(withOverrides[1].isActive, false);
+  assert.equal(withOverrides[1].openForPurchase, false);
+  assert.equal(withOverrides[4].zoneId, 5);
+  assert.equal(withOverrides[4].isActive, true);
+  assert.equal(withOverrides[4].openForPurchase, true);
+
+  assert.equal(canPurchaseBaseInZone(world.bases, 2, { 2: false, 5: true }).allowed, false);
+  assert.equal(canPurchaseBaseInZone(world.bases, 5, { 2: false, 5: true }).allowed, true);
+
+  // 3. Admin editable Base Upgrade price & duration and Super Weapons price & consumption
+  const customPricing = normalizeAdminGameplayPricingConfig({
+    baseUpgrade: {
+      level1Crystals: 1500,
+      level1Blocks: 800,
+      crystalsIncreasePerLevel: 400,
+      blocksIncreasePerLevel: 350,
+      upgradeTimeSec: 3600,
+    },
+    superWeapons: {
+      galactic_jump: {
+        costBlocks: 250,
+        costCrystals: 600,
+        upgradeCostBlocks: 0,
+        upgradeCostCrystals: 0,
+        useCostBlocks: 50,
+        useCostCrystals: 300,
+      },
+      orbital_missile_launcher: {
+        costBlocks: 450,
+        costCrystals: 1100,
+        upgradeCostBlocks: 300,
+        upgradeCostCrystals: 700,
+        useCostBlocks: 0,
+        useCostCrystals: 150,
+      },
+      atomic_plasma: {
+        costBlocks: 9000,
+        costCrystals: 0,
+        upgradeCostBlocks: 3000,
+        upgradeCostCrystals: 5000,
+        useCostBlocks: 0,
+        useCostCrystals: 0,
+        fireMinCrystals: 40000,
+        fireConsumePercent: 75,
+      },
+    },
+  });
+
+  const lv1Cost = getBaseUpgradeCost(1, customPricing.baseUpgrade);
+  assert.equal(lv1Cost.crystals, 1500);
+  assert.equal(lv1Cost.blocks, 800);
+  const lv2Cost = getBaseUpgradeCost(2, customPricing.baseUpgrade);
+  assert.equal(lv2Cost.crystals, 1900);
+  assert.equal(lv2Cost.blocks, 1150);
+  assert.equal(getBaseUpgradeDurationSec(1, customPricing.baseUpgrade), 3600);
+
+  const effJump = getEffectiveSuperWeaponPricing('galactic_jump', customPricing);
+  assert.equal(effJump.costBlocks, 250);
+  assert.equal(effJump.costCrystals, 600);
+  assert.equal(effJump.useCostCrystals, 300);
+  assert.equal(effJump.useCostBlocks, 50);
+
+  const effOrbital = getEffectiveSuperWeaponPricing('orbital_missile_launcher', customPricing);
+  assert.equal(effOrbital.costBlocks, 450);
+  assert.equal(effOrbital.useCostCrystals, 150);
+  assert.equal(
+    canActivateOrUseSuperWeapon({
+      typeId: 'orbital_missile_launcher',
+      playerBlocks: 100,
+      playerCrystals: 100,
+      customPricing,
+    }).allowed,
+    false
+  );
+  assert.equal(
+    canActivateOrUseSuperWeapon({
+      typeId: 'orbital_missile_launcher',
+      playerBlocks: 100,
+      playerCrystals: 150,
+      customPricing,
+    }).allowed,
+    true
+  );
+
+  const atomicCheck = calculateAtomicPlasmaFireCrystalCost(40000, customPricing);
+  assert.equal(atomicCheck.allowed, true);
+  assert.equal(atomicCheck.minCrystalsRequired, 40000);
+  assert.equal(atomicCheck.consumePercent, 75);
+  assert.equal(atomicCheck.totalToConsume, 30000);
+});
+
+import {
+  CLAN_CREATE_MIN_BASE_LEVEL,
+  MAX_CLANS_PER_ZONE,
+  MAX_PLAYERS_PER_CLAN,
+  DEFAULT_CLAN_PERMIT_COST_BLOCKS,
+  DEFAULT_CLAN_PERMIT_COST_CRYSTALS,
+  DEFAULT_CLAN_JOIN_COST_BLOCKS,
+  CLAN_BASE_RESTORE_SHARE_RATIO,
+  DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
+  GalaxyClan,
+  getEffectiveClanPricing,
+  canPurchaseClanPermit,
+  canCreateClan,
+  canJoinClan,
+  selectNextClanOwnerByWealth,
+  calculateClanEquitableBaseRestoreContributions,
+  reconcileClansAndSyncAlliances,
+  computeUnobstructedFleetArrangement,
+  getUnnecessaryLocalStorageKeysToPurge,
+} from './rules';
+
+test('Alianzas y Clanes system: min Base Lv 5, 50000B+50000C permit (admin editable), max 6 clans/zone, max 5 members/clan, 14000B join fee to owner (admin editable), mutual alliance, 50% equitable base restore by wealth, auto-removal only when player ceases to exist in game, wealth succession, ship accommodation, and RAM+Server mode', () => {
+  // Constants verification
+  assert.equal(CLAN_CREATE_MIN_BASE_LEVEL, 5);
+  assert.equal(MAX_CLANS_PER_ZONE, 6);
+  assert.equal(MAX_PLAYERS_PER_CLAN, 5);
+  assert.equal(DEFAULT_CLAN_PERMIT_COST_BLOCKS, 50_000);
+  assert.equal(DEFAULT_CLAN_PERMIT_COST_CRYSTALS, 50_000);
+  assert.equal(DEFAULT_CLAN_JOIN_COST_BLOCKS, 14_000);
+  assert.equal(CLAN_BASE_RESTORE_SHARE_RATIO, 0.50);
+  assert.equal(DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED, true);
+
+  // 1. Permit purchase & clan creation requires Base Level >= 5 and 50,000 Block + 50,000 Crystal (editable by Admin)
+  assert.equal(
+    canPurchaseClanPermit({
+      hasBase: true,
+      baseLevel: 4,
+      alreadyHasPermit: false,
+      alreadyInClan: false,
+      playerBlocks: 60_000,
+      playerCrystals: 60_000,
+    }).allowed,
+    false
+  );
+  assert.equal(
+    canPurchaseClanPermit({
+      hasBase: true,
+      baseLevel: 5,
+      alreadyHasPermit: false,
+      alreadyInClan: false,
+      playerBlocks: 49_999,
+      playerCrystals: 50_000,
+    }).allowed,
+    false
+  );
+  const permitOk = canPurchaseClanPermit({
+    hasBase: true,
+    baseLevel: 5,
+    alreadyHasPermit: false,
+    alreadyInClan: false,
+    playerBlocks: 50_000,
+    playerCrystals: 50_000,
+  });
+  assert.equal(permitOk.allowed, true);
+  assert.equal(permitOk.costBlocks, 50_000);
+  assert.equal(permitOk.costCrystals, 50_000);
+
+  // Max 6 clans per zone
+  assert.equal(
+    canCreateClan({
+      clanName: 'Titanes Z1',
+      zoneId: 1,
+      hasBase: true,
+      baseLevel: 5,
+      hasClanPermit: true,
+      alreadyInClan: false,
+      playerBlocks: 0,
+      playerCrystals: 0,
+      existingClansInZoneCount: 6,
+    }).allowed,
+    false
+  );
+  assert.equal(
+    canCreateClan({
+      clanName: 'Titanes Z1',
+      zoneId: 1,
+      hasBase: true,
+      baseLevel: 5,
+      hasClanPermit: true,
+      alreadyInClan: false,
+      playerBlocks: 0,
+      playerCrystals: 0,
+      existingClansInZoneCount: 5,
+    }).allowed,
+    true
+  );
+
+  // 2. Joining a clan: max 5 players counting owner, requires 14,000 Block (paid to owner) and 50% restore authorization
+  assert.equal(
+    canJoinClan({
+      playerZoneId: 1,
+      clanZoneId: 1,
+      alreadyInClan: false,
+      currentMemberCount: 5,
+      playerBlocks: 20_000,
+      authorizedBaseRestore: true,
+    }).allowed,
+    false
+  );
+  assert.equal(
+    canJoinClan({
+      playerZoneId: 1,
+      clanZoneId: 1,
+      alreadyInClan: false,
+      currentMemberCount: 3,
+      playerBlocks: 14_000,
+      authorizedBaseRestore: false,
+    }).allowed,
+    false
+  );
+  assert.equal(
+    canJoinClan({
+      playerZoneId: 1,
+      clanZoneId: 1,
+      alreadyInClan: false,
+      currentMemberCount: 3,
+      playerBlocks: 13_999,
+      authorizedBaseRestore: true,
+    }).allowed,
+    false
+  );
+  const joinOk = canJoinClan({
+    playerZoneId: 1,
+    clanZoneId: 1,
+    alreadyInClan: false,
+    currentMemberCount: 4,
+    playerBlocks: 14_000,
+    authorizedBaseRestore: true,
+  });
+  assert.equal(joinOk.allowed, true);
+  assert.equal(joinOk.joinCostBlocks, 14_000);
+
+  // Admin custom pricing for clans
+  const customClanPricing = normalizeAdminGameplayPricingConfig({
+    clan: {
+      permitCostBlocks: 35_000,
+      permitCostCrystals: 40_000,
+      joinCostBlocks: 10_000,
+    },
+  });
+  const effClan = getEffectiveClanPricing(customClanPricing);
+  assert.equal(effClan.permitCostBlocks, 35_000);
+  assert.equal(effClan.permitCostCrystals, 40_000);
+  assert.equal(effClan.joinCostBlocks, 10_000);
+
+  // 3. 50% Equitable Base Restoration Benefit (1,500 Block out of 3,000 Block split proportionally by wealth across authorized members including owner)
+  const restoreSplit = calculateClanEquitableBaseRestoreContributions({
+    totalBaseRebuildCostBlocks: 3000,
+    destroyedPlayerId: 'member-3',
+    clanOwnerId: 'owner-1',
+    members: [
+      { playerId: 'owner-1', username: 'Owner1', blocks: 4000, authorizedRestore: true },
+      { playerId: 'member-2', username: 'Member2', blocks: 2000, authorizedRestore: true },
+      { playerId: 'member-3', username: 'Member3', blocks: 0, authorizedRestore: true },
+    ],
+  });
+  assert.equal(restoreSplit.allowed, true);
+  assert.equal(restoreSplit.clanShareBlocks, 1500);
+  assert.equal(restoreSplit.destroyedPlayerShareBlocks, 1500);
+  const ownerContrib = restoreSplit.contributions.find((c) => c.playerId === 'owner-1')?.debitBlocks ?? 0;
+  const member2Contrib = restoreSplit.contributions.find((c) => c.playerId === 'member-2')?.debitBlocks ?? 0;
+  // Owner has 4000 (2/3 of 6000) -> pays 1000 Block; Member 2 has 2000 (1/3 of 6000) -> pays 500 Block
+  assert.equal(ownerContrib, 1000);
+  assert.equal(member2Contrib, 500);
+  assert.equal(ownerContrib + member2Contrib, 1500);
+
+  // 4. Clan member retention while destroyed vs auto-removal when player no longer exists in game + wealth succession
+  const playersMap: Record<
+    string,
+    {
+      id: string;
+      username: string;
+      blocks: number;
+      crystals: number;
+      clanId?: string | null;
+      alliedPlayerIds: string[];
+      declaredWarOnIds?: string[];
+    }
+  > = {
+    'p-owner': {
+      id: 'p-owner',
+      username: 'LeaderAlpha',
+      blocks: 5000,
+      crystals: 5000,
+      clanId: 'clan-1',
+      alliedPlayerIds: [],
+      declaredWarOnIds: ['p-m2'],
+    },
+    'p-m2': {
+      id: 'p-m2',
+      username: 'RichMember',
+      blocks: 25000,
+      crystals: 30000,
+      clanId: 'clan-1',
+      alliedPlayerIds: [],
+      declaredWarOnIds: [],
+    },
+    'p-m3-destroyed': {
+      id: 'p-m3-destroyed',
+      username: 'DestroyedButStillInGame',
+      blocks: 1200,
+      crystals: 800,
+      clanId: 'clan-1',
+      alliedPlayerIds: [],
+      declaredWarOnIds: [],
+    },
+  };
+
+  const initialClan: GalaxyClan = {
+    id: 'clan-1',
+    name: 'Escuadrón Orion',
+    zoneId: 1,
+    ownerId: 'p-owner',
+    ownerName: 'LeaderAlpha',
+    memberIds: ['p-owner', 'p-m2', 'p-m3-destroyed'],
+    pendingJoinRequestPlayerIds: [],
+    pendingInvitePlayerIds: [],
+    memberRestoreAuthorizations: {
+      'p-owner': true,
+      'p-m2': true,
+      'p-m3-destroyed': true,
+    },
+    createdAt: 1000,
+    updatedAt: 1000,
+  };
+
+  // Reconcile while all 3 exist in playersMap (even though p-m3-destroyed has a destroyed base)
+  const reconciled1 = reconcileClansAndSyncAlliances({
+    clans: [initialClan],
+    players: playersMap,
+  });
+  assert.equal(reconciled1.clans.length, 1);
+  assert.deepEqual(reconciled1.clans[0].memberIds, ['p-owner', 'p-m2', 'p-m3-destroyed']);
+  // Clanmates are automatically mutual allies and cannot be at war with each other
+  assert.equal(playersMap['p-owner'].alliedPlayerIds.includes('p-m2'), true);
+  assert.equal(playersMap['p-owner'].alliedPlayerIds.includes('p-m3-destroyed'), true);
+  assert.equal(playersMap['p-owner'].declaredWarOnIds?.includes('p-m2'), false);
+
+  // Now simulate p-owner ceasing to exist in the game (deleted from world.players)
+  delete playersMap['p-owner'];
+  const afterOwnerPurged = reconcileClansAndSyncAlliances({
+    clans: reconciled1.clans,
+    players: playersMap,
+  });
+  assert.equal(afterOwnerPurged.clans.length, 1);
+  assert.deepEqual(afterOwnerPurged.clans[0].memberIds, ['p-m2', 'p-m3-destroyed']);
+  // RichMember (25000B + 30000C = 55000) has more combined Block+Crystal than DestroyedButStillInGame (2000) -> becomes new owner
+  assert.equal(afterOwnerPurged.clans[0].ownerId, 'p-m2');
+  assert.equal(afterOwnerPurged.clans[0].ownerName, 'RichMember');
+  assert.equal(
+    selectNextClanOwnerByWealth([playersMap['p-m2'], playersMap['p-m3-destroyed']])?.id,
+    'p-m2'
+  );
+
+  // 5. Ship non-obstruction tactical fleet arrangement
+  const overlappingShips = [
+    { id: 's1', x: 5000, y: 5000, typeId: 'cruser' as const, angle: 0 },
+    { id: 's2', x: 5000, y: 5000, typeId: 'cruser' as const, angle: 0 },
+    { id: 's3', x: 5001, y: 5000, typeId: 'nebula_destroyer' as const, angle: 0 },
+    { id: 's4', x: 5000, y: 5001, typeId: 'interceptor' as const, angle: 0 },
+  ];
+  const arranged = computeUnobstructedFleetArrangement({ ships: overlappingShips });
+  assert.equal(arranged.length, 4);
+  for (let i = 0; i < arranged.length; i += 1) {
+    for (let j = i + 1; j < arranged.length; j += 1) {
+      const dist = Math.hypot(
+        arranged[i].x - arranged[j].x,
+        arranged[i].y - arranged[j].y
+      );
+      assert.ok(dist >= 38, `Expected non-obstructed distance >= 38, got ${dist}`);
+    }
+  }
+
+  // 6. RAM + Official Server Mode purges unnecessary local backup keys while keeping session/graphics preference keys
+  const keysToPurge = getUnnecessaryLocalStorageKeysToPurge([
+    'bless_galaxy_silent_backup_v1',
+    'bless_galaxy_commander_backup_v2_comandanteorion',
+    'bless_galaxy_commander_session_v1',
+    'bless_galaxy_graphics_quality_v1',
+  ]);
+  assert.deepEqual(keysToPurge, [
+    'bless_galaxy_silent_backup_v1',
+    'bless_galaxy_commander_backup_v2_comandanteorion',
+  ]);
+});
+
+import {
+  DEFAULT_RENDER_2D_MODE_ENABLED,
+} from './rules';
+import {
+  isGlobalRender2DMode,
+  setGlobalRender2DMode,
+} from '../components/render25DModels';
+
+test('Admin 2D Mode button (render2DModeEnabled): defaults to false (2.5D), toggles 2D mode in config and renderer, and optimizes graphics profile to consume far fewer resources', () => {
+  assert.equal(DEFAULT_RENDER_2D_MODE_ENABLED, false);
+
+  const defaultCfg = createDefaultAdminBlockchainConfig();
+  assert.equal(defaultCfg.render2DModeEnabled, false);
+
+  const enabled2DCfg = normalizeAdminBlockchainConfig({
+    ...defaultCfg,
+    render2DModeEnabled: true,
+  });
+  assert.equal(enabled2DCfg.render2DModeEnabled, true);
+
+  const profile25D = getGraphicsQualityProfile('high', 1.5, false);
+  const profile2D = getGraphicsQualityProfile('high', 1.5, true);
+  assert.equal(profile25D.showAsteroids, true);
+  assert.equal(profile2D.showAsteroids, false);
+  assert.ok(profile2D.dpr <= profile25D.dpr);
+  assert.ok(profile2D.maxParticles < profile25D.maxParticles);
+  assert.equal(profile2D.enableGlowShadows, false);
+
+  assert.equal(isGlobalRender2DMode(), false);
+  setGlobalRender2DMode(true);
+  assert.equal(isGlobalRender2DMode(), true);
+  setGlobalRender2DMode(false);
+  assert.equal(isGlobalRender2DMode(), false);
+});
 

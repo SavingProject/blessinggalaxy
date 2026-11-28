@@ -2000,39 +2000,44 @@ export const GameEncyclopediaModal: React.FC<GameEncyclopediaModalProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-1">
                     <h5 className={textClasses.cardTitle}>
                       {isEn
-                        ? `⚡ Galactic Jump (Salto G) — Purchased by Quantity · Up to ${GALACTIC_JUMP_MAX_SHIPS} Ships in ${GALACTIC_JUMP_DURATION_SEC}s`
-                        : `⚡ Salto Galáctico (Salto G) — Compra por Cantidades · Hasta ${GALACTIC_JUMP_MAX_SHIPS} Naves en ${GALACTIC_JUMP_DURATION_SEC}s`}
+                        ? `⚡ Galactic Jump (Salto G) — Requires Base Level 5+ · Purchased by Quantity · Up to ${GALACTIC_JUMP_MAX_SHIPS} Ships in ${GALACTIC_JUMP_DURATION_SEC}s`
+                        : `⚡ Salto Galáctico (Salto G) — Desde Base Nivel 5+ · Compra por Cantidades · Hasta ${GALACTIC_JUMP_MAX_SHIPS} Naves en ${GALACTIC_JUMP_DURATION_SEC}s`}
                     </h5>
                     <span className="px-2.5 py-0.5 rounded-lg bg-[#E0F2FE] border border-[#0284C7] text-[#0C4A6E] font-mono-num font-extrabold text-xs">
                       {GALACTIC_JUMP_UNIT_COST_BLOCKS} Block + {GALACTIC_JUMP_UNIT_COST_CRYSTALS}{' '}
-                      {isEn ? 'Crystal / Jump' : 'Cristal / Salto'}
+                      {isEn ? 'Crystal / Jump · Uses 200 Crystal' : 'Cristal / Salto · Consume 200 Crystal al usar'}
                     </span>
                   </div>
                   <p className={textClasses.body}>
                     {isEn ? (
                       <>
-                        Purchased by quantity in <strong>Super Weapons</strong>. When you own at least{' '}
-                        <strong>1 Galactic Jump</strong> and select 1 or more of your ships, the{' '}
-                        <strong>⚡ Salto G</strong> button appears right next to the{' '}
-                        <strong>Orbit (Girar)</strong> button. Click <strong>Salto G</strong> and click
-                        your destination on the map: your ships disappear with a quantum implosion effect
-                        and materialize <strong>{GALACTIC_JUMP_DURATION_SEC} seconds later</strong> at the
-                        indicated point with a combined quantum appearance effect. Each jump carries up to{' '}
+                        Requires <strong>Base Level 5+</strong> to purchase in{' '}
+                        <strong>Super Weapons</strong> and consumes <strong>200 Crystal</strong> each
+                        time a jump is used. When you own at least <strong>1 Galactic Jump</strong>{' '}
+                        and select 1 or more of your ships, the <strong>⚡ Salto G</strong> button
+                        appears right next to the <strong>Orbit (Girar)</strong> button. Click{' '}
+                        <strong>Salto G</strong> and click your destination on the map: your ships
+                        disappear with a quantum implosion effect and materialize{' '}
+                        <strong>{GALACTIC_JUMP_DURATION_SEC} seconds later</strong> at the indicated
+                        point with a combined quantum appearance effect. Each jump carries up to{' '}
                         <strong>{GALACTIC_JUMP_MAX_SHIPS} ships</strong> (if more than{' '}
                         {GALACTIC_JUMP_MAX_SHIPS} are selected, it randomly takes{' '}
                         {GALACTIC_JUMP_MAX_SHIPS} ships).
                       </>
                     ) : (
                       <>
-                        Se compra por cantidades en la sección de <strong>Super Armas</strong>. Cuando
-                        tienes comprado al menos <strong>1 Salto Galáctico</strong> y seleccionas al menos
-                        1 nave, aparece el botón <strong>⚡ Salto G</strong> justo al lado del botón{' '}
-                        <strong>Girar</strong>. Al presionarlo e indicar el punto de destino en el mapa,
-                        las naves desaparecen de su punto actual con un efecto de implosión cuántica y
-                        aparecen <strong>en {GALACTIC_JUMP_DURATION_SEC} segundos</strong> en el punto
-                        señalado con un efecto de aparición combinado. Cada salto permite llevar hasta{' '}
-                        <strong>{GALACTIC_JUMP_MAX_SHIPS} naves</strong> (si seleccionas más cantidad,
-                        toma al azar {GALACTIC_JUMP_MAX_SHIPS} naves y las aparece en el punto indicado).
+                        Solo se puede comprar desde el <strong>Nivel 5 de la Base</strong> en la
+                        sección de <strong>Super Armas</strong> y cada vez que se usa consume{' '}
+                        <strong>200 de Crystal</strong>. Cuando tienes comprado al menos{' '}
+                        <strong>1 Salto Galáctico</strong> y seleccionas al menos 1 nave, aparece el
+                        botón <strong>⚡ Salto G</strong> justo al lado del botón{' '}
+                        <strong>Girar</strong>. Al presionarlo e indicar el punto de destino en el
+                        mapa, las naves desaparecen de su punto actual con un efecto de implosión
+                        cuántica y aparecen <strong>en {GALACTIC_JUMP_DURATION_SEC} segundos</strong>{' '}
+                        en el punto señalado con un efecto de aparición combinado. Cada salto permite
+                        llevar hasta <strong>{GALACTIC_JUMP_MAX_SHIPS} naves</strong> (si seleccionas
+                        más cantidad, toma al azar {GALACTIC_JUMP_MAX_SHIPS} naves y las aparece en el
+                        punto indicado).
                       </>
                     )}
                   </p>

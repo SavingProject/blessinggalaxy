@@ -61,6 +61,7 @@ import {
   draw25DStarBase,
   draw25DTitanusPowerSphere,
   draw25DTitanusSuperRay,
+  setGlobalRender2DMode,
   WEAPON_SHOT_FLIGHT_DURATION_MS,
 } from './render25DModels';
 import { drawCountryFlagOnCanvas } from '../game/flags';
@@ -993,10 +994,13 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
       lastTime = nowMs;
       const dt = Math.min(Math.max(0.001, rawDt), 0.065);
 
-      // Aplicar perfil de calidad gráfica elegido por el usuario en tiempo real sin reiniciar el escenario
+      // Sincronizar Modo 2D plano ultraligero (en vez de 2.5D) activado por el Admin y aplicar perfil de calidad gráfica
+      const is2DMode = Boolean(worldRef.current?.render2DModeEnabled);
+      setGlobalRender2DMode(is2DMode);
       const nextGfxProfile = getGraphicsQualityProfile(
         propsRef.current.graphicsQuality,
-        typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
+        typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+        is2DMode
       );
       activeGfxProfile = nextGfxProfile;
       if (Math.abs(nextGfxProfile.dpr - dpr) > 0.01) {

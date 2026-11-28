@@ -53,10 +53,23 @@ export const WEAPON_SHOT_FLIGHT_DURATION_MS = 340;
 export const WEAPON_SHOT_IMPACT_DURATION_MS = 320;
 
 /**
- * Helper to trace a polygon in 2.5D perspective where local ship coordinates (lx, ly)
- * are rotated by `angle`, tilted by isometric factor `TILT_Y`, and elevated by `-z`.
+ * Helper to trace a polygon in 2.5D perspective (or flat 2D when 2D Mode is active in /admin)
+ * where local ship coordinates (lx, ly) are rotated by `angle`, tilted by `TILT_Y`, and elevated by `-z`.
  */
-const TILT_Y = 0.76;
+let activeRender2DMode = false;
+let TILT_Y = 0.76;
+
+export function setGlobalRender2DMode(enabled: boolean): void {
+  const next = Boolean(enabled);
+  if (activeRender2DMode !== next) {
+    activeRender2DMode = next;
+    TILT_Y = next ? 1.0 : 0.76;
+  }
+}
+
+export function isGlobalRender2DMode(): boolean {
+  return activeRender2DMode;
+}
 
 function projectShipPt(
   lx: number,
@@ -66,6 +79,9 @@ function projectShipPt(
   sinA: number
 ): { x: number; y: number } {
   const rx = lx * cosA - ly * sinA;
+  if (activeRender2DMode) {
+    return { x: rx, y: lx * sinA + ly * cosA };
+  }
   const ry = (lx * sinA + ly * cosA) * TILT_Y - z;
   return { x: rx, y: ry };
 }
@@ -87,9 +103,8 @@ function drawProjectedPolygon(
 }
 
 /**
- * Draws an extruded 2.5D / almost-3D prism in ship local space:
- * renders the lower chassis silhouette at `zBottom`, connects vertical side walls
- * to `zTop`, and fills the top deck with a directional 3D metallic gradient + bevel highlight.
+ * Draws an extruded 2.5D / almost-3D prism in ship local space (or a single flat 2D top-down polygon
+ * without 3D side walls when 2D Mode is active in /admin, drastically reducing draw calls and CPU/GPU load).
  */
 function drawExtrudedHullBlock(
   ctx: CanvasRenderingContext2D,
@@ -104,6 +119,25 @@ function drawExtrudedHullBlock(
   lineWidth = 1.4
 ) {
   const len = pts.length;
+  if (activeRender2DMode) {
+    ctx.fillStyle = topFill;
+    ctx.strokeStyle = strokeColor;
+    ctx.lineWidth = lineWidth;
+    ctx.beginPath();
+    for (let i = 0; i < len; i++) {
+      const lx = pts[i][0];
+      const ly = pts[i][1];
+      const px = lx * cosA - ly * sinA;
+      const py = lx * sinA + ly * cosA;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    return;
+  }
+
   // +15% de robustez vertical en el blindaje extruido 3D de todas las naves
   const robustZBottom = zBottom * GRAPHICS_ROBUSTNESS_FACTOR;
   const robustZTop = zTop * GRAPHICS_ROBUSTNESS_FACTOR;
@@ -362,8 +396,8 @@ export function draw25DCrystalSettlement(
   ctx.setLineDash([8, 6]);
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(base.x, base.y + 10);
-  ctx.lineTo(cNode.x, cNode.y + 10);
+  ctx.moveTo(base.x, base.y + (activeRender2DMode ? 0 : 10));
+  ctx.lineTo(cNode.x, cNode.y + (activeRender2DMode ? 0 : 10));
   ctx.stroke();
   ctx.setLineDash([]);
 
@@ -383,6 +417,71 @@ export function draw25DCrystalSettlement(
           { ox: 20, oy: 2, scale: 1.0 },
         ]
       : [{ ox: 0, oy: 0, scale: 1.0 }];
+
+  if (activeRender2DMode) {
+    // Modo 2D plano ultraligero: mina de cristal cenital limpia sin sombras 3D ni prismas verticales extruidos
+    const r2d = clusterCount === 3 ? 52 : clusterCount === 2 ? 42 : 34;
+    ctx.fillStyle = '#0f172a';
+    ctx.strokeStyle = isDepleted ? '#475569' : '#0284c7';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, r2d, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    for (const cl of clusterOffsets) {
+      ctx.save();
+      ctx.translate(cl.ox * 0.65, cl.oy * 0.65);
+      ctx.scale(cl.scale, cl.scale);
+      ctx.fillStyle = isDepleted ? '#334155' : '#0ea5e9';
+      ctx.strokeStyle = isDepleted ? '#64748b' : '#bae6fd';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = (i * Math.PI) / 3;
+        const rad = i % 2 === 0 ? 22 : 16;
+        const px = Math.cos(a) * rad;
+        const py = Math.sin(a) * rad;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = isDepleted ? '#475569' : '#e0f2fe';
+      ctx.beginPath();
+      ctx.arc(0, 0, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    const pillHalfW = clusterCount >= 2 ? 70 : 62;
+    ctx.fillStyle = 'rgba(6, 10, 23, 0.9)';
+    ctx.strokeStyle = isDepleted ? '#f59e0b' : 'rgba(56, 189, 248, 0.55)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(-pillHalfW, r2d + 6, pillHalfW * 2, 17, 5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.font = '700 9.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (isDepleted) {
+      const totalSec = Math.ceil(regenInfo.remainingMs / 1000);
+      const mins = Math.floor(totalSec / 60);
+      const secs = totalSec % 60;
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillText(`RECUPERANDO ${mins}:${String(secs).padStart(2, '0')}`, 0, r2d + 14.5);
+    } else {
+      ctx.fillStyle = '#7dd3fc';
+      ctx.fillText(`${cNode.remaining}/${maxCap} CRISTAL`, 0, r2d + 14.5);
+    }
+
+    ctx.restore();
+    return;
+  }
 
   const totalBedRx = clusterCount === 3 ? 86 : clusterCount === 2 ? 68 : 46;
   const totalBedRy = clusterCount === 3 ? 28 : clusterCount === 2 ? 26 : 24;
@@ -580,18 +679,20 @@ export function draw25DStarBase(
   ctx.save();
   ctx.scale(2, 2);
 
-  // Tactical 2.5D Perspective Aura Ring on the space plane
+  // Tactical Perspective Aura Ring on the space plane (circular centered in 2D mode, tilted ellipse in 2.5D)
+  const auraCenterY = activeRender2DMode ? 0 : 14;
+  const auraRy = activeRender2DMode ? 108 : 72;
   ctx.strokeStyle = isSelected ? '#ffffff' : ringColor;
   ctx.lineWidth = isSelected ? 2.2 : 1.5;
   if (isDestroyed) {
     ctx.setLineDash([10, 8]);
   }
   ctx.beginPath();
-  ctx.ellipse(0, 14, 108, 72, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, auraCenterY, 108, auraRy, 0, 0, Math.PI * 2);
   ctx.stroke();
   ctx.setLineDash([]);
 
-  if (!isDestroyed) {
+  if (!isDestroyed && !activeRender2DMode) {
     // Subtle inner faction forcefield glow
     const auraGrad = ctx.createRadialGradient(0, 10, 30, 0, 10, 106);
     auraGrad.addColorStop(0, 'rgba(0,0,0,0)');
@@ -610,18 +711,20 @@ export function draw25DStarBase(
     ctx.fill();
   }
 
-  // 3-7. +15% de robustez gráfica en la estructura 2.5D de la Base Estelar
+  // 3-7. +15% de robustez gráfica en la estructura de la Base Estelar
   ctx.save();
   ctx.scale(GRAPHICS_ROBUSTNESS_FACTOR, GRAPHICS_ROBUSTNESS_FACTOR);
 
-  // 3. Underside Reactor Keel & Rocky Foundation Pylons (+15% reinforced depth)
-  ctx.fillStyle = '#090d1a';
-  ctx.strokeStyle = isDestroyed ? '#334155' : '#1e293b';
-  ctx.lineWidth = 1.8;
-  ctx.beginPath();
-  ctx.ellipse(0, 22, 70, 44, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
+  // 3. Underside Reactor Keel & Rocky Foundation Pylons (solo en 2.5D)
+  if (!activeRender2DMode) {
+    ctx.fillStyle = '#090d1a';
+    ctx.strokeStyle = isDestroyed ? '#334155' : '#1e293b';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.ellipse(0, 22, 70, 44, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
 
   // 4. Outer Docking Piers / Hangar Spokes (broken & fractured if destroyed, +15% wider reinforced armor)
   const f = !isDestroyed ? Math.max(0, Math.min(1, hitFlashIntensity)) : 0;
@@ -795,19 +898,21 @@ export function draw25DStarBase(
       }
     }
 
-    // Illuminated Command Windows along the Tier 1 vertical wall
-    for (let w = 0; w < 9; w++) {
-      const wa = (w * Math.PI) / 8 + 0.12;
-      const wx = Math.cos(wa) * 71;
-      const wy = Math.sin(wa) * 71 * TILT_Y - 6;
-      if (f > 0.05) {
-        ctx.fillStyle = `rgba(255, 28, 64, ${(0.78 * f).toFixed(3)})`;
-        ctx.fillRect(wx - 4.8, wy - 3.1, 9.6, 5.7);
-        ctx.fillStyle = '#ffe4e6';
-      } else {
-        ctx.fillStyle = w % 2 === 0 ? '#38bdf8' : '#fde047';
+    // Illuminated Command Windows along the Tier 1 vertical wall (solo en 2.5D)
+    if (!activeRender2DMode) {
+      for (let w = 0; w < 9; w++) {
+        const wa = (w * Math.PI) / 8 + 0.12;
+        const wx = Math.cos(wa) * 71;
+        const wy = Math.sin(wa) * 71 * TILT_Y - 6;
+        if (f > 0.05) {
+          ctx.fillStyle = `rgba(255, 28, 64, ${(0.78 * f).toFixed(3)})`;
+          ctx.fillRect(wx - 4.8, wy - 3.1, 9.6, 5.7);
+          ctx.fillStyle = '#ffe4e6';
+        } else {
+          ctx.fillStyle = w % 2 === 0 ? '#38bdf8' : '#fde047';
+        }
+        ctx.fillRect(wx - 3.5, wy - 2, 7, 3.5);
       }
-      ctx.fillRect(wx - 3.5, wy - 2, 7, 3.5);
     }
   }
 
@@ -877,30 +982,42 @@ export function draw25DStarBase(
   }
 
   // 7. Central Reactor Dome OR Shattered Smoking Reactor Crater if Destroyed
-  const domeY = isDestroyed ? -21 : -28;
+  const domeY = activeRender2DMode ? 0 : isDestroyed ? -21 : -28;
+  const domeRy = activeRender2DMode ? 24 : 16;
   if (!isDestroyed) {
     const domePulse = 1 + Math.sin(nowMs * 0.005) * 0.06;
-    const coreGlow = ctx.createRadialGradient(-6, domeY - 6, 2, 0, domeY, 34 * domePulse);
-    if (f > 0.02) {
-      coreGlow.addColorStop(0, '#ffffff');
-      coreGlow.addColorStop(0.28, '#ffe4e6');
-      coreGlow.addColorStop(0.62, '#ff1e42');
-      coreGlow.addColorStop(1, 'rgba(190, 18, 60, 0)');
+    if (activeRender2DMode) {
+      ctx.fillStyle = f > 0.02 ? '#ff1e42' : '#0284c7';
+      ctx.beginPath();
+      ctx.arc(0, 0, 24 * domePulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#e0f2fe';
+      ctx.beginPath();
+      ctx.arc(0, 0, 11, 0, Math.PI * 2);
+      ctx.fill();
     } else {
-      coreGlow.addColorStop(0, '#ffffff');
-      coreGlow.addColorStop(0.3, '#7dd3fc');
-      coreGlow.addColorStop(0.65, '#0284c7');
-      coreGlow.addColorStop(1, 'rgba(2, 132, 199, 0)');
+      const coreGlow = ctx.createRadialGradient(-6, domeY - 6, 2, 0, domeY, 34 * domePulse);
+      if (f > 0.02) {
+        coreGlow.addColorStop(0, '#ffffff');
+        coreGlow.addColorStop(0.28, '#ffe4e6');
+        coreGlow.addColorStop(0.62, '#ff1e42');
+        coreGlow.addColorStop(1, 'rgba(190, 18, 60, 0)');
+      } else {
+        coreGlow.addColorStop(0, '#ffffff');
+        coreGlow.addColorStop(0.3, '#7dd3fc');
+        coreGlow.addColorStop(0.65, '#0284c7');
+        coreGlow.addColorStop(1, 'rgba(2, 132, 199, 0)');
+      }
+      ctx.fillStyle = coreGlow;
+      ctx.beginPath();
+      ctx.arc(0, domeY, 34 * domePulse, 0, Math.PI * 2);
+      ctx.fill();
     }
-    ctx.fillStyle = coreGlow;
-    ctx.beginPath();
-    ctx.arc(0, domeY, 34 * domePulse, 0, Math.PI * 2);
-    ctx.fill();
 
     ctx.strokeStyle = f > 0.02 ? '#ffe4e6' : '#e2e8f0';
     ctx.lineWidth = 1.5 + f * 1.1;
     ctx.beginPath();
-    ctx.ellipse(0, domeY, 24, 16, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, domeY, 24, domeRy, 0, 0, Math.PI * 2);
     ctx.stroke();
   } else {
     // Shattered dark reactor cavity with glowing magma fissures, floating debris & smoke plumes
@@ -908,7 +1025,7 @@ export function draw25DStarBase(
     ctx.strokeStyle = '#ea580c';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.ellipse(0, domeY, 24, 15, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, domeY, 24, activeRender2DMode ? 24 : 15, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
@@ -997,20 +1114,26 @@ export function draw25DStarBase(
     ctx.scale(GRAPHICS_ROBUSTNESS_FACTOR, GRAPHICS_ROBUSTNESS_FACTOR);
     ctx.translate(-tx, -ty);
 
-    // Turret 3D armored pedestal base (+15% reinforced collar)
-    ctx.fillStyle = '#090d1a';
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.ellipse(tx, ty + 3.2, 10.8, 7.8, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+    // Turret armored pedestal base (circular centered in 2D mode, 3D offset in 2.5D)
+    if (!activeRender2DMode) {
+      ctx.fillStyle = '#090d1a';
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.ellipse(tx, ty + 3.2, 10.8, 7.8, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
 
     ctx.fillStyle = '#0f172a';
     ctx.strokeStyle = isDefSelected ? '#ffffff' : isDestroyed ? '#475569' : defSpec.color;
     ctx.lineWidth = isDefSelected ? 2.4 : 1.6;
     ctx.beginPath();
-    ctx.ellipse(tx, ty + 1.8, 9.8, 7.0, 0, 0, Math.PI * 2);
+    if (activeRender2DMode) {
+      ctx.arc(tx, ty, 9.2, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(tx, ty + 1.8, 9.8, 7.0, 0, 0, Math.PI * 2);
+    }
     ctx.fill();
     ctx.stroke();
 
@@ -1025,7 +1148,7 @@ export function draw25DStarBase(
 
     // Render rotating weapon head oriented along aimAng ("el arma que son o que tienen")
     ctx.save();
-    ctx.translate(tx, ty - 1.8);
+    ctx.translate(tx, activeRender2DMode ? ty : ty - 1.8);
     ctx.rotate(aimAng);
 
     if (def.typeId === 'missile_launcher') {
@@ -1790,7 +1913,8 @@ function draw25DTitanusShip(
   const sz = TITANUS_VISUAL_RADIUS * 0.54; // Escala estructural para cubrir un radio total de 648 u (3x Base Estelar)
   const cosA = Math.cos(ship.angle);
   const sinA = Math.sin(ship.angle);
-  const hoverBob = Math.sin(nowMs * 0.0028 + ship.x * 0.005) * 4.2;
+  const hoverBob = activeRender2DMode ? 0 : Math.sin(nowMs * 0.0028 + ship.x * 0.005) * 4.2;
+  const ringOffsetY = activeRender2DMode ? 0 : 24;
 
   ctx.save();
   ctx.translate(ship.x, ship.y);
@@ -1801,7 +1925,7 @@ function draw25DTitanusShip(
   ctx.beginPath();
   ctx.ellipse(
     0,
-    24,
+    ringOffsetY,
     TITANUS_VISUAL_RADIUS,
     TITANUS_VISUAL_RADIUS * TILT_Y,
     0,
@@ -1810,29 +1934,31 @@ function draw25DTitanusShip(
   );
   ctx.stroke();
 
-  const auraGrad = ctx.createRadialGradient(
-    0,
-    24,
-    TITANUS_VISUAL_RADIUS * 0.18,
-    0,
-    24,
-    TITANUS_VISUAL_RADIUS
-  );
-  auraGrad.addColorStop(0, 'rgba(15, 23, 42, 0.35)');
-  auraGrad.addColorStop(0.65, 'rgba(56, 189, 248, 0.14)');
-  auraGrad.addColorStop(1, 'rgba(239, 68, 68, 0.22)');
-  ctx.fillStyle = auraGrad;
-  ctx.beginPath();
-  ctx.ellipse(
-    0,
-    24,
-    TITANUS_VISUAL_RADIUS,
-    TITANUS_VISUAL_RADIUS * TILT_Y,
-    0,
-    0,
-    Math.PI * 2
-  );
-  ctx.fill();
+  if (!activeRender2DMode) {
+    const auraGrad = ctx.createRadialGradient(
+      0,
+      24,
+      TITANUS_VISUAL_RADIUS * 0.18,
+      0,
+      24,
+      TITANUS_VISUAL_RADIUS
+    );
+    auraGrad.addColorStop(0, 'rgba(15, 23, 42, 0.35)');
+    auraGrad.addColorStop(0.65, 'rgba(56, 189, 248, 0.14)');
+    auraGrad.addColorStop(1, 'rgba(239, 68, 68, 0.22)');
+    ctx.fillStyle = auraGrad;
+    ctx.beginPath();
+    ctx.ellipse(
+      0,
+      24,
+      TITANUS_VISUAL_RADIUS,
+      TITANUS_VISUAL_RADIUS * TILT_Y,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+  }
 
   ctx.translate(0, hoverBob);
 
@@ -2708,6 +2834,7 @@ function draw25DBlessCarrierShip(
   ctx.save();
   ctx.translate(ship.x, ship.y);
 
+  const ringOffsetY = activeRender2DMode ? 0 : 18;
   // 1. Anillo de baliza comercial en el plano espacial (brilla en azul/cian cuando está detenida esperando intercambios)
   const ringPulse = 0.78 + 0.22 * Math.sin(nowMs * 0.006);
   ctx.strokeStyle = isSelected
@@ -2719,7 +2846,7 @@ function draw25DBlessCarrierShip(
   ctx.beginPath();
   ctx.ellipse(
     0,
-    18,
+    ringOffsetY,
     BLESS_SHIP_VISUAL_RADIUS,
     BLESS_SHIP_VISUAL_RADIUS * TILT_Y,
     0,
@@ -2736,7 +2863,7 @@ function draw25DBlessCarrierShip(
     ctx.beginPath();
     ctx.ellipse(
       0,
-      18,
+      ringOffsetY,
       BLESS_SHIP_VISUAL_RADIUS * 1.07,
       BLESS_SHIP_VISUAL_RADIUS * 1.07 * TILT_Y,
       0,
@@ -2747,31 +2874,33 @@ function draw25DBlessCarrierShip(
     ctx.restore();
   }
 
-  const auraGrad = ctx.createRadialGradient(
-    0,
-    18,
-    BLESS_SHIP_VISUAL_RADIUS * 0.15,
-    0,
-    18,
-    BLESS_SHIP_VISUAL_RADIUS
-  );
-  auraGrad.addColorStop(0, 'rgba(30, 58, 138, 0.34)');
-  auraGrad.addColorStop(0.65, 'rgba(56, 189, 248, 0.16)');
-  auraGrad.addColorStop(1, 'rgba(239, 68, 68, 0.18)');
-  ctx.fillStyle = auraGrad;
-  ctx.beginPath();
-  ctx.ellipse(
-    0,
-    18,
-    BLESS_SHIP_VISUAL_RADIUS,
-    BLESS_SHIP_VISUAL_RADIUS * TILT_Y,
-    0,
-    0,
-    Math.PI * 2
-  );
-  ctx.fill();
+  if (!activeRender2DMode) {
+    const auraGrad = ctx.createRadialGradient(
+      0,
+      18,
+      BLESS_SHIP_VISUAL_RADIUS * 0.15,
+      0,
+      18,
+      BLESS_SHIP_VISUAL_RADIUS
+    );
+    auraGrad.addColorStop(0, 'rgba(30, 58, 138, 0.34)');
+    auraGrad.addColorStop(0.65, 'rgba(56, 189, 248, 0.16)');
+    auraGrad.addColorStop(1, 'rgba(239, 68, 68, 0.18)');
+    ctx.fillStyle = auraGrad;
+    ctx.beginPath();
+    ctx.ellipse(
+      0,
+      18,
+      BLESS_SHIP_VISUAL_RADIUS,
+      BLESS_SHIP_VISUAL_RADIUS * TILT_Y,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+  }
 
-  ctx.translate(0, hoverBob);
+  ctx.translate(0, activeRender2DMode ? 0 : hoverBob);
 
   // 2. LOS 2 PROPULSORES ("acelera sus 2 propulsores a unos 200 u/s"):
   // En parada reducidos a piloto suave, en avance a 130 u/s activos, y en salida a 200 u/s sobrecargados
@@ -3285,28 +3414,30 @@ function draw25DBless2CarrierShip(
   const sz = BLESS2_SHIP_VISUAL_RADIUS * GRAPHICS_ROBUSTNESS_FACTOR;
   const cosA = Math.cos(ship.angle);
   const sinA = Math.sin(ship.angle);
-  const hoverBob = Math.sin(nowMs * 0.0038 + ship.x * 0.005) * 3.8;
+  const hoverBob = activeRender2DMode ? 0 : Math.sin(nowMs * 0.0038 + ship.x * 0.005) * 3.8;
   const pulse = 0.72 + 0.28 * Math.sin(nowMs * 0.006);
 
   ctx.save();
   ctx.translate(ship.x, ship.y + hoverBob);
 
-  // 1. Sombra proyectada y halo esmeralda-carmesí sobre el plano espacial
-  ctx.save();
-  ctx.fillStyle = 'rgba(2, 6, 23, 0.56)';
-  ctx.beginPath();
-  ctx.ellipse(15, 32, sz * 1.02, sz * 0.76 * TILT_Y, ship.angle, 0, Math.PI * 2);
-  ctx.fill();
+  // 1. Sombra proyectada y halo esmeralda-carmesí sobre el plano espacial (solo en 2.5D)
+  if (!activeRender2DMode) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.56)';
+    ctx.beginPath();
+    ctx.ellipse(15, 32, sz * 1.02, sz * 0.76 * TILT_Y, ship.angle, 0, Math.PI * 2);
+    ctx.fill();
 
-  const auraGrad = ctx.createRadialGradient(0, 6, sz * 0.14, 0, 6, sz * 1.18);
-  auraGrad.addColorStop(0, 'rgba(16, 185, 129, 0.24)');
-  auraGrad.addColorStop(0.55, 'rgba(239, 68, 68, 0.18)');
-  auraGrad.addColorStop(1, 'rgba(16, 185, 129, 0)');
-  ctx.fillStyle = auraGrad;
-  ctx.beginPath();
-  ctx.ellipse(0, 6, sz * 1.16, sz * 1.16 * TILT_Y, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
+    const auraGrad = ctx.createRadialGradient(0, 6, sz * 0.14, 0, 6, sz * 1.18);
+    auraGrad.addColorStop(0, 'rgba(16, 185, 129, 0.24)');
+    auraGrad.addColorStop(0.55, 'rgba(239, 68, 68, 0.18)');
+    auraGrad.addColorStop(1, 'rgba(16, 185, 129, 0)');
+    ctx.fillStyle = auraGrad;
+    ctx.beginPath();
+    ctx.ellipse(0, 6, sz * 1.16, sz * 1.16 * TILT_Y, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
 
   if (isSelected) {
     ctx.save();
@@ -3314,7 +3445,7 @@ function draw25DBless2CarrierShip(
     ctx.lineWidth = 3.2;
     ctx.setLineDash([12, 8]);
     ctx.beginPath();
-    ctx.ellipse(0, 4, sz * 1.14, sz * 1.14 * TILT_Y, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, activeRender2DMode ? 0 : 4, sz * 1.14, sz * 1.14 * TILT_Y, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
     ctx.restore();
@@ -3695,12 +3826,12 @@ export function draw25DShip(
 
   const cosA = Math.cos(ship.angle);
   const sinA = Math.sin(ship.angle);
-  const hoverBob = Math.sin(nowMs * 0.004 + ship.x * 0.02) * 1.8;
+  const hoverBob = activeRender2DMode ? 0 : Math.sin(nowMs * 0.004 + ship.x * 0.02) * 1.8;
 
   ctx.save();
   ctx.translate(ship.x, ship.y);
 
-  // 1. 2.5D Ground Tactical Ring (tilted perspective ellipse matching reference image)
+  // 1. Tactical Ring (circular centered in 2D mode, tilted 2.5D perspective ellipse in 2.5D)
   const ringColor = isSelected
     ? '#ffffff'
     : ship.isPirate
@@ -3711,30 +3842,33 @@ export function draw25DShip(
     ? '#38bdf8'
     : '#ef4444';
 
+  const ringOffsetY = activeRender2DMode ? 0 : 10;
   ctx.strokeStyle = ship.isPirate && !isSelected ? '#ef4444' : ringColor;
   ctx.lineWidth = isSelected ? 2.8 : ship.isPirate ? 2.2 : 1.8;
   ctx.beginPath();
-  ctx.ellipse(0, 10, sz * 1.32, sz * 1.32 * TILT_Y, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, ringOffsetY, sz * 1.32, sz * 1.32 * TILT_Y, 0, 0, Math.PI * 2);
   ctx.stroke();
 
-  // Subtle inner ring glow
-  const ringGlow = ctx.createRadialGradient(0, 10, sz * 0.2, 0, 10, sz * 1.3);
-  ringGlow.addColorStop(0, 'rgba(0,0,0,0)');
-  ringGlow.addColorStop(
-    1,
-    ship.isPirate
-      ? 'rgba(239, 68, 68, 0.22)'
-      : isMine
-      ? 'rgba(56, 189, 248, 0.16)'
-      : 'rgba(239, 68, 68, 0.14)'
-  );
-  ctx.fillStyle = ringGlow;
-  ctx.beginPath();
-  ctx.ellipse(0, 10, sz * 1.32, sz * 1.32 * TILT_Y, 0, 0, Math.PI * 2);
-  ctx.fill();
+  if (!activeRender2DMode) {
+    // Subtle inner ring glow (only in 2.5D to save radial gradient allocations in 2D mode)
+    const ringGlow = ctx.createRadialGradient(0, 10, sz * 0.2, 0, 10, sz * 1.3);
+    ringGlow.addColorStop(0, 'rgba(0,0,0,0)');
+    ringGlow.addColorStop(
+      1,
+      ship.isPirate
+        ? 'rgba(239, 68, 68, 0.22)'
+        : isMine
+        ? 'rgba(56, 189, 248, 0.16)'
+        : 'rgba(239, 68, 68, 0.14)'
+    );
+    ctx.fillStyle = ringGlow;
+    ctx.beginPath();
+    ctx.ellipse(0, 10, sz * 1.32, sz * 1.32 * TILT_Y, 0, 0, Math.PI * 2);
+    ctx.fill();
 
-  // Apply gentle hover elevation
-  ctx.translate(0, hoverBob);
+    // Apply gentle hover elevation
+    ctx.translate(0, hoverBob);
+  }
 
   // 4. Multi-Nozzle Volumetric Thruster Plumes (reduced considerably when stopped, flaring strongly when moving)
   const currentSpeed = Math.hypot(ship.vx || 0, ship.vy || 0);
@@ -3744,7 +3878,6 @@ export function draw25DShip(
   const throttleFactor = (0.14 + speedRatio * 1.12) * boosterMult;
 
   const renderThrusterNozzle = (localX: number, localY: number, z: number, plumeScale = 1) => {
-    const pStart = projectShipPt(localX, localY, z, cosA, sinA);
     const flicker = speedRatio > 0.05 ? Math.sin(nowMs * 0.032 + localY) * 0.22 * speedRatio : 0.02;
     const len = sz * (1.05 * throttleFactor + flicker) * plumeScale;
     const widthFactor = (0.07 + speedRatio * 0.11) * plumeScale * (ship.pirateBoosterActive ? 1.35 : 1);
@@ -3757,6 +3890,22 @@ export function draw25DShip(
         ? '#38bdf8'
         : '#60a5fa'
       : spec.engineGlow;
+
+    if (activeRender2DMode) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(0.88, (0.35 + speedRatio * 0.55) * (ship.pirateBoosterActive ? 1.2 : 1));
+      ctx.fillStyle = glowCol;
+      ctx.beginPath();
+      ctx.moveTo(pLeft.x, pLeft.y);
+      ctx.lineTo(pEnd.x, pEnd.y);
+      ctx.lineTo(pRight.x, pRight.y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    const pStart = projectShipPt(localX, localY, z, cosA, sinA);
     const grad = ctx.createLinearGradient(pStart.x, pStart.y, pEnd.x, pEnd.y);
     grad.addColorStop(0, speedRatio > 0.15 ? '#ffffff' : glowCol);
     grad.addColorStop(0.35, glowCol);
@@ -5998,11 +6147,15 @@ export function draw25DSuperWeaponStructure(
 
   ctx.save();
 
-  // Sombra 2.5D proyectada bajo el zócalo acorazado de la Super Arma
-  ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
-  ctx.beginPath();
-  ctx.ellipse(5, 11, r * 0.99, r * 0.99 * TILT_Y, 0, 0, Math.PI * 2);
-  ctx.fill();
+  const z2dMul = activeRender2DMode ? 0 : 1;
+
+  // Sombra 2.5D proyectada bajo el zócalo acorazado de la Super Arma (solo en 2.5D)
+  if (!activeRender2DMode) {
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.72)';
+    ctx.beginPath();
+    ctx.ellipse(5, 11, r * 0.99, r * 0.99 * TILT_Y, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
 
   // 1. ZÓCALO OCTOGONAL PESADO ACORAZADO CON REFUERZOS LATERALES (+20% altura y mayor robustez)
   const baseOctagon: Array<[number, number]> = [];
@@ -6053,7 +6206,7 @@ export function draw25DSuperWeaponStructure(
   ctx.beginPath();
   ctx.ellipse(
     0,
-    -13 * hMul * GRAPHICS_ROBUSTNESS_FACTOR,
+    -13 * hMul * GRAPHICS_ROBUSTNESS_FACTOR * z2dMul,
     r * 0.75,
     r * 0.75 * TILT_Y,
     0,
@@ -6211,7 +6364,7 @@ export function draw25DSuperWeaponStructure(
       [37 * hMul, 0.62, -1.4],
       [48 * hMul, 0.46, 1.8],
     ] as const) {
-      const cy = -zElev * GRAPHICS_ROBUSTNESS_FACTOR;
+      const cy = -zElev * GRAPHICS_ROBUSTNESS_FACTOR * z2dMul;
       ctx.save();
       ctx.translate(0, cy);
       ctx.strokeStyle = '#e0f2fe';
@@ -6234,7 +6387,8 @@ export function draw25DSuperWeaponStructure(
     }
 
     // Cristal criogénico central levitante en la cúspide (+20% altura)
-    const apexY = -53 * hMul * GRAPHICS_ROBUSTNESS_FACTOR + Math.sin(nowMs * 0.006) * 2.5;
+    const apexY =
+      (-53 * hMul * GRAPHICS_ROBUSTNESS_FACTOR + Math.sin(nowMs * 0.006) * 2.5) * z2dMul;
     const orbGrad = ctx.createRadialGradient(0, apexY, 2, 0, apexY, r * 0.39 * pulse);
     orbGrad.addColorStop(0, '#ffffff');
     orbGrad.addColorStop(0.45, '#bae6fd');
@@ -6302,7 +6456,7 @@ export function draw25DSuperWeaponStructure(
     );
 
     // 7 Bahías/alvéolos luminosos alrededor de la corona para los 7 nanobots
-    const crownY = -37 * hMul * GRAPHICS_ROBUSTNESS_FACTOR;
+    const crownY = -37 * hMul * GRAPHICS_ROBUSTNESS_FACTOR * z2dMul;
     for (let i = 0; i < 7; i++) {
       const a = (i * Math.PI * 2) / 7 + rotSlow * 0.8;
       const bx = Math.cos(a) * r * 0.52;
@@ -6322,7 +6476,7 @@ export function draw25DSuperWeaponStructure(
     }
 
     // Esfera matriz de bio-reparación en la cúspide con cruz médica/energética (+20% altura)
-    const topY = -51 * hMul * GRAPHICS_ROBUSTNESS_FACTOR;
+    const topY = -51 * hMul * GRAPHICS_ROBUSTNESS_FACTOR * z2dMul;
     const healGrad = ctx.createRadialGradient(0, topY, 2, 0, topY, r * 0.37);
     healGrad.addColorStop(0, '#ffffff');
     healGrad.addColorStop(0.45, '#6ee7b7');
@@ -6460,7 +6614,7 @@ export function draw25DSuperWeaponStructure(
     ctx.beginPath();
     ctx.ellipse(
       0,
-      -15 * apHMul * GRAPHICS_ROBUSTNESS_FACTOR,
+      -15 * apHMul * GRAPHICS_ROBUSTNESS_FACTOR * z2dMul,
       r * 0.84,
       r * 0.84 * TILT_Y,
       0,
@@ -6497,17 +6651,23 @@ export function draw25DSuperWeaponStructure(
     const perpY = cosA * TILT_Y;
     const fwdX = cosA;
     const fwdY = sinA * TILT_Y;
-    const barrelOriginY = -36 * apHMul * GRAPHICS_ROBUSTNESS_FACTOR;
+    const barrelOriginY = -36 * apHMul * GRAPHICS_ROBUSTNESS_FACTOR * z2dMul;
 
     for (const side of [-1, 1]) {
       const finX = perpX * r * 0.56 * side;
-      const finY = barrelOriginY + 6 + perpY * r * 0.56 * side;
+      const finY = barrelOriginY + 6 * z2dMul + perpY * r * 0.56 * side;
       ctx.save();
       ctx.beginPath();
       ctx.moveTo(finX - fwdX * r * 0.36, finY - fwdY * r * 0.36);
-      ctx.lineTo(finX + fwdX * r * 0.42, finY + fwdY * r * 0.42 - 7);
-      ctx.lineTo(finX + fwdX * r * 0.16 + perpX * 8 * side, finY + fwdY * r * 0.16 + perpY * 8 * side - 14);
-      ctx.lineTo(finX - fwdX * r * 0.44 + perpX * 6 * side, finY - fwdY * r * 0.44 + perpY * 6 * side - 6);
+      ctx.lineTo(finX + fwdX * r * 0.42, finY + fwdY * r * 0.42 - 7 * z2dMul);
+      ctx.lineTo(
+        finX + fwdX * r * 0.16 + perpX * 8 * side,
+        finY + fwdY * r * 0.16 + perpY * 8 * side - 14 * z2dMul
+      );
+      ctx.lineTo(
+        finX - fwdX * r * 0.44 + perpX * 6 * side,
+        finY - fwdY * r * 0.44 + perpY * 6 * side - 6 * z2dMul
+      );
       ctx.closePath();
       const finGrad = ctx.createLinearGradient(finX - 18, finY - 14, finX + 18, finY + 10);
       finGrad.addColorStop(0, '#f8fafc');
@@ -6525,7 +6685,7 @@ export function draw25DSuperWeaponStructure(
     const breechX = -fwdX * r * 0.36;
     const breechY = barrelOriginY - fwdY * r * 0.36;
     const muzzleX = fwdX * r * 1.18;
-    const muzzleY = barrelOriginY - 10 * apHMul + fwdY * r * 1.18;
+    const muzzleY = barrelOriginY - 10 * apHMul * z2dMul + fwdY * r * 1.18;
 
     // Cañón grueso cilíndrico aerodinámico y moderno (capas cilíndricas con reflejo plateado lumínico)
     ctx.save();
@@ -7648,38 +7808,45 @@ export function draw25DCrystalNanobotBridge(
     const visibleTubeLen = tubeLen * rebuildProgress01;
     const currentEndOffset = startOffset + visibleTubeLen;
 
-    // 1. Soft outer ambient glow of the cylindrical bridge
-    const outerGlow = ctx.createLinearGradient(0, -tubeRadius * 1.65, 0, tubeRadius * 1.65);
-    outerGlow.addColorStop(0, 'rgba(56, 189, 248, 0)');
-    outerGlow.addColorStop(
-      0.5,
-      isRebuildingEffectActive
-        ? 'rgba(56, 189, 248, 0.32)'
-        : isMine
-        ? 'rgba(56, 189, 248, 0.15)'
-        : isAlly
-        ? 'rgba(56, 189, 248, 0.12)'
-        : 'rgba(148, 163, 184, 0.1)'
-    );
-    outerGlow.addColorStop(1, 'rgba(56, 189, 248, 0)');
-    ctx.fillStyle = outerGlow;
-    ctx.fillRect(startOffset, -tubeRadius * 1.65, visibleTubeLen, tubeRadius * 3.3);
+    // 1. Soft outer ambient glow of the cylindrical bridge (flat 2D band when activeRender2DMode is true)
+    if (!activeRender2DMode) {
+      const outerGlow = ctx.createLinearGradient(0, -tubeRadius * 1.65, 0, tubeRadius * 1.65);
+      outerGlow.addColorStop(0, 'rgba(56, 189, 248, 0)');
+      outerGlow.addColorStop(
+        0.5,
+        isRebuildingEffectActive
+          ? 'rgba(56, 189, 248, 0.32)'
+          : isMine
+          ? 'rgba(56, 189, 248, 0.15)'
+          : isAlly
+          ? 'rgba(56, 189, 248, 0.12)'
+          : 'rgba(148, 163, 184, 0.1)'
+      );
+      outerGlow.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      ctx.fillStyle = outerGlow;
+      ctx.fillRect(startOffset, -tubeRadius * 1.65, visibleTubeLen, tubeRadius * 3.3);
+    }
 
-    // 2. Closed semi-transparent cylindrical body (back wall + internal volume)
-    const cylGrad = ctx.createLinearGradient(0, -tubeRadius, 0, tubeRadius);
-    cylGrad.addColorStop(0, 'rgba(14, 116, 144, 0.42)');
-    cylGrad.addColorStop(0.22, 'rgba(56, 189, 248, 0.22)');
-    cylGrad.addColorStop(0.5, 'rgba(15, 23, 42, 0.46)');
-    cylGrad.addColorStop(0.82, 'rgba(8, 47, 73, 0.48)');
-    cylGrad.addColorStop(1, 'rgba(2, 132, 199, 0.42)');
+    // 2. Closed semi-transparent cylindrical body (or flat 2D conduit in 2D mode)
+    if (activeRender2DMode) {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+      ctx.fillRect(startOffset, -tubeRadius, visibleTubeLen, tubeRadius * 2);
+    } else {
+      const cylGrad = ctx.createLinearGradient(0, -tubeRadius, 0, tubeRadius);
+      cylGrad.addColorStop(0, 'rgba(14, 116, 144, 0.42)');
+      cylGrad.addColorStop(0.22, 'rgba(56, 189, 248, 0.22)');
+      cylGrad.addColorStop(0.5, 'rgba(15, 23, 42, 0.46)');
+      cylGrad.addColorStop(0.82, 'rgba(8, 47, 73, 0.48)');
+      cylGrad.addColorStop(1, 'rgba(2, 132, 199, 0.42)');
 
-    ctx.fillStyle = cylGrad;
-    ctx.beginPath();
-    ctx.ellipse(startOffset, 0, 5.5, tubeRadius, 0, Math.PI * 0.5, Math.PI * 1.5);
-    ctx.lineTo(currentEndOffset, -tubeRadius);
-    ctx.ellipse(currentEndOffset, 0, 5.5, tubeRadius, 0, -Math.PI * 0.5, Math.PI * 0.5);
-    ctx.closePath();
-    ctx.fill();
+      ctx.fillStyle = cylGrad;
+      ctx.beginPath();
+      ctx.ellipse(startOffset, 0, 5.5, tubeRadius, 0, Math.PI * 0.5, Math.PI * 1.5);
+      ctx.lineTo(currentEndOffset, -tubeRadius);
+      ctx.ellipse(currentEndOffset, 0, 5.5, tubeRadius, 0, -Math.PI * 0.5, Math.PI * 0.5);
+      ctx.closePath();
+      ctx.fill();
+    }
 
     // 3. Internal guide rails for the nanobots (outgoing lane & incoming lane)
     ctx.strokeStyle = 'rgba(125, 211, 252, 0.24)';
@@ -7698,18 +7865,20 @@ export function draw25DCrystalNanobotBridge(
       const localY = bot.laneOffset * (tubeRadius * 0.64);
 
       if (bot.isLoaded) {
-        // FULL OF CRYSTALS (returning from Crystal to Base): luminous glowing small sphere!
-        const pulse = 0.88 + 0.12 * Math.sin(nowMs * 0.015 + bot.index * 1.7);
-        const haloR = 9.5 * pulse;
-        const glow = ctx.createRadialGradient(localX, localY, 0.6, localX, localY, haloR);
-        glow.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
-        glow.addColorStop(0.32, 'rgba(103, 232, 249, 0.95)');
-        glow.addColorStop(0.65, 'rgba(56, 189, 248, 0.52)');
-        glow.addColorStop(1, 'rgba(56, 189, 248, 0)');
-        ctx.fillStyle = glow;
-        ctx.beginPath();
-        ctx.arc(localX, localY, haloR, 0, Math.PI * 2);
-        ctx.fill();
+        if (!activeRender2DMode) {
+          // FULL OF CRYSTALS (returning from Crystal to Base): luminous glowing small sphere!
+          const pulse = 0.88 + 0.12 * Math.sin(nowMs * 0.015 + bot.index * 1.7);
+          const haloR = 9.5 * pulse;
+          const glow = ctx.createRadialGradient(localX, localY, 0.6, localX, localY, haloR);
+          glow.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
+          glow.addColorStop(0.32, 'rgba(103, 232, 249, 0.95)');
+          glow.addColorStop(0.65, 'rgba(56, 189, 248, 0.52)');
+          glow.addColorStop(1, 'rgba(56, 189, 248, 0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(localX, localY, haloR, 0, Math.PI * 2);
+          ctx.fill();
+        }
 
         // Bright crystalline core
         ctx.fillStyle = '#ffffff';
@@ -7720,13 +7889,9 @@ export function draw25DCrystalNanobotBridge(
         ctx.fill();
         ctx.stroke();
       } else {
-        // EMPTY (going from Base to Crystal): opaque / dimmed small sphere ("cuando estan vacias se opacan")
-        const dimGrad = ctx.createRadialGradient(localX - 1, localY - 1, 0.4, localX, localY, 3.6);
-        dimGrad.addColorStop(0, 'rgba(148, 163, 184, 0.72)');
-        dimGrad.addColorStop(0.65, 'rgba(71, 85, 105, 0.68)');
-        dimGrad.addColorStop(1, 'rgba(30, 41, 59, 0.75)');
-        ctx.fillStyle = dimGrad;
-        ctx.strokeStyle = 'rgba(100, 116, 139, 0.55)';
+        // EMPTY (going from Base to Crystal): opaque / dimmed small sphere
+        ctx.fillStyle = 'rgba(100, 116, 139, 0.78)';
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
         ctx.lineWidth = 0.9;
         ctx.beginPath();
         ctx.arc(localX, localY, 3.3, 0, Math.PI * 2);
@@ -7735,29 +7900,31 @@ export function draw25DCrystalNanobotBridge(
       }
     }
 
-    // 5. Cylindrical 3D structural ribs & semi-transparent glass specular reflection on top
-    const ringCount = Math.max(3, Math.min(8, Math.floor(tubeLen / 32)));
-    ctx.strokeStyle = 'rgba(125, 211, 252, 0.36)';
-    ctx.lineWidth = 1.3;
-    for (let r = 1; r < ringCount; r++) {
-      const rx = startOffset + (tubeLen * r) / ringCount;
-      if (rx > currentEndOffset) break;
-      ctx.beginPath();
-      ctx.ellipse(rx, 0, 3.8, tubeRadius, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
+    // 5. Cylindrical 3D structural ribs & semi-transparent glass specular reflection on top (only in 2.5D)
+    if (!activeRender2DMode) {
+      const ringCount = Math.max(3, Math.min(8, Math.floor(tubeLen / 32)));
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.36)';
+      ctx.lineWidth = 1.3;
+      for (let r = 1; r < ringCount; r++) {
+        const rx = startOffset + (tubeLen * r) / ringCount;
+        if (rx > currentEndOffset) break;
+        ctx.beginPath();
+        ctx.ellipse(rx, 0, 3.8, tubeRadius, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
 
-    // Upper cylindrical glass reflection highlight
-    const specGrad = ctx.createLinearGradient(0, -tubeRadius + 1.5, 0, -tubeRadius * 0.25);
-    specGrad.addColorStop(0, 'rgba(224, 242, 254, 0.44)');
-    specGrad.addColorStop(1, 'rgba(224, 242, 254, 0.02)');
-    ctx.fillStyle = specGrad;
-    ctx.fillRect(
-      startOffset + 3,
-      -tubeRadius + 2,
-      Math.max(0, visibleTubeLen - 6),
-      tubeRadius * 0.46
-    );
+      // Upper cylindrical glass reflection highlight
+      const specGrad = ctx.createLinearGradient(0, -tubeRadius + 1.5, 0, -tubeRadius * 0.25);
+      specGrad.addColorStop(0, 'rgba(224, 242, 254, 0.44)');
+      specGrad.addColorStop(1, 'rgba(224, 242, 254, 0.02)');
+      ctx.fillStyle = specGrad;
+      ctx.fillRect(
+        startOffset + 3,
+        -tubeRadius + 2,
+        Math.max(0, visibleTubeLen - 6),
+        tubeRadius * 0.46
+      );
+    }
 
     // Outer cylinder contour lines
     ctx.strokeStyle = isMine

@@ -28,23 +28,36 @@ import {
   ADMIN_DASHBOARD_DEFAULT_FONT_SIZE,
   ADMIN_DASHBOARD_MAX_FONT_SIZE,
   ADMIN_DASHBOARD_MIN_FONT_SIZE,
+  ADMIN_SUPER_WEAPON_KEYS,
   AdminBlockchainDashboardConfig,
   AdminBlockchainNetworkItem,
+  AdminConfigurableSuperWeaponKey,
   AdminExchangeTokenItem,
+  AdminGameplayPricingConfig,
   AdminRenderFpsOption,
   ALLOWED_RENDER_FPS_OPTIONS,
   BLOCK_TO_WBLESS_SELL_RATE,
   clampAdminDashboardFontSize,
+  createDefaultAdminGameplayPricingConfig,
+  DEFAULT_EXTERNAL_WALLET_ENABLED,
   DEFAULT_MIN_BLOCK_TO_TOKEN_SWAP,
   DEFAULT_MIN_TOKEN_TO_BLOCK_SWAP,
   DEFAULT_RENDER_FPS,
   DEFAULT_TEST_MODE_BOT_DIFFICULTY,
   DEFAULT_TEST_MODE_ENABLED,
   DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED,
+  DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
+  DEFAULT_RENDER_2D_MODE_ENABLED,
+  DEFAULT_CLAN_PERMIT_COST_BLOCKS,
+  DEFAULT_CLAN_PERMIT_COST_CRYSTALS,
+  DEFAULT_CLAN_JOIN_COST_BLOCKS,
   normalizeAdminBlockchainConfig,
+  normalizeAdminGameplayPricingConfig,
   normalizeAdminRenderFps,
+  normalizeAdminZoneActivationOverrides,
   normalizeTestModeBotDifficulty,
   SERVER_SIMULATION_TICK_RATE_HZ,
+  SUPER_WEAPON_CATALOG,
   TestModeBotDifficulty,
   WBLESS_TO_BLOCK_BUY_RATE,
   GalaxyZoneSummary,
@@ -190,6 +203,21 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [wsShipDeltaOnlyEnabled, setWsShipDeltaOnlyEnabled] = useState<boolean>(
     DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED
   );
+  const [externalWalletEnabled, setExternalWalletEnabled] = useState<boolean>(
+    DEFAULT_EXTERNAL_WALLET_ENABLED
+  );
+  const [ramServerOnlyModeEnabled, setRamServerOnlyModeEnabled] = useState<boolean>(
+    DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED
+  );
+  const [render2DModeEnabled, setRender2DModeEnabled] = useState<boolean>(
+    DEFAULT_RENDER_2D_MODE_ENABLED
+  );
+  const [zoneActivationOverrides, setZoneActivationOverrides] = useState<
+    Record<number, boolean | null>
+  >(() => normalizeAdminZoneActivationOverrides());
+  const [gameplayPricing, setGameplayPricing] = useState<AdminGameplayPricingConfig>(() =>
+    createDefaultAdminGameplayPricingConfig()
+  );
 
   // Estado para el Gestor Multi-Red / Multi-Token del Exchange y Checklists de usuarios
   const [tokenList, setTokenList] = useState<AdminExchangeTokenItem[]>([]);
@@ -246,6 +274,25 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         ? cfg.wsShipDeltaOnlyEnabled
         : DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED
     );
+    setExternalWalletEnabled(
+      typeof cfg.externalWalletEnabled === 'boolean'
+        ? cfg.externalWalletEnabled
+        : DEFAULT_EXTERNAL_WALLET_ENABLED
+    );
+    setRamServerOnlyModeEnabled(
+      typeof cfg.ramServerOnlyModeEnabled === 'boolean'
+        ? cfg.ramServerOnlyModeEnabled
+        : DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED
+    );
+    setRender2DModeEnabled(
+      typeof cfg.render2DModeEnabled === 'boolean'
+        ? cfg.render2DModeEnabled
+        : DEFAULT_RENDER_2D_MODE_ENABLED
+    );
+    setZoneActivationOverrides(
+      normalizeAdminZoneActivationOverrides(cfg.zoneActivationOverrides)
+    );
+    setGameplayPricing(normalizeAdminGameplayPricingConfig(cfg.gameplayPricing));
     setTokenList(cfg.tokens);
 
     const netMap: Record<string, boolean> = {};
@@ -348,6 +395,52 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       onEnterZoneObserver(normalized);
     } else if (typeof window !== 'undefined') {
       window.location.href = `/?adminObserveZone=${normalized}`;
+    }
+  };
+
+  const handleSetZoneActivationOverride = async (
+    zoneId: number,
+    active: boolean | null
+  ) => {
+    if (!sessionToken) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setSavingBusy(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          setZoneActivationOverride: { zoneId, active },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(data.error || `No se pudo actualizar el estado de la Zona ${zoneId}.`);
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      if (Array.isArray(data.zoneSummaries)) {
+        setZoneSummaries(data.zoneSummaries);
+      } else {
+        void fetchAdminZoneSummaries();
+      }
+      setFeedbackMsg(
+        active === true
+          ? `Zona ${zoneId} ACTIVADA manualmente por el Administrador.`
+          : active === false
+          ? `Zona ${zoneId} DESACTIVADA manualmente por el Administrador.`
+          : `Zona ${zoneId} configurada en modo AUTOMÁTICO PROGRESIVO (se activa cuando se llena la zona anterior).`
+      );
+    } catch (err) {
+      setErrorMsg(
+        (err as Error)?.message || `Error al actualizar el estado de la Zona ${zoneId}.`
+      );
+    } finally {
+      setSavingBusy(false);
     }
   };
 
@@ -1189,7 +1282,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               onClick={() => scrollToAdminSection('admin-section-zones-observer')}
               className="rounded-lg border border-sky-400/55 bg-sky-950/60 hover:bg-sky-900/70 px-2.5 py-1.5 text-xs font-extrabold text-sky-200 transition cursor-pointer"
             >
-              👁 Observar Zonas (1-8)
+              👁 Zonas (1-6) y Activación
             </button>
             <button
               type="button"
@@ -1230,11 +1323,75 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </button>
             <button
               type="button"
+              data-testid="admin-nav-external-wallet-btn"
+              onClick={() => scrollToAdminSection('admin-section-external-wallet')}
+              className="rounded-lg border border-orange-500/40 bg-orange-950/40 hover:bg-orange-900/50 px-2.5 py-1.5 text-xs font-semibold text-orange-200 transition cursor-pointer"
+            >
+              MetaMask / Wallet Externa
+            </button>
+            <button
+              type="button"
+              data-testid="admin-nav-gameplay-pricing-btn"
+              onClick={() => scrollToAdminSection('admin-section-gameplay-pricing')}
+              className="rounded-lg border border-yellow-500/40 bg-yellow-950/40 hover:bg-yellow-900/50 px-2.5 py-1.5 text-xs font-semibold text-yellow-200 transition cursor-pointer"
+            >
+              Precios Base y Super Armas
+            </button>
+            <button
+              type="button"
               data-testid="admin-nav-render-fps-btn"
               onClick={() => scrollToAdminSection('admin-section-render-fps')}
               className="rounded-lg border border-fuchsia-500/40 bg-fuchsia-950/40 hover:bg-fuchsia-900/50 px-2.5 py-1.5 text-xs font-semibold text-fuchsia-200 transition cursor-pointer"
             >
               Renderizado ({renderFps} FPS)
+            </button>
+            <button
+              type="button"
+              data-testid="admin-2d-mode-quick-toggle-btn"
+              disabled={savingBusy}
+              onClick={async () => {
+                const next2D = !render2DModeEnabled;
+                setRender2DModeEnabled(next2D);
+                if (!sessionToken) return;
+                setFeedbackMsg(null);
+                setErrorMsg(null);
+                setSavingBusy(true);
+                try {
+                  const res = await fetch('/api/admin/config', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${sessionToken}`,
+                    },
+                    body: JSON.stringify({
+                      render2DModeEnabled: next2D,
+                    }),
+                  });
+                  const data = await res.json();
+                  if (!res.ok || !data.ok) {
+                    setErrorMsg(data.error || 'No se pudo actualizar el Modo 2D.');
+                    return;
+                  }
+                  syncLocalEditorsFromConfig(data.config, adminUsername);
+                  setFeedbackMsg(
+                    data.config?.render2DModeEnabled
+                      ? 'Modo 2D ACTIVADO. Todo el juego ahora se renderiza en 2D en vez de 2.5D con mucho menor consumo de recursos y máxima fluidez.'
+                      : 'Modo 2D DESACTIVADO. El juego volvió al renderizado 2.5D.'
+                  );
+                } catch (err) {
+                  setErrorMsg((err as Error)?.message || 'Error al actualizar el Modo 2D.');
+                } finally {
+                  setSavingBusy(false);
+                }
+              }}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+                render2DModeEnabled
+                  ? 'border-emerald-400 bg-emerald-600/35 text-emerald-100 shadow-lg'
+                  : 'border-cyan-500/40 bg-cyan-950/40 hover:bg-cyan-900/50 text-cyan-200'
+              }`}
+              title="Activar o desactivar el Modo 2D (en vez de 2.5D) para consumir menos recursos y mejorar la fluidez"
+            >
+              2D
             </button>
             <button
               type="button"
@@ -1277,7 +1434,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
           </div>
         )}
 
-        {/* Supervisión y Observación en Vivo de Todas las Zonas (1–8) como Jugador Observador Sin Base */}
+        {/* Supervisión, Activación Progresiva / Manual y Observación en Vivo de las 6 Zonas (1–6) */}
         <div
           id="admin-section-zones-observer"
           data-testid="admin-zones-observer-card"
@@ -1290,10 +1447,14 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               </div>
               <div>
                 <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
-                  Supervisión y Observación en Vivo de Todas las Zonas (Zonas 1 a 8)
+                  Supervisión, Activación y Observación de las Zonas (Zonas 1 a {TOTAL_GALAXY_ZONES})
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Visualiza el estado de las {TOTAL_GALAXY_ZONES} zonas galácticas y selecciona cualquiera para acceder y observar en tiempo real todo lo que sucede como si fueras un jugador más pero sin base. Dentro de la zona tendrás el botón para regresar a este Dashboard.
+                  Por defecto la <strong className="text-emerald-300">Zona 1</strong> está activa y
+                  las demás zonas se activan progresivamente a medida que se llena la zona anterior
+                  (30/30 jugadores). Además, como Administrador puedes{' '}
+                  <strong className="text-cyan-300">activar o desactivar manualmente</strong>{' '}
+                  cualquier zona aunque esté llena o no la zona anterior.
                 </p>
               </div>
             </div>
@@ -1309,7 +1470,12 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   const sum = zoneSummaries.find((z) => z.zoneId === zId);
                   return (
                     <option key={zId} value={zId}>
-                      Zona {zId} {sum ? `— ${sum.nameEs} (${sum.playerCount}/${sum.totalBases} ocupadas)` : ''}
+                      Zona {zId}{' '}
+                      {sum
+                        ? `— ${sum.nameEs} (${sum.playerCount}/${sum.totalBases} ocupadas · ${
+                            sum.isActive !== false ? 'ACTIVA' : 'INACTIVA'
+                          })`
+                        : ''}
                     </option>
                   );
                 })}
@@ -1339,7 +1505,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
 
           <div
             data-testid="admin-zones-grid"
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3"
           >
             {Array.from({ length: TOTAL_GALAXY_ZONES }, (_, idx) => idx + 1).map((zId) => {
               const sum = zoneSummaries.find((z) => z.zoneId === zId);
@@ -1349,6 +1515,18 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               const free = sum?.freeBasesCount ?? 30;
               const destroyed = Math.max(0, total - occupied - free);
               const playersCount = sum?.playerCount ?? 0;
+              const overrideVal =
+                sum?.adminOverride !== undefined
+                  ? sum.adminOverride
+                  : zoneActivationOverrides[zId] ?? null;
+              const isZoneActive =
+                sum?.isActive !== undefined
+                  ? sum.isActive
+                  : overrideVal === true
+                  ? true
+                  : overrideVal === false
+                  ? false
+                  : zId === 1;
               return (
                 <div
                   key={zId}
@@ -1361,22 +1539,41 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   }`}
                 >
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-extrabold text-white">
-                        ZONA {zId}
-                      </span>
+                    <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-extrabold text-white">ZONA {zId}</span>
+                        <span
+                          data-testid={`admin-zone-active-badge-${zId}`}
+                          className={`px-2 py-0.5 rounded text-[0.65rem] font-extrabold border ${
+                            isZoneActive
+                              ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                              : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                          }`}
+                        >
+                          {isZoneActive ? 'ACTIVA' : 'INACTIVA'}
+                        </span>
+                      </div>
                       <span
                         className={`px-2 py-0.5 rounded text-[0.68rem] font-bold border ${
                           occupied > 0
-                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                            ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
                             : 'bg-slate-800 border-slate-700 text-slate-400'
                         }`}
                       >
-                        {playersCount} Jugador(es)
+                        {playersCount}/{total} Jugador(es)
                       </span>
                     </div>
-                    <div className="text-[0.72rem] text-sky-300 font-semibold truncate">
-                      {sum?.nameEs || `Sector Galáctico ${zId}`}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-[0.72rem] text-sky-300 font-semibold truncate">
+                        {sum?.nameEs || `Sector Galáctico ${zId}`}
+                      </div>
+                      <span className="text-[0.65rem] font-mono text-slate-400">
+                        {overrideVal === true
+                          ? 'Forzada Activa'
+                          : overrideVal === false
+                          ? 'Forzada Inactiva'
+                          : 'Auto Progresiva'}
+                      </span>
                     </div>
 
                     <div className="grid grid-cols-3 gap-1.5 pt-1 text-center font-mono text-[0.7rem]">
@@ -1394,6 +1591,53 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         <div className="text-slate-400 text-[0.62rem]">Destruidas</div>
                         <div className="font-bold text-rose-300">{destroyed}</div>
                       </div>
+                    </div>
+
+                    {/* Controles del Admin para Activar / Desactivar / Auto Progresivo */}
+                    <div
+                      className="grid grid-cols-3 gap-1 pt-1.5"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        data-testid={`admin-zone-activate-btn-${zId}`}
+                        disabled={savingBusy}
+                        onClick={() => void handleSetZoneActivationOverride(zId, true)}
+                        className={`py-1 px-1.5 rounded text-[0.68rem] font-extrabold border transition cursor-pointer ${
+                          overrideVal === true
+                            ? 'bg-emerald-500/30 border-emerald-400 text-emerald-200'
+                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-emerald-500/50 hover:text-emerald-200'
+                        }`}
+                      >
+                        Activar
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`admin-zone-deactivate-btn-${zId}`}
+                        disabled={savingBusy}
+                        onClick={() => void handleSetZoneActivationOverride(zId, false)}
+                        className={`py-1 px-1.5 rounded text-[0.68rem] font-extrabold border transition cursor-pointer ${
+                          overrideVal === false
+                            ? 'bg-rose-500/30 border-rose-400 text-rose-200'
+                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-rose-500/50 hover:text-rose-200'
+                        }`}
+                      >
+                        Desactivar
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`admin-zone-auto-btn-${zId}`}
+                        disabled={savingBusy}
+                        onClick={() => void handleSetZoneActivationOverride(zId, null)}
+                        className={`py-1 px-1.5 rounded text-[0.68rem] font-extrabold border transition cursor-pointer ${
+                          overrideVal === null
+                            ? 'bg-cyan-500/25 border-cyan-400 text-cyan-200'
+                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-cyan-500/50 hover:text-cyan-200'
+                        }`}
+                        title="Modo automático: se activa cuando se completa la zona anterior"
+                      >
+                        Auto
+                      </button>
                     </div>
                   </div>
 
@@ -2988,9 +3232,102 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               Guardar Programación de FPS ({renderFps} FPS)
             </button>
           </div>
+
+          {/* BOTÓN 2D (MODO 2D EN VEZ DE 2.5D PARA MENOR CONSUMO DE RECURSOS Y MÁXIMA FLUIDEZ) */}
+          <div
+            data-testid="admin-2d-mode-section"
+            className="mt-5 pt-4 border-t border-slate-800"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                    Modo 2D (Renderizado Plano de Bajo Consumo y Máxima Movilidad)
+                  </h3>
+                  <span
+                    data-testid="admin-2d-mode-status-badge"
+                    className={`rounded px-2 py-0.5 text-[0.68rem] font-extrabold border ${
+                      config?.render2DModeEnabled
+                        ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                        : 'bg-slate-800 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {config?.render2DModeEnabled
+                      ? '2D ACTIVO EN SERVIDOR'
+                      : '2.5D ACTIVO EN SERVIDOR (POR DEFECTO)'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400 mt-1">
+                  Si el botón <strong className="text-white">2D</strong> está activo, todo el juego
+                  se renderiza en <strong className="text-emerald-300">2D</strong> en vez de{' '}
+                  <strong className="text-fuchsia-300">2.5D</strong> (elimina extrusiones 3D,
+                  inclinación isométrica, sombras proyectadas y asteroides pesados), consumiendo
+                  muchos menos recursos y mejorando considerablemente la movilidad y fluidez del
+                  juego.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                data-testid="admin-2d-mode-toggle-btn"
+                disabled={savingBusy}
+                onClick={async () => {
+                  const next2D = !render2DModeEnabled;
+                  setRender2DModeEnabled(next2D);
+                  if (!sessionToken) return;
+                  setFeedbackMsg(null);
+                  setErrorMsg(null);
+                  setSavingBusy(true);
+                  try {
+                    const res = await fetch('/api/admin/config', {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${sessionToken}`,
+                      },
+                      body: JSON.stringify({
+                        render2DModeEnabled: next2D,
+                      }),
+                    });
+                    const data = await res.json();
+                    if (!res.ok || !data.ok) {
+                      setErrorMsg(data.error || 'No se pudo actualizar el Modo 2D.');
+                      return;
+                    }
+                    syncLocalEditorsFromConfig(data.config, adminUsername);
+                    setFeedbackMsg(
+                      data.config?.render2DModeEnabled
+                        ? 'Modo 2D ACTIVADO. Todo el juego ahora es en 2D en vez de 2.5D para consumir menos recursos y mejorar la fluidez.'
+                        : 'Modo 2D DESACTIVADO. El juego se renderiza en 2.5D.'
+                    );
+                  } catch (err) {
+                    setErrorMsg((err as Error)?.message || 'Error al actualizar el Modo 2D.');
+                  } finally {
+                    setSavingBusy(false);
+                  }
+                }}
+                className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-extrabold border transition cursor-pointer shadow-lg ${
+                  render2DModeEnabled
+                    ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-300 text-white'
+                    : 'bg-slate-950 hover:bg-slate-800 border-cyan-400/60 text-cyan-200'
+                }`}
+              >
+                <span>2D</span>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                    render2DModeEnabled
+                      ? 'bg-emerald-950/70 text-emerald-200 border border-emerald-300/40'
+                      : 'bg-slate-800 text-slate-300 border border-slate-700'
+                  }`}
+                >
+                  {render2DModeEnabled ? 'ACTIVO' : 'INACTIVO (2.5D)'}
+                </span>
+              </button>
+            </div>
+          </div>
         </div>
 
-        {/* SINCRONIZACIÓN DELTA DE NAVES POR WEBSOCKET (EXCLUSIVO ADMIN · POR DEFECTO DESACTIVADA) */}
+        {/* SINCRONIZACIÓN DELTA DE NAVES POR WEBSOCKET (EXCLUSIVO ADMIN · ACTIVA POR DEFECTO) */}
         <div
           data-testid="admin-ws-ship-delta-section"
           className="rounded-2xl bg-slate-900/95 border border-cyan-500/40 p-5 shadow-xl"
@@ -2999,7 +3336,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
-                  Sincronización Delta de Naves por WebSocket (Solo Cambios)
+                  Sincronización Delta de Naves por WebSocket (Only Cambios Delta)
                 </h2>
                 <span className="rounded bg-cyan-500/20 border border-cyan-400/50 px-2 py-0.5 text-[0.68rem] font-extrabold text-cyan-200">
                   Exclusivo Admin
@@ -3008,26 +3345,48 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               <p className="text-xs text-slate-400 mt-1">
                 Transmite solamente los cambios delta en la posición y estado de las naves a través
                 del WebSocket, minimizando el ancho de banda sin sacrificar la fluidez. Por defecto
-                está <strong className="text-white">Desactivada</strong>. Guarda los cambios para
-                aplicarlo en vivo.
+                está <strong className="text-emerald-300">Activada (Only Cambios Delta)</strong>.
+                Guarda los cambios para aplicarlo en vivo.
               </p>
             </div>
 
             <span
               data-testid="admin-ws-ship-delta-status-badge"
               className={`px-3 py-1 rounded-lg text-xs font-extrabold border ${
-                config?.wsShipDeltaOnlyEnabled
+                config?.wsShipDeltaOnlyEnabled !== false
                   ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
                   : 'bg-slate-800/80 border-slate-700 text-slate-300'
               }`}
             >
-              {config?.wsShipDeltaOnlyEnabled
-                ? 'ACTIVA EN SERVIDOR (SOLO DELTA)'
-                : 'DESACTIVADA EN SERVIDOR (POR DEFECTO)'}
+              {config?.wsShipDeltaOnlyEnabled !== false
+                ? 'ACTIVA EN SERVIDOR (ONLY CAMBIOS DELTA · POR DEFECTO)'
+                : 'DESACTIVADA EN SERVIDOR'}
             </span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <button
+              type="button"
+              data-testid="admin-ws-ship-delta-on-btn"
+              onClick={() => setWsShipDeltaOnlyEnabled(true)}
+              className={`rounded-xl p-3.5 text-left border transition cursor-pointer ${
+                wsShipDeltaOnlyEnabled
+                  ? 'bg-cyan-500/20 border-cyan-400 text-white shadow-lg'
+                  : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-white'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-extrabold">Activada (Only Cambios Delta)</span>
+                <span className="rounded bg-emerald-500/20 border border-emerald-400/40 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                  Por Defecto · Mínimo Ancho de Banda
+                </span>
+              </div>
+              <div className="text-xs text-slate-400 mt-1">
+                Envía únicamente los cambios delta de posición y estado de cada nave por WebSocket
+                manteniendo toda la fluidez.
+              </div>
+            </button>
+
             <button
               type="button"
               data-testid="admin-ws-ship-delta-off-btn"
@@ -3041,33 +3400,11 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-sm font-extrabold">Desactivada</span>
                 <span className="rounded bg-slate-700/70 border border-slate-600 px-1.5 py-0.5 text-[10px] font-bold text-slate-200">
-                  Por Defecto
+                  Sincronización Completa
                 </span>
               </div>
               <div className="text-xs text-slate-400 mt-1">
                 Sincronización estándar completa de las naves activas por WebSocket.
-              </div>
-            </button>
-
-            <button
-              type="button"
-              data-testid="admin-ws-ship-delta-on-btn"
-              onClick={() => setWsShipDeltaOnlyEnabled(true)}
-              className={`rounded-xl p-3.5 text-left border transition cursor-pointer ${
-                wsShipDeltaOnlyEnabled
-                  ? 'bg-cyan-500/20 border-cyan-400 text-white shadow-lg'
-                  : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-white'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-sm font-extrabold">Activada (Solo Cambios Delta)</span>
-                <span className="rounded bg-emerald-500/20 border border-emerald-400/40 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
-                  Mínimo Ancho de Banda
-                </span>
-              </div>
-              <div className="text-xs text-slate-400 mt-1">
-                Envía únicamente los cambios delta de posición y estado de cada nave por WebSocket
-                manteniendo toda la fluidez.
               </div>
             </button>
           </div>
@@ -3076,7 +3413,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             <div className="text-xs text-slate-400">
               Estado seleccionado para guardar:{' '}
               <strong className={wsShipDeltaOnlyEnabled ? 'text-emerald-300' : 'text-slate-200'}>
-                {wsShipDeltaOnlyEnabled ? 'Activada (Solo Delta)' : 'Desactivada (Estándar)'}
+                {wsShipDeltaOnlyEnabled ? 'Activada (Only Cambios Delta)' : 'Desactivada (Estándar)'}
               </strong>
             </div>
             <button
@@ -3126,6 +3463,900 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             >
               <Save className="w-3.5 h-3.5" />
               Guardar Sincronización Delta ({wsShipDeltaOnlyEnabled ? 'Activar' : 'Desactivar'})
+            </button>
+          </div>
+        </div>
+
+        {/* 6. CONEXIÓN A METAMASK U OTRA WALLET EXTERNA EN LOS USUARIOS (ACTIVO POR DEFECTO · EXCLUSIVO ADMIN) */}
+        <div
+          id="admin-section-external-wallet"
+          data-testid="admin-external-wallet-section"
+          className="scroll-mt-16 rounded-2xl bg-slate-900/95 border border-orange-500/40 p-5 shadow-xl"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4 pb-2.5 border-b border-slate-800">
+            <div>
+              <div className="flex items-center gap-2">
+                <Wallet className="w-5 h-5 text-orange-400" />
+                <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                  Conexión a MetaMask u Otra Wallet Externa en los Usuarios
+                </h2>
+                <span className="rounded bg-orange-500/20 border border-orange-400/50 px-2 py-0.5 text-[0.68rem] font-extrabold text-orange-200">
+                  Exclusivo Admin
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-1">
+                Activa o desactiva la opción de que los usuarios puedan conectar o iniciar sesión con
+                MetaMask u otra wallet externa. Por defecto está{' '}
+                <strong className="text-emerald-300">Activo</strong>. Si lo desactivas, los usuarios
+                utilizarán exclusivamente su dirección interna creada dentro del juego.
+              </p>
+            </div>
+
+            <span
+              data-testid="admin-external-wallet-status-badge"
+              className={`px-3 py-1 rounded-lg text-xs font-extrabold border ${
+                config?.externalWalletEnabled !== false
+                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                  : 'bg-rose-500/20 border-rose-400/50 text-rose-200'
+              }`}
+            >
+              {config?.externalWalletEnabled !== false
+                ? 'WALLET EXTERNA: ACTIVA (POR DEFECTO)'
+                : 'WALLET EXTERNA: DESACTIVADA'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <button
+              type="button"
+              data-testid="admin-external-wallet-enable-btn"
+              onClick={() => setExternalWalletEnabled(true)}
+              className={`rounded-xl p-3.5 text-left border transition cursor-pointer ${
+                externalWalletEnabled
+                  ? 'bg-emerald-500/20 border-emerald-400 text-white shadow-lg'
+                  : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-white'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-extrabold">
+                  Activo (Permitir MetaMask / Wallet Externa)
+                </span>
+                <span className="rounded bg-emerald-500/20 border border-emerald-400/40 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                  Por Defecto
+                </span>
+              </div>
+              <div className="text-xs text-slate-400 mt-1">
+                Los jugadores pueden conectar MetaMask u otra wallet EVM externa o usar su dirección
+                interna del juego.
+              </div>
+            </button>
+
+            <button
+              type="button"
+              data-testid="admin-external-wallet-disable-btn"
+              onClick={() => setExternalWalletEnabled(false)}
+              className={`rounded-xl p-3.5 text-left border transition cursor-pointer ${
+                !externalWalletEnabled
+                  ? 'bg-rose-500/20 border-rose-400 text-white shadow-lg'
+                  : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-white'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-extrabold">
+                  Desactivado (Solo Dirección Interna del Juego)
+                </span>
+                <span className="rounded bg-rose-500/20 border border-rose-400/40 px-1.5 py-0.5 text-[10px] font-bold text-rose-200">
+                  Bloquea MetaMask
+                </span>
+              </div>
+              <div className="text-xs text-slate-400 mt-1">
+                Oculta y bloquea la conexión a MetaMask u otra wallet externa en usuarios; solo
+                queda habilitada la wallet interna del juego.
+              </div>
+            </button>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-slate-400">
+              Estado seleccionado para guardar:{' '}
+              <strong className={externalWalletEnabled ? 'text-emerald-300' : 'text-rose-300'}>
+                {externalWalletEnabled
+                  ? 'Activo (MetaMask / Otra Wallet habilitada)'
+                  : 'Desactivado (Solo Wallet Interna)'}
+              </strong>
+            </div>
+            <button
+              type="button"
+              data-testid="admin-save-external-wallet-btn"
+              disabled={savingBusy}
+              onClick={async () => {
+                if (!sessionToken) return;
+                setFeedbackMsg(null);
+                setErrorMsg(null);
+                setSavingBusy(true);
+                try {
+                  const res = await fetch('/api/admin/config', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${sessionToken}`,
+                    },
+                    body: JSON.stringify({
+                      externalWalletEnabled,
+                    }),
+                  });
+                  const data = await res.json();
+                  if (!res.ok || !data.ok) {
+                    setErrorMsg(
+                      data.error ||
+                        'No se pudo guardar la opción de conexión a MetaMask u otra wallet.'
+                    );
+                    return;
+                  }
+                  syncLocalEditorsFromConfig(data.config, adminUsername);
+                  setFeedbackMsg(
+                    data.config?.externalWalletEnabled !== false
+                      ? 'Conexión a MetaMask u otra wallet externa ACTIVADA para todos los usuarios.'
+                      : 'Conexión a MetaMask u otra wallet externa DESACTIVADA para todos los usuarios.'
+                  );
+                } catch (err) {
+                  setErrorMsg(
+                    (err as Error)?.message ||
+                      'Error al guardar la configuración de conexión a wallet externa.'
+                  );
+                } finally {
+                  setSavingBusy(false);
+                }
+              }}
+              className="inline-flex items-center gap-2 rounded-lg bg-orange-600 hover:bg-orange-500 disabled:opacity-50 px-4 py-2 text-xs font-extrabold text-white cursor-pointer shadow-lg"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Guardar Conexión Wallet Externa ({externalWalletEnabled ? 'Activar' : 'Desactivar'})
+            </button>
+          </div>
+        </div>
+
+        {/* 7. EDITOR DE PRECIO Y TIEMPO DE ACTUALIZACIÓN DE LA BASE + PRECIOS Y CONSUMO DE SUPER ARMAS */}
+        <div
+          id="admin-section-gameplay-pricing"
+          data-testid="admin-gameplay-pricing-section"
+          className="scroll-mt-16 rounded-2xl bg-slate-900/95 border border-yellow-500/40 p-5 shadow-xl space-y-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
+            <div>
+              <div className="flex items-center gap-2">
+                <Coins className="w-5 h-5 text-yellow-400" />
+                <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                  Precios y Tiempo de Actualización de la Base + Precios y Consumo de Super Armas
+                </h2>
+                <span className="rounded bg-yellow-500/20 border border-yellow-400/50 px-2 py-0.5 text-[0.68rem] font-extrabold text-yellow-200">
+                  Exclusivo Admin
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-1">
+                Edita el costo en Crystal y Block y el tiempo de actualización para subir de nivel
+                la Base Estelar, así como el precio de compra, precio de mejora y lo que consume
+                cada Super Arma (incluyendo Salto Galáctico y Atomic Plasma) al usarse.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="admin-reset-gameplay-pricing-btn"
+                onClick={() => setGameplayPricing(createDefaultAdminGameplayPricingConfig())}
+                className="rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 px-3 py-2 text-xs font-semibold text-slate-200 cursor-pointer"
+              >
+                Restaurar Valores por Defecto
+              </button>
+              <button
+                type="button"
+                data-testid="admin-save-gameplay-pricing-btn"
+                disabled={savingBusy}
+                onClick={async () => {
+                  if (!sessionToken) return;
+                  setFeedbackMsg(null);
+                  setErrorMsg(null);
+                  setSavingBusy(true);
+                  try {
+                    const res = await fetch('/api/admin/config', {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${sessionToken}`,
+                      },
+                      body: JSON.stringify({
+                        gameplayPricing,
+                      }),
+                    });
+                    const data = await res.json();
+                    if (!res.ok || !data.ok) {
+                      setErrorMsg(
+                        data.error ||
+                          'No se pudieron guardar los precios de la Base y Super Armas.'
+                      );
+                      return;
+                    }
+                    syncLocalEditorsFromConfig(data.config, adminUsername);
+                    setFeedbackMsg(
+                      'Precios y tiempo de actualización de la Base Estelar y precios y consumo de las Super Armas guardados cifrados en disco y aplicados en vivo.'
+                    );
+                  } catch (err) {
+                    setErrorMsg(
+                      (err as Error)?.message ||
+                        'Error al guardar los precios de la Base y Super Armas.'
+                    );
+                  } finally {
+                    setSavingBusy(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-yellow-500 hover:bg-yellow-400 disabled:opacity-50 px-4 py-2 text-xs font-extrabold text-slate-950 shadow-lg cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                Guardar Precios de Base y Super Armas
+              </button>
+            </div>
+          </div>
+
+          {/* Sub-bloque A: Actualización de la Base Estelar */}
+          <div className="rounded-xl border border-yellow-500/30 bg-slate-950/80 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-extrabold uppercase tracking-wider text-yellow-300">
+                1. Actualización de la Base Estelar (Precio y Tiempo de Actualización)
+              </div>
+              <div className="text-[0.72rem] text-slate-400">
+                Por defecto: Nivel 1→2 = 1,000 Crystal + 500 Block · +300 Crystal y +300 Block por
+                nivel · Tiempo: 7,200 s (2 horas)
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              <div>
+                <label className="block text-[0.7rem] font-semibold text-cyan-300 mb-1">
+                  Crystal Base (Nv. 1 → 2)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  data-testid="admin-base-upgrade-l1-crystals-input"
+                  value={gameplayPricing.baseUpgrade.level1Crystals}
+                  onChange={(e) =>
+                    setGameplayPricing((prev) => ({
+                      ...prev,
+                      baseUpgrade: {
+                        ...prev.baseUpgrade,
+                        level1Crystals: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                      },
+                    }))
+                  }
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[0.7rem] font-semibold text-amber-300 mb-1">
+                  Block Base (Nv. 1 → 2)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  data-testid="admin-base-upgrade-l1-blocks-input"
+                  value={gameplayPricing.baseUpgrade.level1Blocks}
+                  onChange={(e) =>
+                    setGameplayPricing((prev) => ({
+                      ...prev,
+                      baseUpgrade: {
+                        ...prev.baseUpgrade,
+                        level1Blocks: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                      },
+                    }))
+                  }
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[0.7rem] font-semibold text-cyan-300 mb-1">
+                  +Crystal adicional por Nivel
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  data-testid="admin-base-upgrade-inc-crystals-input"
+                  value={gameplayPricing.baseUpgrade.crystalsIncreasePerLevel}
+                  onChange={(e) =>
+                    setGameplayPricing((prev) => ({
+                      ...prev,
+                      baseUpgrade: {
+                        ...prev.baseUpgrade,
+                        crystalsIncreasePerLevel: Math.max(
+                          0,
+                          Math.floor(Number(e.target.value) || 0)
+                        ),
+                      },
+                    }))
+                  }
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[0.7rem] font-semibold text-amber-300 mb-1">
+                  +Block adicional por Nivel
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  data-testid="admin-base-upgrade-inc-blocks-input"
+                  value={gameplayPricing.baseUpgrade.blocksIncreasePerLevel}
+                  onChange={(e) =>
+                    setGameplayPricing((prev) => ({
+                      ...prev,
+                      baseUpgrade: {
+                        ...prev.baseUpgrade,
+                        blocksIncreasePerLevel: Math.max(
+                          0,
+                          Math.floor(Number(e.target.value) || 0)
+                        ),
+                      },
+                    }))
+                  }
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[0.7rem] font-semibold text-emerald-300 mb-1">
+                  Tiempo de Actualización (Segundos)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  data-testid="admin-base-upgrade-time-sec-input"
+                  value={gameplayPricing.baseUpgrade.upgradeTimeSec}
+                  onChange={(e) =>
+                    setGameplayPricing((prev) => ({
+                      ...prev,
+                      baseUpgrade: {
+                        ...prev.baseUpgrade,
+                        upgradeTimeSec: Math.max(1, Math.floor(Number(e.target.value) || 1)),
+                      },
+                    }))
+                  }
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                />
+                <div className="text-[0.65rem] text-slate-400 mt-0.5">
+                  Equivale a {(gameplayPricing.baseUpgrade.upgradeTimeSec / 60).toFixed(1)} min
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Sub-bloque B: Precios y Consumo de las Super Armas (incluyendo Salto Galáctico) */}
+          <div className="rounded-xl border border-fuchsia-500/30 bg-slate-950/80 p-4 space-y-3">
+            <div className="text-xs font-extrabold uppercase tracking-wider text-fuchsia-300">
+              2. Precios de Compra, Mejora y Consumo de Recursos al Usar Super Armas
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {ADMIN_SUPER_WEAPON_KEYS.map((swKey: AdminConfigurableSuperWeaponKey) => {
+                const item = gameplayPricing.superWeapons[swKey];
+                const isGalacticJump = swKey === 'galactic_jump';
+                const isAtomicPlasma = swKey === 'atomic_plasma';
+                const displayName = isGalacticJump
+                  ? '⚡ Salto Galáctico (Salto G · Nv.5+)'
+                  : SUPER_WEAPON_CATALOG[swKey]?.name || swKey;
+                return (
+                  <div
+                    key={swKey}
+                    data-testid={`admin-super-weapon-pricing-card-${swKey}`}
+                    className="rounded-xl border border-slate-800 bg-slate-900/90 p-3.5 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+                      <span className="text-xs font-extrabold text-white">{displayName}</span>
+                      <span className="text-[0.68rem] font-mono text-slate-400">
+                        {isGalacticJump
+                          ? 'Compra por unidad · Consumo por Salto'
+                          : isAtomicPlasma
+                          ? 'Cañón Nuclear · Consumo al Disparar'
+                          : 'Super Arma de Base'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[0.65rem] font-semibold text-amber-300 mb-0.5">
+                          Precio Compra (Block)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step={1}
+                          data-testid={`admin-sw-${swKey}-cost-blocks-input`}
+                          value={item.costBlocks}
+                          onChange={(e) =>
+                            setGameplayPricing((prev) => ({
+                              ...prev,
+                              superWeapons: {
+                                ...prev.superWeapons,
+                                [swKey]: {
+                                  ...prev.superWeapons[swKey],
+                                  costBlocks: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                                },
+                              },
+                            }))
+                          }
+                          className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-mono text-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[0.65rem] font-semibold text-cyan-300 mb-0.5">
+                          Precio Compra (Crystal)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step={1}
+                          data-testid={`admin-sw-${swKey}-cost-crystals-input`}
+                          value={item.costCrystals}
+                          onChange={(e) =>
+                            setGameplayPricing((prev) => ({
+                              ...prev,
+                              superWeapons: {
+                                ...prev.superWeapons,
+                                [swKey]: {
+                                  ...prev.superWeapons[swKey],
+                                  costCrystals: Math.max(
+                                    0,
+                                    Math.floor(Number(e.target.value) || 0)
+                                  ),
+                                },
+                              },
+                            }))
+                          }
+                          className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-mono text-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[0.65rem] font-semibold text-emerald-300 mb-0.5">
+                          Consumo al Usar (Crystal)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step={1}
+                          data-testid={`admin-sw-${swKey}-use-crystals-input`}
+                          value={item.useCostCrystals}
+                          onChange={(e) =>
+                            setGameplayPricing((prev) => ({
+                              ...prev,
+                              superWeapons: {
+                                ...prev.superWeapons,
+                                [swKey]: {
+                                  ...prev.superWeapons[swKey],
+                                  useCostCrystals: Math.max(
+                                    0,
+                                    Math.floor(Number(e.target.value) || 0)
+                                  ),
+                                },
+                              },
+                            }))
+                          }
+                          className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-mono text-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[0.65rem] font-semibold text-emerald-200 mb-0.5">
+                          Consumo al Usar (Block)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          step={1}
+                          data-testid={`admin-sw-${swKey}-use-blocks-input`}
+                          value={item.useCostBlocks}
+                          onChange={(e) =>
+                            setGameplayPricing((prev) => ({
+                              ...prev,
+                              superWeapons: {
+                                ...prev.superWeapons,
+                                [swKey]: {
+                                  ...prev.superWeapons[swKey],
+                                  useCostBlocks: Math.max(
+                                    0,
+                                    Math.floor(Number(e.target.value) || 0)
+                                  ),
+                                },
+                              },
+                            }))
+                          }
+                          className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-mono text-white"
+                        />
+                      </div>
+
+                      {!isGalacticJump && (
+                        <>
+                          <div>
+                            <label className="block text-[0.65rem] font-semibold text-amber-200 mb-0.5">
+                              Mejora Nivel (Block)
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              step={1}
+                              data-testid={`admin-sw-${swKey}-upg-blocks-input`}
+                              value={item.upgradeCostBlocks}
+                              onChange={(e) =>
+                                setGameplayPricing((prev) => ({
+                                  ...prev,
+                                  superWeapons: {
+                                    ...prev.superWeapons,
+                                    [swKey]: {
+                                      ...prev.superWeapons[swKey],
+                                      upgradeCostBlocks: Math.max(
+                                        0,
+                                        Math.floor(Number(e.target.value) || 0)
+                                      ),
+                                    },
+                                  },
+                                }))
+                              }
+                              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-mono text-white"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[0.65rem] font-semibold text-cyan-200 mb-0.5">
+                              Mejora Nivel (Crystal)
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              step={1}
+                              data-testid={`admin-sw-${swKey}-upg-crystals-input`}
+                              value={item.upgradeCostCrystals}
+                              onChange={(e) =>
+                                setGameplayPricing((prev) => ({
+                                  ...prev,
+                                  superWeapons: {
+                                    ...prev.superWeapons,
+                                    [swKey]: {
+                                      ...prev.superWeapons[swKey],
+                                      upgradeCostCrystals: Math.max(
+                                        0,
+                                        Math.floor(Number(e.target.value) || 0)
+                                      ),
+                                    },
+                                  },
+                                }))
+                              }
+                              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-mono text-white"
+                            />
+                          </div>
+                        </>
+                      )}
+
+                      {isAtomicPlasma && (
+                        <>
+                          <div>
+                            <label className="block text-[0.65rem] font-semibold text-rose-300 mb-0.5">
+                              Mínimo Crystal Disparo
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              step={1}
+                              data-testid="admin-sw-atomic_plasma-min-crystals-input"
+                              value={item.fireMinCrystals ?? 50000}
+                              onChange={(e) =>
+                                setGameplayPricing((prev) => ({
+                                  ...prev,
+                                  superWeapons: {
+                                    ...prev.superWeapons,
+                                    atomic_plasma: {
+                                      ...prev.superWeapons.atomic_plasma,
+                                      fireMinCrystals: Math.max(
+                                        0,
+                                        Math.floor(Number(e.target.value) || 0)
+                                      ),
+                                    },
+                                  },
+                                }))
+                              }
+                              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-mono text-white"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[0.65rem] font-semibold text-rose-300 mb-0.5">
+                              % Crystal Consumido (1-100%)
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={100}
+                              step={1}
+                              data-testid="admin-sw-atomic_plasma-consume-pct-input"
+                              value={item.fireConsumePercent ?? 80}
+                              onChange={(e) =>
+                                setGameplayPricing((prev) => ({
+                                  ...prev,
+                                  superWeapons: {
+                                    ...prev.superWeapons,
+                                    atomic_plasma: {
+                                      ...prev.superWeapons.atomic_plasma,
+                                      fireConsumePercent: Math.max(
+                                        1,
+                                        Math.min(100, Math.floor(Number(e.target.value) || 1))
+                                      ),
+                                    },
+                                  },
+                                }))
+                              }
+                              className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-mono text-white"
+                            />
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Sub-bloque C: Costos de Clanes (Permiso de Creación y Cuota de Acceso al Clan) */}
+          <div className="rounded-xl border border-teal-500/30 bg-slate-950/80 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-extrabold uppercase tracking-wider text-teal-300">
+                3. Clanes por Zona (Costo del Permiso de Clanes y Cuota de Acceso al Clan)
+              </div>
+              <div className="text-[0.72rem] text-slate-400">
+                Por defecto: Permiso de Clanes = 50,000 Block + 50,000 Crystal (Base Nv.5+) · Cuota
+                de Entrada = 14,000 Block (va al dueño del Clan)
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[0.7rem] font-semibold text-amber-300 mb-1">
+                  Permiso de Clanes (Costo en Block)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  data-testid="admin-clan-permit-cost-blocks-input"
+                  value={gameplayPricing.clan?.permitCostBlocks ?? DEFAULT_CLAN_PERMIT_COST_BLOCKS}
+                  onChange={(e) =>
+                    setGameplayPricing((prev) => ({
+                      ...prev,
+                      clan: {
+                        permitCostBlocks: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                        permitCostCrystals:
+                          prev.clan?.permitCostCrystals ?? DEFAULT_CLAN_PERMIT_COST_CRYSTALS,
+                        joinCostBlocks: prev.clan?.joinCostBlocks ?? DEFAULT_CLAN_JOIN_COST_BLOCKS,
+                      },
+                    }))
+                  }
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[0.7rem] font-semibold text-cyan-300 mb-1">
+                  Permiso de Clanes (Costo en Crystal)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  data-testid="admin-clan-permit-cost-crystals-input"
+                  value={
+                    gameplayPricing.clan?.permitCostCrystals ?? DEFAULT_CLAN_PERMIT_COST_CRYSTALS
+                  }
+                  onChange={(e) =>
+                    setGameplayPricing((prev) => ({
+                      ...prev,
+                      clan: {
+                        permitCostBlocks:
+                          prev.clan?.permitCostBlocks ?? DEFAULT_CLAN_PERMIT_COST_BLOCKS,
+                        permitCostCrystals: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                        joinCostBlocks: prev.clan?.joinCostBlocks ?? DEFAULT_CLAN_JOIN_COST_BLOCKS,
+                      },
+                    }))
+                  }
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[0.7rem] font-semibold text-emerald-300 mb-1">
+                  Cuota de Acceso al Clan (Block → Dueño del Clan)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  data-testid="admin-clan-join-cost-blocks-input"
+                  value={gameplayPricing.clan?.joinCostBlocks ?? DEFAULT_CLAN_JOIN_COST_BLOCKS}
+                  onChange={(e) =>
+                    setGameplayPricing((prev) => ({
+                      ...prev,
+                      clan: {
+                        permitCostBlocks:
+                          prev.clan?.permitCostBlocks ?? DEFAULT_CLAN_PERMIT_COST_BLOCKS,
+                        permitCostCrystals:
+                          prev.clan?.permitCostCrystals ?? DEFAULT_CLAN_PERMIT_COST_CRYSTALS,
+                        joinCostBlocks: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                      },
+                    }))
+                  }
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* 8. MODO MEMORIA RAM + SERVIDOR OFICIAL (SIN PERSISTENCIA LOCAL INNECESARIA · ACTIVO POR DEFECTO) */}
+        <div
+          id="admin-section-ram-server-mode"
+          data-testid="admin-ram-server-mode-section"
+          className="scroll-mt-16 rounded-2xl bg-slate-900/95 border border-emerald-500/40 p-5 shadow-xl"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4 pb-2.5 border-b border-slate-800">
+            <div>
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-5 h-5 text-emerald-400" />
+                <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                  Modo Memoria RAM + Servidor Oficial (Eliminar Persistencia Local Innecesaria)
+                </h2>
+                <span className="rounded bg-emerald-500/20 border border-emerald-400/50 px-2 py-0.5 text-[0.68rem] font-extrabold text-emerald-200">
+                  Exclusivo Admin
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 mt-1">
+                Cuando está activo (por defecto <strong className="text-emerald-300">Activo</strong>):
+                elimina el guardado automático de estados del juego, movimientos, flotas, combates,
+                recursos, construcciones y respaldos locales en{' '}
+                <code className="text-cyan-300">localStorage</code> /{' '}
+                <code className="text-cyan-300">sessionStorage</code> /{' '}
+                <code className="text-cyan-300">IndexedDB</code>. Mantiene todos los estados
+                temporales y la interpolación a 60 FPS en <strong className="text-white">Memoria RAM</strong>{' '}
+                y utiliza exclusivamente el <strong className="text-white">Servidor como Fuente Oficial</strong>{' '}
+                (WebSocket para tiempo real + HTTP/API para compras y operaciones).
+              </p>
+            </div>
+
+            <span
+              data-testid="admin-ram-server-mode-status-badge"
+              className={`px-3 py-1 rounded-lg text-xs font-extrabold border ${
+                config?.ramServerOnlyModeEnabled !== false
+                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                  : 'bg-slate-800/80 border-slate-700 text-slate-300'
+              }`}
+            >
+              {config?.ramServerOnlyModeEnabled !== false
+                ? 'ACTIVO EN SERVIDOR (RAM + SERVIDOR OFICIAL · POR DEFECTO)'
+                : 'DESACTIVADO EN SERVIDOR'}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <button
+              type="button"
+              data-testid="admin-ram-server-mode-enable-btn"
+              onClick={() => setRamServerOnlyModeEnabled(true)}
+              className={`rounded-xl p-3.5 text-left border transition cursor-pointer ${
+                ramServerOnlyModeEnabled
+                  ? 'bg-emerald-500/20 border-emerald-400 text-white shadow-lg'
+                  : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-white'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-extrabold">
+                  Activo (Memoria RAM + Servidor como Fuente Oficial)
+                </span>
+                <span className="rounded bg-emerald-500/20 border border-emerald-400/40 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                  Por Defecto · Cero Escrituras en Render
+                </span>
+              </div>
+              <div className="text-xs text-slate-400 mt-1">
+                Purga respaldos locales innecesarios del navegador, ejecuta movimientos y 60 FPS en
+                RAM sin escrituras a localStorage y sincroniza todo con el servidor oficial.
+              </div>
+            </button>
+
+            <button
+              type="button"
+              data-testid="admin-ram-server-mode-disable-btn"
+              onClick={() => setRamServerOnlyModeEnabled(false)}
+              className={`rounded-xl p-3.5 text-left border transition cursor-pointer ${
+                !ramServerOnlyModeEnabled
+                  ? 'bg-slate-800/90 border-cyan-400 text-white shadow-lg'
+                  : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-slate-700 hover:text-white'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-sm font-extrabold">
+                  Desactivado (Permitir Respaldo Local Auxiliar)
+                </span>
+                <span className="rounded bg-slate-700/70 border border-slate-600 px-1.5 py-0.5 text-[10px] font-bold text-slate-200">
+                  Modo Legado
+                </span>
+              </div>
+              <div className="text-xs text-slate-400 mt-1">
+                Mantiene copias locales auxiliares en el navegador además de la persistencia del
+                servidor.
+              </div>
+            </button>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-slate-400">
+              Estado seleccionado para guardar:{' '}
+              <strong className={ramServerOnlyModeEnabled ? 'text-emerald-300' : 'text-slate-200'}>
+                {ramServerOnlyModeEnabled
+                  ? 'Activo (RAM + Servidor Oficial, Sin Persistencia Local Innecesaria)'
+                  : 'Desactivado (Con Respaldos Locales Auxiliares)'}
+              </strong>
+            </div>
+            <button
+              type="button"
+              data-testid="admin-save-ram-server-mode-btn"
+              disabled={savingBusy}
+              onClick={async () => {
+                if (!sessionToken) return;
+                setFeedbackMsg(null);
+                setErrorMsg(null);
+                setSavingBusy(true);
+                try {
+                  const res = await fetch('/api/admin/config', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${sessionToken}`,
+                    },
+                    body: JSON.stringify({
+                      ramServerOnlyModeEnabled,
+                    }),
+                  });
+                  const data = await res.json();
+                  if (!res.ok || !data.ok) {
+                    setErrorMsg(
+                      data.error ||
+                        'No se pudo guardar el Modo Memoria RAM + Servidor Oficial.'
+                    );
+                    return;
+                  }
+                  syncLocalEditorsFromConfig(data.config, adminUsername);
+                  setFeedbackMsg(
+                    data.config?.ramServerOnlyModeEnabled !== false
+                      ? 'Modo Memoria RAM + Servidor Oficial ACTIVADO. Se eliminó la persistencia local innecesaria en el navegador de los jugadores.'
+                      : 'Modo Memoria RAM + Servidor Oficial DESACTIVADO.'
+                  );
+                } catch (err) {
+                  setErrorMsg(
+                    (err as Error)?.message ||
+                      'Error al guardar el Modo Memoria RAM + Servidor Oficial.'
+                  );
+                } finally {
+                  setSavingBusy(false);
+                }
+              }}
+              className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 px-4 py-2 text-xs font-extrabold text-white cursor-pointer shadow-lg"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Guardar Modo RAM + Servidor Oficial ({ramServerOnlyModeEnabled ? 'Activar' : 'Desactivar'})
             </button>
           </div>
         </div>

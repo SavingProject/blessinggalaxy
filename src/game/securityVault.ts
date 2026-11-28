@@ -6,6 +6,7 @@ import {
   AdminBlockchainDashboardConfig,
   AdminBlockchainNetworkItem,
   AdminExchangeTokenItem,
+  AdminGameplayPricingConfig,
   AdminRenderFpsOption,
   BLESSING_CHAIN_ID,
   BLESSING_DEFAULT_RPC_URL,
@@ -14,23 +15,30 @@ import {
   DEFAULT_BLESS_NATIVE_TX_FEE,
   DEFAULT_BLESS_TOKEN_TX_FEE,
   DEFAULT_CHAIN_ICON_URLS,
+  DEFAULT_EXTERNAL_WALLET_ENABLED,
   DEFAULT_MIN_BLOCK_TO_TOKEN_SWAP,
   DEFAULT_MIN_TOKEN_TO_BLOCK_SWAP,
+  DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
+  DEFAULT_RENDER_2D_MODE_ENABLED,
   DEFAULT_TEST_MODE_BOT_DIFFICULTY,
   DEFAULT_TEST_MODE_ENABLED,
   DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED,
   EMPTY_PLAYER_AUTO_DELETE_DAYS,
   ensureValidBaseCrystalNodePosition,
   evaluateEmptyPlayerAutoPurgeStatus,
+  GALAXY_ZONE_COUNT,
   getActiveNetworkFromAdminConfig,
   getUserSelectableExchangeCatalog,
   InGameWalletWithdrawAsset,
   isValidAdminRenderFps,
   isValidAssetIconUri,
   normalizeAdminBlockchainConfig,
+  normalizeAdminGameplayPricingConfig,
   normalizeAdminRenderFps,
+  normalizeAdminZoneActivationOverrides,
   normalizePlayerMenuPreferences,
   normalizeTestModeBotDifficulty,
+  reconcileClansAndSyncAlliances,
   resolveUserExchangeSelection,
   syncCrystalBridgeWithBaseLevel,
   TestModeBotDifficulty,
@@ -2440,6 +2448,15 @@ export function restoreAllPlayersFromIndividualFiles(
       ) {
         currentInWorld.galacticJumps = record.account.galacticJumps;
       }
+      if (!currentInWorld.clanId && record.account.clanId) {
+        currentInWorld.clanId = record.account.clanId;
+      }
+      if (record.account.hasClanPermit) {
+        currentInWorld.hasClanPermit = true;
+      }
+      if (typeof record.account.authorizesClanBaseRestore === 'boolean') {
+        currentInWorld.authorizesClanBaseRestore = record.account.authorizesClanBaseRestore;
+      }
     }
 
     const player = world.players[playerId];
@@ -2924,6 +2941,12 @@ export function updateAdminBlockchainDashboardConfig(params: {
   testModeBotDifficulty?: TestModeBotDifficulty;
   renderFps?: AdminRenderFpsOption | number;
   wsShipDeltaOnlyEnabled?: boolean;
+  externalWalletEnabled?: boolean;
+  zoneActivationOverrides?: Record<string | number, boolean | null | undefined>;
+  setZoneActivationOverride?: { zoneId: number; active: boolean | null };
+  gameplayPricing?: Partial<AdminGameplayPricingConfig>;
+  ramServerOnlyModeEnabled?: boolean;
+  render2DModeEnabled?: boolean;
 }): {
   ok: boolean;
   config: AdminBlockchainDashboardConfig;
@@ -3421,6 +3444,76 @@ export function updateAdminBlockchainDashboardConfig(params: {
   } else if (typeof currentConfig.wsShipDeltaOnlyEnabled !== 'boolean') {
     currentConfig.wsShipDeltaOnlyEnabled = DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED;
   }
+  currentConfig.wsShipDeltaDefaultMigratedV2 = true;
+
+  if (typeof params.externalWalletEnabled === 'boolean') {
+    currentConfig.externalWalletEnabled = params.externalWalletEnabled;
+  } else if (typeof currentConfig.externalWalletEnabled !== 'boolean') {
+    currentConfig.externalWalletEnabled = DEFAULT_EXTERNAL_WALLET_ENABLED;
+  }
+
+  if (params.zoneActivationOverrides && typeof params.zoneActivationOverrides === 'object') {
+    currentConfig.zoneActivationOverrides = normalizeAdminZoneActivationOverrides(
+      params.zoneActivationOverrides
+    );
+  } else {
+    currentConfig.zoneActivationOverrides = normalizeAdminZoneActivationOverrides(
+      currentConfig.zoneActivationOverrides
+    );
+  }
+
+  if (
+    params.setZoneActivationOverride &&
+    typeof params.setZoneActivationOverride === 'object'
+  ) {
+    const zId = Math.floor(Number(params.setZoneActivationOverride.zoneId));
+    if (zId >= 1 && zId <= GALAXY_ZONE_COUNT) {
+      const nextOverrides = {
+        ...normalizeAdminZoneActivationOverrides(currentConfig.zoneActivationOverrides),
+      };
+      const act = params.setZoneActivationOverride.active;
+      if (act === true || act === false) {
+        nextOverrides[zId] = act;
+      } else {
+        delete nextOverrides[zId];
+      }
+      currentConfig.zoneActivationOverrides = nextOverrides;
+    }
+  }
+
+  if (params.gameplayPricing && typeof params.gameplayPricing === 'object') {
+    const prevPricing = normalizeAdminGameplayPricingConfig(currentConfig.gameplayPricing);
+    currentConfig.gameplayPricing = normalizeAdminGameplayPricingConfig({
+      baseUpgrade: {
+        ...prevPricing.baseUpgrade,
+        ...(params.gameplayPricing.baseUpgrade || {}),
+      },
+      superWeapons: {
+        ...prevPricing.superWeapons,
+        ...(params.gameplayPricing.superWeapons || {}),
+      },
+      clan: {
+        ...prevPricing.clan,
+        ...(params.gameplayPricing.clan || {}),
+      },
+    });
+  } else {
+    currentConfig.gameplayPricing = normalizeAdminGameplayPricingConfig(
+      currentConfig.gameplayPricing
+    );
+  }
+
+  if (typeof params.ramServerOnlyModeEnabled === 'boolean') {
+    currentConfig.ramServerOnlyModeEnabled = params.ramServerOnlyModeEnabled;
+  } else if (typeof currentConfig.ramServerOnlyModeEnabled !== 'boolean') {
+    currentConfig.ramServerOnlyModeEnabled = DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED;
+  }
+
+  if (typeof params.render2DModeEnabled === 'boolean') {
+    currentConfig.render2DModeEnabled = params.render2DModeEnabled;
+  } else if (typeof currentConfig.render2DModeEnabled !== 'boolean') {
+    currentConfig.render2DModeEnabled = DEFAULT_RENDER_2D_MODE_ENABLED;
+  }
 
   const finalNormalized = normalizeAdminBlockchainConfig(currentConfig);
   finalNormalized.updatedAt = Date.now();
@@ -3472,6 +3565,11 @@ export function getPublicActiveBlockchainConfig(
   testModeBotDifficulty: TestModeBotDifficulty;
   renderFps: AdminRenderFpsOption;
   wsShipDeltaOnlyEnabled: boolean;
+  externalWalletEnabled: boolean;
+  zoneActivationOverrides: Record<number, boolean | null>;
+  gameplayPricing: AdminGameplayPricingConfig;
+  ramServerOnlyModeEnabled: boolean;
+  render2DModeEnabled: boolean;
   networks: AdminBlockchainNetworkItem[];
   tokens: AdminExchangeTokenItem[];
   enabledNetworks: AdminBlockchainNetworkItem[];
@@ -3556,6 +3654,20 @@ export function getPublicActiveBlockchainConfig(
       typeof cfg.wsShipDeltaOnlyEnabled === 'boolean'
         ? cfg.wsShipDeltaOnlyEnabled
         : DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED,
+    externalWalletEnabled:
+      typeof cfg.externalWalletEnabled === 'boolean'
+        ? cfg.externalWalletEnabled
+        : DEFAULT_EXTERNAL_WALLET_ENABLED,
+    zoneActivationOverrides: normalizeAdminZoneActivationOverrides(cfg.zoneActivationOverrides),
+    gameplayPricing: normalizeAdminGameplayPricingConfig(cfg.gameplayPricing),
+    ramServerOnlyModeEnabled:
+      typeof cfg.ramServerOnlyModeEnabled === 'boolean'
+        ? cfg.ramServerOnlyModeEnabled
+        : DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
+    render2DModeEnabled:
+      typeof cfg.render2DModeEnabled === 'boolean'
+        ? cfg.render2DModeEnabled
+        : DEFAULT_RENDER_2D_MODE_ENABLED,
     networks: cfg.networks,
     tokens: cfg.tokens,
     enabledNetworks: catalog.enabledNetworks,
@@ -4058,6 +4170,16 @@ export function processEmptyPlayersWarningAndAutoPurge(params: {
       warnedPlayerIds.push(player.id);
       changed = true;
     }
+  }
+
+  if (deletedPlayerIds.length > 0 && Array.isArray(world.clans) && world.clans.length > 0) {
+    const clanRec = reconcileClansAndSyncAlliances({
+      clans: world.clans,
+      players: world.players,
+      nowMs,
+    });
+    world.clans = clanRec.clans;
+    changed = true;
   }
 
   return {

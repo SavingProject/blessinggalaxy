@@ -63,16 +63,23 @@ import {
   isAwayModeDomeActive,
   getAwayModeRemainingTime,
   applySmartShipDeltaPatches,
+  canUseGalacticJump,
   createInitialWorldStateSyncCoordinator,
   DEFAULT_GRAPHICS_QUALITY,
   evaluateCoordinatedWorldUpdate,
   GALACTIC_JUMP_MAX_SHIPS,
+  GALACTIC_JUMP_USE_CRYSTAL_COST,
+  getEffectiveSuperWeaponPricing,
   GraphicsQualityLevel,
   normalizeAdminRenderFps,
   normalizeGraphicsQuality,
   normalizePlayerMenuPreferences,
   PlayerMenuPreferences,
   WorldUpdateTransportSource,
+  CLAN_BASE_RESTORE_SHARE_RATIO,
+  computeUnobstructedFleetArrangement,
+  DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
+  getUnnecessaryLocalStorageKeysToPurge,
 } from './game/rules';
 import {
   createInitialGalaxyWorld,
@@ -489,6 +496,12 @@ export default function App() {
           version: GalaxyWorldState['version'];
           lastSavedAt: number;
           renderFps?: GalaxyWorldState['renderFps'];
+          render2DModeEnabled?: GalaxyWorldState['render2DModeEnabled'];
+          ramServerOnlyModeEnabled?: GalaxyWorldState['ramServerOnlyModeEnabled'];
+          externalWalletEnabled?: GalaxyWorldState['externalWalletEnabled'];
+          zoneActivationOverrides?: GalaxyWorldState['zoneActivationOverrides'];
+          gameplayPricing?: GalaxyWorldState['gameplayPricing'];
+          clans?: GalaxyWorldState['clans'];
           ships?: GalaxyWorldState['ships'];
           changedShips?: Array<Partial<ShipInstance> & { id: string }>;
           aliveShipIds?: string[];
@@ -641,6 +654,21 @@ export default function App() {
             typeof d.renderFps === 'number'
               ? normalizeAdminRenderFps(d.renderFps)
               : cur.renderFps,
+          render2DModeEnabled:
+            typeof d.render2DModeEnabled === 'boolean'
+              ? d.render2DModeEnabled
+              : cur.render2DModeEnabled,
+          ramServerOnlyModeEnabled:
+            typeof d.ramServerOnlyModeEnabled === 'boolean'
+              ? d.ramServerOnlyModeEnabled
+              : cur.ramServerOnlyModeEnabled,
+          externalWalletEnabled:
+            typeof d.externalWalletEnabled === 'boolean'
+              ? d.externalWalletEnabled
+              : cur.externalWalletEnabled,
+          zoneActivationOverrides: d.zoneActivationOverrides ?? cur.zoneActivationOverrides,
+          gameplayPricing: d.gameplayPricing ?? cur.gameplayPricing,
+          clans: Array.isArray(d.clans) ? d.clans : cur.clans,
           ships: updatedShips,
           recentCombatFX: mergedCombatFX,
           players: updatedPlayers,
@@ -668,9 +696,13 @@ export default function App() {
         const renderFpsChanged =
           typeof d.renderFps === 'number' &&
           normalizeAdminRenderFps(d.renderFps) !== normalizeAdminRenderFps(cur.renderFps);
+        const render2DModeChanged =
+          typeof d.render2DModeEnabled === 'boolean' &&
+          d.render2DModeEnabled !== Boolean(cur.render2DModeEnabled);
         const hasUrgentUiUpdate =
           Boolean(msg.immediateUiSync) ||
           renderFpsChanged ||
+          render2DModeChanged ||
           Array.isArray(d.chatMessages) ||
           Array.isArray(d.messages) ||
           Array.isArray(d.marketOrders);
@@ -864,29 +896,34 @@ export default function App() {
       try {
         let clientBackup: Record<string, unknown> | undefined = undefined;
         const cleanMetaMask = String(metamaskAddr || '').trim().toLowerCase();
-        try {
-          const normalizedUser = user.trim().toLowerCase();
-          const userSpecificRaw = normalizedUser
-            ? localStorage.getItem(`bless_galaxy_commander_backup_v2_${normalizedUser}`)
-            : null;
-          const mmSpecificRaw = cleanMetaMask
-            ? localStorage.getItem(`bless_galaxy_commander_backup_v2_${cleanMetaMask}`)
-            : null;
-          const fallbackRaw = localStorage.getItem('bless_galaxy_silent_backup_v1');
-          const candidateRaw = mmSpecificRaw || userSpecificRaw || fallbackRaw;
-          if (candidateRaw) {
-            const parsed = JSON.parse(candidateRaw);
-            if (
-              parsed?.playerSnapshot &&
-              (String(parsed.playerSnapshot.username || '').trim().toLowerCase() === normalizedUser ||
-                (cleanMetaMask &&
-                  String(parsed.playerSnapshot.metamaskAddress || '').trim().toLowerCase() === cleanMetaMask))
-            ) {
-              clientBackup = parsed;
+        const isRamServerOnly =
+          (worldRef.current?.ramServerOnlyModeEnabled ?? DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED) !==
+          false;
+        if (!isRamServerOnly) {
+          try {
+            const normalizedUser = user.trim().toLowerCase();
+            const userSpecificRaw = normalizedUser
+              ? localStorage.getItem(`bless_galaxy_commander_backup_v2_${normalizedUser}`)
+              : null;
+            const mmSpecificRaw = cleanMetaMask
+              ? localStorage.getItem(`bless_galaxy_commander_backup_v2_${cleanMetaMask}`)
+              : null;
+            const fallbackRaw = localStorage.getItem('bless_galaxy_silent_backup_v1');
+            const candidateRaw = mmSpecificRaw || userSpecificRaw || fallbackRaw;
+            if (candidateRaw) {
+              const parsed = JSON.parse(candidateRaw);
+              if (
+                parsed?.playerSnapshot &&
+                (String(parsed.playerSnapshot.username || '').trim().toLowerCase() === normalizedUser ||
+                  (cleanMetaMask &&
+                    String(parsed.playerSnapshot.metamaskAddress || '').trim().toLowerCase() === cleanMetaMask))
+              ) {
+                clientBackup = parsed;
+              }
             }
+          } catch {
+            // ignore localStorage read errors
           }
-        } catch {
-          // ignore localStorage read errors
         }
 
         let res = await fetch('/api/auth/login', {
@@ -1058,6 +1095,14 @@ export default function App() {
 
   const handleMetaMaskLogin = useCallback(async () => {
     setAuthError(null);
+    if (worldRef.current?.externalWalletEnabled === false) {
+      setAuthError(
+        lang === 'en'
+          ? 'External wallet (MetaMask) connection is currently disabled by the Admin.'
+          : 'La conexión a MetaMask u otra wallet externa está desactivada actualmente por el Admin.'
+      );
+      return;
+    }
     setIsMetaMaskLoggingIn(true);
     try {
       const eth = (window as unknown as { ethereum?: { request: (args: { method: string; params?: unknown[] }) => Promise<unknown> } }).ethereum;
@@ -1790,11 +1835,36 @@ export default function App() {
     [currentPlayerId, focusCameraOn, lang, showNotice]
   );
 
-  // Respaldo y guardado automático real, invisible, inteligente y sin lag en segundo plano
+  // Modo Memoria RAM + Servidor Oficial: elimina persistencia local innecesaria cuando está activo
+  const isRamServerOnlyMode =
+    (world.ramServerOnlyModeEnabled ?? DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED) !== false;
+
+  useEffect(() => {
+    if (!isRamServerOnlyMode) return;
+    try {
+      const allKeys: string[] = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (k) allKeys.push(k);
+      }
+      const keysToPurge = getUnnecessaryLocalStorageKeysToPurge(allKeys);
+      for (const key of keysToPurge) {
+        localStorage.removeItem(key);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [isRamServerOnlyMode]);
+
+  // Respaldo y guardado automático real, invisible, inteligente y sin lag en segundo plano (desactivado en Modo Memoria RAM + Servidor Oficial)
   const silentRestoreAttemptedRef = useRef(false);
   const forceImmediateBackupRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!currentPlayerId || currentPlayerId === '__ADMIN_OBSERVER__') return;
+    if (isRamServerOnlyMode) {
+      forceImmediateBackupRef.current = null;
+      return;
+    }
     let lastBackupSignature = '';
     let idleCallbackId: number | null = null;
     let fallbackTimeoutId: ReturnType<typeof setTimeout> | null = null;
@@ -1803,6 +1873,9 @@ export default function App() {
       try {
         const curWorld = worldRef.current;
         if (!curWorld) return;
+        if ((curWorld.ramServerOnlyModeEnabled ?? DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED) !== false) {
+          return;
+        }
         const playerObj = curWorld.players[currentPlayerId];
         if (!playerObj) return;
         const baseObj = playerObj.baseId
@@ -1952,10 +2025,11 @@ export default function App() {
       window.removeEventListener('pagehide', handleUnload);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [currentPlayerId]);
+  }, [currentPlayerId, isRamServerOnlyMode]);
 
-  // Recuperación silenciosa e invisible si el host se reinició o actualizó
+  // Recuperación silenciosa e invisible si el host se reinició o actualizó (desactivada en Modo Memoria RAM + Servidor Oficial)
   useEffect(() => {
+    if (isRamServerOnlyMode) return;
     if (!currentPlayerId || currentPlayer || silentRestoreAttemptedRef.current) return;
     try {
       const raw = localStorage.getItem('bless_galaxy_silent_backup_v1');
@@ -1993,7 +2067,7 @@ export default function App() {
     } catch {
       // ignore
     }
-  }, [currentPlayerId, currentPlayer, world.tickCount]);
+  }, [currentPlayerId, currentPlayer, isRamServerOnlyMode, world.tickCount]);
 
   const selectedBase = world.bases.find((b) => b.id === selectedBaseId) || null;
   const activeShipsList = worldRef.current?.ships || world.ships;
@@ -2055,16 +2129,39 @@ export default function App() {
 
   const triggerGalacticJumpMode = useCallback(() => {
     setDefensePlacementMode(null);
+    const curW = worldRef.current;
+    const pid = currentPlayerIdRef.current;
+    const pObj = pid && curW?.players ? curW.players[pid] : null;
+    const bObj = pObj?.baseId ? curW?.bases.find((b) => b.id === pObj.baseId) : null;
+    const effJump = getEffectiveSuperWeaponPricing('galactic_jump', curW?.gameplayPricing);
+    const useCrystals = effJump.useCostCrystals ?? GALACTIC_JUMP_USE_CRYSTAL_COST;
+    const useBlocks = effJump.useCostBlocks ?? 0;
+    const useCheck = canUseGalacticJump({
+      availableJumps: Math.max(0, Math.floor(Number(pObj?.galacticJumps ?? bObj?.galacticJumps ?? 0))),
+      playerCrystals: Number(pObj?.crystals ?? 0),
+      playerBlocks: Number(pObj?.blocks ?? 0),
+      useCostCrystals: useCrystals,
+      useCostBlocks: useBlocks,
+    });
+    if (!useCheck.allowed) {
+      showNotice(
+        lang === 'en'
+          ? useCheck.reasonEn || `Galactic Jump requires ${useCrystals} Crystal to use.`
+          : useCheck.reason || `Usar el Salto Galáctico consume ${useCrystals} de Crystal.`,
+        true
+      );
+      return;
+    }
     setCommandMode((prev) => {
       const next = prev === 'galactic_jump' ? null : 'galactic_jump';
       if (next === 'galactic_jump') {
         showNotice(
-          `Salto Galáctico activo: señala el punto de destino en el mapa para teletransportar en 3 segundos hasta ${GALACTIC_JUMP_MAX_SHIPS} naves seleccionadas.`
+          `Salto Galáctico activo (-${useCrystals} Crystal${useBlocks > 0 ? ` -${useBlocks} Block` : ''}): señala el punto de destino en el mapa para teletransportar en 3 segundos hasta ${GALACTIC_JUMP_MAX_SHIPS} naves seleccionadas.`
         );
       }
       return next;
     });
-  }, [showNotice]);
+  }, [lang, showNotice]);
 
   const playSelectedFleetTurbineSound = useCallback(
     (targetIds?: string[]) => {
@@ -2162,6 +2259,53 @@ export default function App() {
       ...(ids.length > 0 ? { shipIds: ids } : {}),
     });
   }, [currentPlayerId, getActiveSelectedWarshipIds, myBase, playSelectedFleetTurbineSound, sendAction]);
+
+  const triggerArrangeFleetOrder = useCallback(() => {
+    const ids = getActiveSelectedWarshipIds();
+    if (ids.length === 0) return;
+    setCommandMode(null);
+    setDefensePlacementMode(null);
+    playSelectedFleetTurbineSound(ids);
+
+    const cur = worldRef.current;
+    if (cur && currentPlayerId) {
+      const idSet = new Set(ids);
+      const fleetShips = cur.ships.filter(
+        (s) => s.ownerId === currentPlayerId && s.energy > 0 && idSet.has(s.id)
+      );
+      if (fleetShips.length > 0) {
+        const arranged = computeUnobstructedFleetArrangement({
+          ships: fleetShips.map((s) => ({
+            id: s.id,
+            x: s.x,
+            y: s.y,
+            typeId: s.typeId,
+            angle: s.angle,
+          })),
+        });
+        const arrangedMap = new Map(arranged.map((a) => [a.shipId, a]));
+        for (const s of fleetShips) {
+          const target = arrangedMap.get(s.id);
+          if (!target) continue;
+          s.order = 'move';
+          s.isDisengagingMove = true;
+          s.targetBaseId = null;
+          s.targetX = target.x;
+          s.targetY = target.y;
+          s.angle = target.angle;
+        }
+      }
+    }
+
+    sendAction('arrange_fleet', {
+      shipIds: ids,
+    });
+    showNotice(
+      lang === 'en'
+        ? 'Fleet arranged into unobstructed tactical formation.'
+        : 'Naves acomodadas en formación táctica para no obstruirse el paso ni la posición.'
+    );
+  }, [currentPlayerId, getActiveSelectedWarshipIds, lang, playSelectedFleetTurbineSound, sendAction, showNotice]);
 
   useEffect(() => {
     if (
@@ -2826,14 +2970,17 @@ export default function App() {
         onFlagPointSelected={handleFlagPointSelected}
         atomicPlasmaAimingMode={isAtomicPlasmaAiming}
         onSelectAtomicPlasmaCannon={() => {
-          const check = calculateAtomicPlasmaFireCrystalCost(currentPlayer?.crystals ?? 0);
+          const check = calculateAtomicPlasmaFireCrystalCost(
+            currentPlayer?.crystals ?? 0,
+            world.gameplayPricing
+          );
           if (!check.allowed) {
             showNotice(
               lang === 'en'
                 ? check.reasonEn ||
-                  `Atomic Plasma requires at least ${ATOMIC_PLASMA_FIRE_MIN_CRYSTALS.toLocaleString()} Crystal to fire.`
+                  `Atomic Plasma requires at least ${check.minCrystalsRequired.toLocaleString()} Crystal to fire.`
                 : check.reason ||
-                  `Atomic Plasma requiere un mínimo de ${ATOMIC_PLASMA_FIRE_MIN_CRYSTALS.toLocaleString()} Crystal para disparar.`,
+                  `Atomic Plasma requiere un mínimo de ${check.minCrystalsRequired.toLocaleString()} Crystal para disparar.`,
               true
             );
             return;
@@ -2847,21 +2994,24 @@ export default function App() {
           setIsAtomicPlasmaAiming(true);
           showNotice(
             lang === 'en'
-              ? `Atomic Plasma selected: click anywhere in your zone to fire (drains ${check.totalToConsume.toLocaleString()} Crystal / 80% while charging), or press Backspace / Cancel.`
-              : `Atomic Plasma seleccionado: haz clic en tu zona para disparar (consumirá ${check.totalToConsume.toLocaleString()} Crystal / 80% al cargar), o pulsa Cancelar [Backspace].`,
+              ? `Atomic Plasma selected: click anywhere in your zone to fire (drains ${check.totalToConsume.toLocaleString()} Crystal / ${check.consumePercent}% while charging), or press Backspace / Cancel.`
+              : `Atomic Plasma seleccionado: haz clic en tu zona para disparar (consumirá ${check.totalToConsume.toLocaleString()} Crystal / ${check.consumePercent}% al cargar), o pulsa Cancelar [Backspace].`,
             true
           );
         }}
         onAtomicPlasmaTargetSelected={(wx, wy) => {
-          const check = calculateAtomicPlasmaFireCrystalCost(currentPlayer?.crystals ?? 0);
+          const check = calculateAtomicPlasmaFireCrystalCost(
+            currentPlayer?.crystals ?? 0,
+            world.gameplayPricing
+          );
           setIsAtomicPlasmaAiming(false);
           if (!check.allowed) {
             showNotice(
               lang === 'en'
                 ? check.reasonEn ||
-                  `Atomic Plasma requires at least ${ATOMIC_PLASMA_FIRE_MIN_CRYSTALS.toLocaleString()} Crystal to fire.`
+                  `Atomic Plasma requires at least ${check.minCrystalsRequired.toLocaleString()} Crystal to fire.`
                 : check.reason ||
-                  `Atomic Plasma requiere un mínimo de ${ATOMIC_PLASMA_FIRE_MIN_CRYSTALS.toLocaleString()} Crystal para disparar.`,
+                  `Atomic Plasma requiere un mínimo de ${check.minCrystalsRequired.toLocaleString()} Crystal para disparar.`,
               true
             );
             return;
@@ -3085,13 +3235,17 @@ export default function App() {
                   <button
                     type="button"
                     data-testid="metamask-login-btn"
-                    disabled={isMetaMaskLoggingIn}
+                    disabled={isMetaMaskLoggingIn || world.externalWalletEnabled === false}
                     onClick={handleMetaMaskLogin}
-                    className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-b from-amber-300 via-orange-400 to-amber-600 hover:from-amber-200 hover:to-orange-500 text-slate-950 font-extrabold text-xs md:text-sm tracking-wide border-t border-t-white border-x border-x-amber-300 border-b-[3px] border-b-amber-950 shadow-md transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60"
+                    className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-b from-amber-300 via-orange-400 to-amber-600 hover:from-amber-200 hover:to-orange-500 text-slate-950 font-extrabold text-xs md:text-sm tracking-wide border-t border-t-white border-x border-x-amber-300 border-b-[3px] border-b-amber-950 shadow-md transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <span>🦊</span>
                     <span>
-                      {isMetaMaskLoggingIn
+                      {world.externalWalletEnabled === false
+                        ? lang === 'en'
+                          ? 'External Wallet (MetaMask) Disabled by Admin'
+                          : 'Conexión a MetaMask / Wallet Externa Desactivada por Admin'
+                        : isMetaMaskLoggingIn
                         ? lang === 'en'
                           ? 'Connecting MetaMask...'
                           : 'Conectando MetaMask...'
@@ -3101,7 +3255,11 @@ export default function App() {
                     </span>
                   </button>
                   <p className="mt-1.5 text-[11px] text-center text-slate-400 leading-snug">
-                    {lang === 'en'
+                    {world.externalWalletEnabled === false
+                      ? lang === 'en'
+                        ? 'External wallet connection is disabled by the Admin. Log in with your username and security password.'
+                        : 'La conexión a MetaMask u otra wallet externa fue desactivada por el Admin. Inicia sesión con tu usuario y clave.'
+                      : lang === 'en'
                       ? 'Dual access: log in with your MetaMask wallet address or with your username & password. You can set or change both anytime in Settings.'
                       : 'Acceso dual: entra con tu dirección de MetaMask o con tu usuario y clave. En Configuración podrás cambiar tu clave y poner usuario cuando quieras.'}
                   </p>
@@ -4099,7 +4257,6 @@ export default function App() {
                       )}
                     </div>
                     {selectedBase.isDestroyed &&
-                      selectedBase.ownerId === currentPlayer.id &&
                       (() => {
                         const rebuildSt = getDestroyedBaseReconstructionStatus({
                           isDestroyed: selectedBase.isDestroyed,
@@ -4108,6 +4265,23 @@ export default function App() {
                           rebuildCompletesAt: selectedBase.rebuildCompletesAt,
                           nowMs: Date.now(),
                         });
+                        const playerClan = (world.clans || []).find((c) =>
+                          c.memberIds.includes(currentPlayer.id)
+                        );
+                        const isClanOwnerForThisDestroyedBase = Boolean(
+                          playerClan &&
+                            playerClan.ownerId === currentPlayer.id &&
+                            selectedBase.ownerId &&
+                            playerClan.memberIds.includes(selectedBase.ownerId)
+                        );
+                        const clanAlreadyPaid50 = Boolean(selectedBase.clanRebuild50PaidByClanId);
+                        const halfCostBlocks = Math.round(
+                          BASE_REBUILD_COST_BLOCKS * CLAN_BASE_RESTORE_SHARE_RATIO
+                        );
+                        const ownerRemainingCostBlocks = clanAlreadyPaid50
+                          ? BASE_REBUILD_COST_BLOCKS - halfCostBlocks
+                          : BASE_REBUILD_COST_BLOCKS;
+
                         if (rebuildSt.isRebuilding) {
                           return (
                             <span
@@ -4118,17 +4292,46 @@ export default function App() {
                             </span>
                           );
                         }
+
                         return (
-                          <button
-                            type="button"
-                            data-testid="top-banner-rebuild-base-btn"
-                            onClick={() =>
-                              sendAction('rebuild_base', { baseId: selectedBase.id })
-                            }
-                            className="px-3 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold whitespace-nowrap cursor-pointer"
-                          >
-                            Reconstruir Base ({BASE_REBUILD_COST_BLOCKS.toLocaleString()} Block · 1h)
-                          </button>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {clanAlreadyPaid50 && (
+                              <span
+                                data-testid="banner-clan-restore-50-paid-badge"
+                                className="px-2.5 py-1 rounded bg-emerald-500/20 border border-emerald-400/60 text-emerald-200 font-bold whitespace-nowrap"
+                              >
+                                🛡 Clan aportó 50% ({halfCostBlocks.toLocaleString()} B)
+                              </span>
+                            )}
+                            {isClanOwnerForThisDestroyedBase && !clanAlreadyPaid50 && (
+                              <button
+                                type="button"
+                                data-testid="banner-clan-restore-50-base-btn"
+                                onClick={() =>
+                                  sendAction('clan_assist_rebuild_base', {
+                                    baseId: selectedBase.id,
+                                  })
+                                }
+                                className="px-3 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold whitespace-nowrap cursor-pointer shadow"
+                              >
+                                🛡 Restaurar 50% con el Clan ({halfCostBlocks.toLocaleString()} Block Equitativo)
+                              </button>
+                            )}
+                            {selectedBase.ownerId === currentPlayer.id && (
+                              <button
+                                type="button"
+                                data-testid="top-banner-rebuild-base-btn"
+                                onClick={() =>
+                                  sendAction('rebuild_base', { baseId: selectedBase.id })
+                                }
+                                className="px-3 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold whitespace-nowrap cursor-pointer"
+                              >
+                                {clanAlreadyPaid50
+                                  ? `Reconstruir Base (Tu 50%: ${ownerRemainingCostBlocks.toLocaleString()} Block · 1h)`
+                                  : `Reconstruir Base (${BASE_REBUILD_COST_BLOCKS.toLocaleString()} Block · 1h)`}
+                              </button>
+                            )}
+                          </div>
                         );
                       })()}
                     {(!selectedBase.ownerId || selectedBase.isAiFaction) &&
@@ -5211,24 +5414,51 @@ export default function App() {
                   <span className="text-[10px] opacity-90">(Base)</span>
                 </button>
 
-                {Math.max(0, Math.floor(currentPlayer?.galacticJumps ?? myBase?.galacticJumps ?? 0)) >= 1 && (
-                  <button
-                    type="button"
-                    data-testid="tactical-btn-galactic-jump"
-                    onClick={triggerGalacticJumpMode}
-                    title={`Salto Galáctico (3s · hasta ${GALACTIC_JUMP_MAX_SHIPS} naves · si seleccionas más de ${GALACTIC_JUMP_MAX_SHIPS} toma ${GALACTIC_JUMP_MAX_SHIPS} al azar)`}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer border-t border-b-[3px] ${
-                      commandMode === 'galactic_jump'
-                        ? 'bg-gradient-to-b from-fuchsia-400 via-sky-400 to-cyan-600 text-slate-950 border-t-white border-b-fuchsia-950 ring-2 ring-cyan-200 translate-y-[1px]'
-                        : 'bg-gradient-to-b from-cyan-500/95 via-sky-600/95 to-fuchsia-700/95 hover:from-cyan-400 hover:to-fuchsia-600 text-white border-t-cyan-200/70 border-b-fuchsia-950 shadow-[0_0_12px_rgba(56,189,248,0.45)]'
-                    }`}
-                  >
-                    <span>⚡ Salto G</span>
-                    <span className="px-1.5 py-0.2 rounded bg-slate-950/65 text-cyan-200 text-[10px] font-mono-num border border-cyan-300/35">
-                      {Math.max(0, Math.floor(currentPlayer?.galacticJumps ?? myBase?.galacticJumps ?? 0))}
-                    </span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  data-testid="tactical-btn-arrange-fleet"
+                  onClick={triggerArrangeFleetOrder}
+                  title={
+                    lang === 'en'
+                      ? 'Arrange selected ships so they do not obstruct each other'
+                      : 'Acomodar naves seleccionadas para que no se obstruyan el paso ni la posición'
+                  }
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-b from-amber-500/90 to-amber-700/90 hover:from-amber-400 hover:to-amber-600 text-slate-950 border-t border-t-amber-200/75 border-b-[3px] border-b-amber-950 text-xs font-extrabold transition-all whitespace-nowrap cursor-pointer"
+                >
+                  <span>✥ {lang === 'en' ? 'Arrange' : 'Acomodar'}</span>
+                </button>
+
+                {Math.max(0, Math.floor(currentPlayer?.galacticJumps ?? myBase?.galacticJumps ?? 0)) >= 1 &&
+                  (() => {
+                    const effJump = getEffectiveSuperWeaponPricing(
+                      'galactic_jump',
+                      world.gameplayPricing
+                    );
+                    const jumpUseCr =
+                      effJump.useCostCrystals ?? GALACTIC_JUMP_USE_CRYSTAL_COST;
+                    return (
+                      <button
+                        type="button"
+                        data-testid="tactical-btn-galactic-jump"
+                        onClick={triggerGalacticJumpMode}
+                        title={`Salto Galáctico (3s · consume ${jumpUseCr} Crystal · hasta ${GALACTIC_JUMP_MAX_SHIPS} naves · si seleccionas más de ${GALACTIC_JUMP_MAX_SHIPS} toma ${GALACTIC_JUMP_MAX_SHIPS} al azar)`}
+                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer border-t border-b-[3px] ${
+                          commandMode === 'galactic_jump'
+                            ? 'bg-gradient-to-b from-fuchsia-400 via-sky-400 to-cyan-600 text-slate-950 border-t-white border-b-fuchsia-950 ring-2 ring-cyan-200 translate-y-[1px]'
+                            : 'bg-gradient-to-b from-cyan-500/95 via-sky-600/95 to-fuchsia-700/95 hover:from-cyan-400 hover:to-fuchsia-600 text-white border-t-cyan-200/70 border-b-fuchsia-950 shadow-[0_0_12px_rgba(56,189,248,0.45)]'
+                        }`}
+                      >
+                        <span>⚡ Salto G</span>
+                        <span className="px-1.5 py-0.2 rounded bg-slate-950/65 text-cyan-200 text-[10px] font-mono-num border border-cyan-300/35">
+                          {Math.max(
+                            0,
+                            Math.floor(currentPlayer?.galacticJumps ?? myBase?.galacticJumps ?? 0)
+                          )}{' '}
+                          · {jumpUseCr} CR
+                        </span>
+                      </button>
+                    );
+                  })()}
               </div>
             )}
 
@@ -5238,7 +5468,8 @@ export default function App() {
               const apState = ap.atomicPlasmaState || 'ready_to_aim';
               const isEmerging = Date.now() < ap.emergenceEndsAt;
               const fireCrystalCheck = calculateAtomicPlasmaFireCrystalCost(
-                currentPlayer?.crystals ?? 0
+                currentPlayer?.crystals ?? 0,
+                world.gameplayPricing
               );
               if (isAtomicPlasmaAiming) {
                 return (
@@ -5250,8 +5481,8 @@ export default function App() {
                       <span className="inline-block w-3 h-3 rounded-full bg-rose-500 ring-2 ring-rose-200 animate-ping" />
                       <span>
                         {lang === 'en'
-                          ? `ATOMIC PLASMA TARGETING — Click to fire (-${fireCrystalCheck.totalToConsume.toLocaleString()} Crystal / ${Math.round(ATOMIC_PLASMA_FIRE_CRYSTAL_CONSUME_RATIO * 100)}% while charging)`
-                          : `MIRA ATOMIC PLASMA — Haz clic para disparar (-${fireCrystalCheck.totalToConsume.toLocaleString()} Crystal / ${Math.round(ATOMIC_PLASMA_FIRE_CRYSTAL_CONSUME_RATIO * 100)}% al cargar)`}
+                          ? `ATOMIC PLASMA TARGETING — Click to fire (-${fireCrystalCheck.totalToConsume.toLocaleString()} Crystal / ${fireCrystalCheck.consumePercent}% while charging)`
+                          : `MIRA ATOMIC PLASMA — Haz clic para disparar (-${fireCrystalCheck.totalToConsume.toLocaleString()} Crystal / ${fireCrystalCheck.consumePercent}% al cargar)`}
                       </span>
                     </div>
                     <button
@@ -5280,11 +5511,11 @@ export default function App() {
                           : '— Formándose (3s)...'
                         : !fireCrystalCheck.allowed
                         ? lang === 'en'
-                          ? `— Need ≥ ${ATOMIC_PLASMA_FIRE_MIN_CRYSTALS.toLocaleString()} Crystal`
-                          : `— Requiere ≥ ${ATOMIC_PLASMA_FIRE_MIN_CRYSTALS.toLocaleString()} Crystal`
+                          ? `— Need ≥ ${fireCrystalCheck.minCrystalsRequired.toLocaleString()} Crystal`
+                          : `— Requiere ≥ ${fireCrystalCheck.minCrystalsRequired.toLocaleString()} Crystal`
                         : lang === 'en'
-                        ? `— Ready (-${fireCrystalCheck.totalToConsume.toLocaleString()} Crystal / 80%)`
-                        : `— Listo (-${fireCrystalCheck.totalToConsume.toLocaleString()} Crystal / 80%)`}
+                        ? `— Ready (-${fireCrystalCheck.totalToConsume.toLocaleString()} Crystal / ${fireCrystalCheck.consumePercent}%)`
+                        : `— Listo (-${fireCrystalCheck.totalToConsume.toLocaleString()} Crystal / ${fireCrystalCheck.consumePercent}%)`}
                     </span>
                     <button
                       type="button"

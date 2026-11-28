@@ -254,12 +254,16 @@ import {
   simulateCrystalBridgeHarvestTick,
   syncCrystalBridgeWithBaseLevel,
   GALACTIC_JUMP_MAX_SHIPS,
+  GALACTIC_JUMP_MIN_BASE_LEVEL,
+  GALACTIC_JUMP_USE_CRYSTAL_COST,
+  GALACTIC_JUMP_USE_BLOCK_COST,
   GALACTIC_JUMP_DURATION_MS,
   GALACTIC_JUMP_APPEAR_EFFECT_DURATION_MS,
   GALACTIC_JUMP_UNIT_COST_BLOCKS,
   GALACTIC_JUMP_UNIT_COST_CRYSTALS,
   calculateGalacticJumpPurchaseCost,
   canPurchaseGalacticJumps,
+  canUseGalacticJump,
   selectShipsForGalacticJump,
   isShipInGalacticJumpTransit,
   computeGalacticJumpDestinations,
@@ -346,11 +350,34 @@ import {
   buildSmartShipDeltaPatch,
   CompactShipBroadcastSnapshot,
   DEFAULT_RENDER_FPS,
+  DEFAULT_EXTERNAL_WALLET_ENABLED,
   isValidAdminRenderFps,
   normalizeAdminRenderFps,
+  normalizeAdminZoneActivationOverrides,
+  normalizeAdminGameplayPricingConfig,
+  getEffectiveSuperWeaponPricing,
+  canActivateOrUseSuperWeapon,
   normalizePlayerMenuPreferences,
   PlayerMenuPreferences,
   SERVER_SIMULATION_TICK_INTERVAL_MS,
+  DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
+  DEFAULT_RENDER_2D_MODE_ENABLED,
+  CLAN_CREATE_MIN_BASE_LEVEL,
+  MAX_CLANS_PER_ZONE,
+  MAX_PLAYERS_PER_CLAN,
+  DEFAULT_CLAN_PERMIT_COST_BLOCKS,
+  DEFAULT_CLAN_PERMIT_COST_CRYSTALS,
+  DEFAULT_CLAN_JOIN_COST_BLOCKS,
+  CLAN_BASE_RESTORE_SHARE_RATIO,
+  GalaxyClan,
+  getEffectiveClanPricing,
+  canPurchaseClanPermit,
+  canCreateClan,
+  canJoinClan,
+  selectNextClanOwnerByWealth,
+  calculateClanEquitableBaseRestoreContributions,
+  reconcileClansAndSyncAlliances,
+  computeUnobstructedFleetArrangement,
 } from './src/game/rules';
 import {
   ActiveBaseSuperWeaponInstance,
@@ -1355,6 +1382,19 @@ function migrateAndNormalizeWorld(parsed: GalaxyWorldState): GalaxyWorldState {
 
   // Sincronizar Modo Prueba según la configuración del Admin (por defecto desactivado: sin bots en bases libres)
   const activeAdminCfg = getPublicActiveBlockchainConfig(DATA_DIR);
+  parsed.ramServerOnlyModeEnabled =
+    typeof activeAdminCfg.ramServerOnlyModeEnabled === 'boolean'
+      ? activeAdminCfg.ramServerOnlyModeEnabled
+      : DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED;
+  parsed.render2DModeEnabled =
+    typeof activeAdminCfg.render2DModeEnabled === 'boolean'
+      ? activeAdminCfg.render2DModeEnabled
+      : DEFAULT_RENDER_2D_MODE_ENABLED;
+  parsed.clans = reconcileClansAndSyncAlliances({
+    clans: Array.isArray(parsed.clans) ? parsed.clans : [],
+    players: parsed.players,
+    nowMs: loadNow,
+  }).clans;
   syncTestModeBotsOnWorld(
     parsed,
     Boolean(activeAdminCfg.testModeEnabled),
@@ -1390,6 +1430,27 @@ function loadOrCreateWorld(): GalaxyWorldState {
       const activeCfg = getPublicActiveBlockchainConfig(DATA_DIR);
       normalized.renderFps = normalizeAdminRenderFps(activeCfg.renderFps);
       normalized.wsShipDeltaOnlyEnabled = Boolean(activeCfg.wsShipDeltaOnlyEnabled);
+      normalized.externalWalletEnabled =
+        typeof activeCfg.externalWalletEnabled === 'boolean'
+          ? activeCfg.externalWalletEnabled
+          : DEFAULT_EXTERNAL_WALLET_ENABLED;
+      normalized.zoneActivationOverrides = normalizeAdminZoneActivationOverrides(
+        activeCfg.zoneActivationOverrides
+      );
+      normalized.gameplayPricing = normalizeAdminGameplayPricingConfig(activeCfg.gameplayPricing);
+      normalized.ramServerOnlyModeEnabled =
+        typeof activeCfg.ramServerOnlyModeEnabled === 'boolean'
+          ? activeCfg.ramServerOnlyModeEnabled
+          : DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED;
+      normalized.render2DModeEnabled =
+        typeof activeCfg.render2DModeEnabled === 'boolean'
+          ? activeCfg.render2DModeEnabled
+          : DEFAULT_RENDER_2D_MODE_ENABLED;
+      normalized.clans = reconcileClansAndSyncAlliances({
+        clans: Array.isArray(normalized.clans) ? normalized.clans : [],
+        players: normalized.players,
+        nowMs: Date.now(),
+      }).clans;
       syncTestModeBotsOnWorld(
         normalized,
         Boolean(activeCfg.testModeEnabled),
@@ -1408,6 +1469,27 @@ function loadOrCreateWorld(): GalaxyWorldState {
   const activeCfg = getPublicActiveBlockchainConfig(DATA_DIR);
   fresh.renderFps = normalizeAdminRenderFps(activeCfg.renderFps);
   fresh.wsShipDeltaOnlyEnabled = Boolean(activeCfg.wsShipDeltaOnlyEnabled);
+  fresh.externalWalletEnabled =
+    typeof activeCfg.externalWalletEnabled === 'boolean'
+      ? activeCfg.externalWalletEnabled
+      : DEFAULT_EXTERNAL_WALLET_ENABLED;
+  fresh.zoneActivationOverrides = normalizeAdminZoneActivationOverrides(
+    activeCfg.zoneActivationOverrides
+  );
+  fresh.gameplayPricing = normalizeAdminGameplayPricingConfig(activeCfg.gameplayPricing);
+  fresh.ramServerOnlyModeEnabled =
+    typeof activeCfg.ramServerOnlyModeEnabled === 'boolean'
+      ? activeCfg.ramServerOnlyModeEnabled
+      : DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED;
+  fresh.render2DModeEnabled =
+    typeof activeCfg.render2DModeEnabled === 'boolean'
+      ? activeCfg.render2DModeEnabled
+      : DEFAULT_RENDER_2D_MODE_ENABLED;
+  fresh.clans = reconcileClansAndSyncAlliances({
+    clans: Array.isArray(fresh.clans) ? fresh.clans : [],
+    players: fresh.players,
+    nowMs: Date.now(),
+  }).clans;
   syncTestModeBotsOnWorld(
     fresh,
     Boolean(activeCfg.testModeEnabled),
@@ -1731,6 +1813,9 @@ function releaseExpiredDestroyedBaseToFreePool(
   base.reservedForWaitlistPlayerId = null;
   base.reservedForWaitlistPlayerName = null;
   base.reservedForWaitlistExpiresAt = null;
+  base.clanRebuild50PaidByClanId = null;
+  base.clanRebuild50PaidAmountBlocks = 0;
+  base.clanRebuild50PaidAt = null;
   processWorldBaseWaitlistOnServer(targetWorld);
 }
 
@@ -1836,6 +1921,9 @@ function completeDestroyedBaseReconstructionOnWorld(
   base.destroyedAt = null;
   base.rebuildStartedAt = null;
   base.rebuildCompletesAt = null;
+  base.clanRebuild50PaidByClanId = null;
+  base.clanRebuild50PaidAmountBlocks = 0;
+  base.clanRebuild50PaidAt = null;
   base.level = Math.max(1, base.level);
   base.maxEnergy = getBaseMaxEnergy(base.level);
   base.energy = base.maxEnergy;
@@ -4097,11 +4185,11 @@ function simulateWorldTick(dtSec: number): void {
             botBase.level < botProfile.maxTargetBaseLevel &&
             !botBase.upgradeCompletesAt
           ) {
-            const upgCost = getBaseUpgradeCost(botBase.level);
+            const upgCost = getBaseUpgradeCost(botBase.level, world.gameplayPricing?.baseUpgrade);
             if (botPlayer.crystals >= upgCost.crystals) {
               botPlayer.crystals -= upgCost.crystals;
               botBase.storedCrystals = Math.max(0, botPlayer.crystals);
-              const durMs = getBaseUpgradeDurationMs(botBase.level);
+              const durMs = getBaseUpgradeDurationMs(botBase.level, world.gameplayPricing?.baseUpgrade);
               botBase.upgradeStartedAt = now;
               botBase.upgradeCompletesAt = now + durMs;
               botBase.upgradeTargetLevel = Math.min(MAX_BASE_LEVEL, botBase.level + 1);
@@ -7014,39 +7102,73 @@ function simulateWorldTick(dtSec: number): void {
 
         const spdB = Math.hypot(b.vx, b.vy);
         const aInTransit =
-          spdA > 28 || a.order === 'orbit_base' || a.order === 'patrol';
+          spdA > 24 || a.order === 'orbit_base' || a.order === 'patrol';
         const bInTransit =
-          spdB > 28 || b.order === 'orbit_base' || b.order === 'patrol';
+          spdB > 24 || b.order === 'orbit_base' || b.order === 'patrol';
+
+        const totalRad = radA + radB;
+        const shareA = radB / totalRad;
+        const shareB = radA / totalRad;
 
         if (aInTransit && bInTransit) {
           if (a.order !== 'orbit_base' || b.order !== 'orbit_base') {
-            const lateralGlide = Math.min(overlap * 0.12, 2.4);
+            const lateralGlide = Math.min(overlap * 0.22, 4.2);
+            const radialYield = Math.min(overlap * 0.18, 3.4);
             if (a.order !== 'orbit_base') {
-              a.x -= tx * lateralGlide * 0.5;
-              a.y -= ty * lateralGlide * 0.5;
+              a.x -= (tx * lateralGlide + nx * radialYield) * shareA;
+              a.y -= (ty * lateralGlide + ny * radialYield) * shareA;
             }
             if (b.order !== 'orbit_base') {
-              b.x += tx * lateralGlide * 0.5;
-              b.y += ty * lateralGlide * 0.5;
+              b.x += (tx * lateralGlide + nx * radialYield) * shareB;
+              b.y += (ty * lateralGlide + ny * radialYield) * shareB;
             }
           }
         } else if (aInTransit && !bInTransit) {
+          const lateralGlide = Math.min(overlap * 0.28, 4.8);
+          const radialYield = Math.min(overlap * 0.22, 3.8);
           if (a.order !== 'orbit_base') {
-            const lateralGlide = Math.min(overlap * 0.16, 2.8);
-            a.x += tx * lateralGlide;
-            a.y += ty * lateralGlide;
+            a.x += tx * lateralGlide * 0.65 - nx * radialYield * 0.5;
+            a.y += ty * lateralGlide * 0.65 - ny * radialYield * 0.5;
+          }
+          // Stationary ship b also gently accommodates to clear the lane for moving ship a
+          if (b.order !== 'orbit_base') {
+            const yieldBx = (nx * radialYield * 0.5 - tx * lateralGlide * 0.35) * shareB;
+            const yieldBy = (ny * radialYield * 0.5 - ty * lateralGlide * 0.35) * shareB;
+            b.x += yieldBx;
+            b.y += yieldBy;
+            if (
+              (b.order === 'move' || b.order === 'attack_move') &&
+              b.targetX !== null &&
+              b.targetY !== null
+            ) {
+              b.targetX += yieldBx;
+              b.targetY += yieldBy;
+            }
           }
         } else if (!aInTransit && bInTransit) {
+          const lateralGlide = Math.min(overlap * 0.28, 4.8);
+          const radialYield = Math.min(overlap * 0.22, 3.8);
           if (b.order !== 'orbit_base') {
-            const lateralGlide = Math.min(overlap * 0.16, 2.8);
-            b.x += tx * lateralGlide;
-            b.y += ty * lateralGlide;
+            b.x += tx * lateralGlide * 0.65 + nx * radialYield * 0.5;
+            b.y += ty * lateralGlide * 0.65 + ny * radialYield * 0.5;
+          }
+          // Stationary ship a also gently accommodates to clear the lane for moving ship b
+          if (a.order !== 'orbit_base') {
+            const yieldAx = (-nx * radialYield * 0.5 - tx * lateralGlide * 0.35) * shareA;
+            const yieldAy = (-ny * radialYield * 0.5 - ty * lateralGlide * 0.35) * shareA;
+            a.x += yieldAx;
+            a.y += yieldAy;
+            if (
+              (a.order === 'move' || a.order === 'attack_move') &&
+              a.targetX !== null &&
+              a.targetY !== null
+            ) {
+              a.targetX += yieldAx;
+              a.targetY += yieldAy;
+            }
           }
         } else {
-          const totalRad = radA + radB;
-          const shareA = radB / totalRad;
-          const shareB = radA / totalRad;
-          const push = Math.min(overlap * 0.24, 4.2);
+          const push = Math.min(overlap * 0.35, 6.0);
           const pushAx = nx * push * shareA;
           const pushAy = ny * push * shareA;
           const pushBx = nx * push * shareB;
@@ -8300,7 +8422,11 @@ async function startServer() {
   let cachedZoneSummaries: GalaxyZoneSummary[] = [];
   function getCachedZoneSummaries(nowMs = Date.now(), force = false): GalaxyZoneSummary[] {
     if (force || cachedZoneSummaries.length === 0 || nowMs - cachedZoneSummariesAt >= 1000) {
-      cachedZoneSummaries = buildGalaxyZoneSummaries(world.bases, nowMs);
+      cachedZoneSummaries = buildGalaxyZoneSummaries(
+        world.bases,
+        nowMs,
+        world.zoneActivationOverrides
+      );
       cachedZoneSummariesAt = nowMs;
     }
     return cachedZoneSummaries;
@@ -8328,11 +8454,15 @@ async function startServer() {
       requestedZoneId !== undefined && requestedZoneId !== null && requestedZoneId !== ''
         ? Number(requestedZoneId)
         : undefined;
-    // El Administrador en Modo Observador (__ADMIN_OBSERVER__) puede acceder y observar cualquiera de las 8 zonas (1..8) libremente sin base
+    // El Administrador en Modo Observador (__ADMIN_OBSERVER__) puede acceder y observar cualquiera de las 6 zonas (1..6) libremente sin base
     if (playerId === '__ADMIN_OBSERVER__') {
       return normalizeZoneId(parsedReqZone, 1);
     }
-    const openZoneIds = getOpenZoneIdsForBasePurchase(world.bases, Date.now());
+    const openZoneIds = getOpenZoneIdsForBasePurchase(
+      world.bases,
+      Date.now(),
+      world.zoneActivationOverrides
+    );
     const defaultOpenZone = openZoneIds[0] ?? 1;
     if (playerId && world.players[playerId]) {
       const p = world.players[playerId];
@@ -8415,6 +8545,21 @@ async function startServer() {
       activeZoneId: z,
       renderFps: normalizeAdminRenderFps(world.renderFps),
       wsShipDeltaOnlyEnabled: Boolean(world.wsShipDeltaOnlyEnabled),
+      externalWalletEnabled:
+        typeof world.externalWalletEnabled === 'boolean'
+          ? world.externalWalletEnabled
+          : DEFAULT_EXTERNAL_WALLET_ENABLED,
+      zoneActivationOverrides: normalizeAdminZoneActivationOverrides(world.zoneActivationOverrides),
+      gameplayPricing: normalizeAdminGameplayPricingConfig(world.gameplayPricing),
+      ramServerOnlyModeEnabled:
+        typeof world.ramServerOnlyModeEnabled === 'boolean'
+          ? world.ramServerOnlyModeEnabled
+          : DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
+      render2DModeEnabled:
+        typeof world.render2DModeEnabled === 'boolean'
+          ? world.render2DModeEnabled
+          : DEFAULT_RENDER_2D_MODE_ENABLED,
+      clans: (world.clans || []).filter((c) => normalizeZoneId(c.zoneId, 1) === z),
       zoneSummaries: getCachedZoneSummaries(nowMs, false),
       universalRankings: getCachedUniversalRankings(nowMs, false),
       bases: zoneBases,
@@ -8487,14 +8632,14 @@ async function startServer() {
     const bridgeSig = b.crystalBridge
       ? `${b.crystalBridge.level}:${Math.round(b.crystalBridge.energy)}:${b.crystalBridge.maxEnergy}:${b.crystalBridge.isDestroyed ? 1 : 0}:${b.crystalBridge.nanobotCount}:${b.crystalBridge.rebuiltAt || 0}`
       : '0';
-    return `${b.zoneId || 1}|${Math.round(b.x)}|${Math.round(b.y)}|${Math.round(b.crystalNode?.x || 0)}|${Math.round(b.crystalNode?.y || 0)}|${b.ownerId || ''}|${b.ownerName || ''}|${b.name}|${b.level}|${Math.round(b.energy)}|${b.maxEnergy}|${b.isDestroyed ? 1 : 0}|${b.destroyedAt || 0}|${b.rebuildCompletesAt || 0}|${b.upgradeCompletesAt || 0}|${Math.round(b.storedCrystals)}|${Math.round(b.crystalNode?.remaining || 0)}|${b.crystalNode?.depletedAt || 0}|${b.truceUntil || 0}|${b.awayModeUntil || 0}|${b.flagId || ''}|${b.flagShowOnShips ? 1 : 0}|${b.shipBuildQueue?.length || 0}|${b.defenseBuildQueue?.length || 0}|${b.superWeaponCooldownUntil || 0}|${b.galacticJumps || 0}|${b.reservedForWaitlistPlayerId || ''}|${b.reservedForWaitlistExpiresAt || 0}|${autoSwSig}|${bridgeSig}|${defSig}|${storedSw}|${activeSw}`;
+    return `${b.zoneId || 1}|${Math.round(b.x)}|${Math.round(b.y)}|${Math.round(b.crystalNode?.x || 0)}|${Math.round(b.crystalNode?.y || 0)}|${b.ownerId || ''}|${b.ownerName || ''}|${b.name}|${b.level}|${Math.round(b.energy)}|${b.maxEnergy}|${b.isDestroyed ? 1 : 0}|${b.destroyedAt || 0}|${b.rebuildCompletesAt || 0}|${b.clanRebuild50PaidByClanId || ''}:${b.clanRebuild50PaidAmountBlocks || 0}|${b.upgradeCompletesAt || 0}|${Math.round(b.storedCrystals)}|${Math.round(b.crystalNode?.remaining || 0)}|${b.crystalNode?.depletedAt || 0}|${b.truceUntil || 0}|${b.awayModeUntil || 0}|${b.flagId || ''}|${b.flagShowOnShips ? 1 : 0}|${b.shipBuildQueue?.length || 0}|${b.defenseBuildQueue?.length || 0}|${b.superWeaponCooldownUntil || 0}|${b.galacticJumps || 0}|${b.reservedForWaitlistPlayerId || ''}|${b.reservedForWaitlistExpiresAt || 0}|${autoSwSig}|${bridgeSig}|${defSig}|${storedSw}|${activeSw}`;
   }
 
   function getPlayerBroadcastSignature(p: PlayerAccount): string {
     const schedSig = p.awayModeScheduled
       ? `${p.awayModeScheduled.mode}:${p.awayModeScheduled.paidHours}:${p.awayModeScheduled.activateAt}`
       : '';
-    return `${p.username}|${Math.round(p.blocks)}|${Math.round(p.crystals)}|${p.baseId || ''}|${p.zoneId || 1}|${p.kills}|${p.destroyedUnitsCount || p.kills}|${p.basesConquered}|${p.battleScore || 0}|${p.truceUntil || 0}|${p.truceBroken ? 1 : 0}|${p.awayModeUntil || 0}|${p.awayModeFreeRemainingMs ?? AWAY_MODE_FREE_DAILY_DURATION_MS}|${p.awayModeFreePausesUsedToday || 0}|${p.lastPvpCombatAt || 0}|${schedSig}|${p.isOnline ? 1 : 0}|${p.autoReturnIdleShips ? 1 : 0}|${p.mainMenuPurchasedBlocks || 0}|${p.mainMenuPurchaseRateBlocksPerToken || 200}|${p.lastAtomicPlasmaPurchasedAt || 0}|${p.galacticJumps || 0}|${(p.unlockedCruiserPowers || []).join(',')}|${(p.alliedPlayerIds || []).join(',')}|${(p.declaredWarOnIds || []).join(',')}|${(p.pendingAllianceRequestsFrom || []).join(',')}|${p.emptyAccountWarningSent ? 1 : 0}|${p.menuPreferences?.updatedAt || 0}`;
+    return `${p.username}|${Math.round(p.blocks)}|${Math.round(p.crystals)}|${p.baseId || ''}|${p.zoneId || 1}|${p.clanId || ''}:${p.hasClanPermit ? 1 : 0}:${p.authorizesClanBaseRestore ? 1 : 0}|${p.kills}|${p.destroyedUnitsCount || p.kills}|${p.basesConquered}|${p.battleScore || 0}|${p.truceUntil || 0}|${p.truceBroken ? 1 : 0}|${p.awayModeUntil || 0}|${p.awayModeFreeRemainingMs ?? AWAY_MODE_FREE_DAILY_DURATION_MS}|${p.awayModeFreePausesUsedToday || 0}|${p.lastPvpCombatAt || 0}|${schedSig}|${p.isOnline ? 1 : 0}|${p.autoReturnIdleShips ? 1 : 0}|${p.mainMenuPurchasedBlocks || 0}|${p.mainMenuPurchaseRateBlocksPerToken || 200}|${p.lastAtomicPlasmaPurchasedAt || 0}|${p.galacticJumps || 0}|${(p.unlockedCruiserPowers || []).join(',')}|${(p.alliedPlayerIds || []).join(',')}|${(p.declaredWarOnIds || []).join(',')}|${(p.pendingAllianceRequestsFrom || []).join(',')}|${p.emptyAccountWarningSent ? 1 : 0}|${p.menuPreferences?.updatedAt || 0}`;
   }
 
   function getMessagesBroadcastSignature(msgs: GalaxyMessage[] | undefined): string {
@@ -8832,7 +8977,26 @@ async function startServer() {
           }
         : {}),
       ...(includeZoneMeta
-        ? { zoneSummaries: getCachedZoneSummaries(nowMs, forceImmediateMeta) }
+        ? {
+            zoneSummaries: getCachedZoneSummaries(nowMs, forceImmediateMeta),
+            externalWalletEnabled:
+              typeof world.externalWalletEnabled === 'boolean'
+                ? world.externalWalletEnabled
+                : DEFAULT_EXTERNAL_WALLET_ENABLED,
+            ramServerOnlyModeEnabled:
+              typeof world.ramServerOnlyModeEnabled === 'boolean'
+                ? world.ramServerOnlyModeEnabled
+                : DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
+            render2DModeEnabled:
+              typeof world.render2DModeEnabled === 'boolean'
+                ? world.render2DModeEnabled
+                : DEFAULT_RENDER_2D_MODE_ENABLED,
+            zoneActivationOverrides: normalizeAdminZoneActivationOverrides(
+              world.zoneActivationOverrides
+            ),
+            gameplayPricing: normalizeAdminGameplayPricingConfig(world.gameplayPricing),
+            clans: (world.clans || []).filter((c) => normalizeZoneId(c.zoneId, 1) === z),
+          }
         : {}),
       ...(includeUniversalRankings
         ? { universalRankings: getCachedUniversalRankings(nowMs, false) }
@@ -9168,6 +9332,16 @@ async function startServer() {
     targetPlayerId?: string,
     passHashOverride?: string
   ): { restored: boolean; player: PlayerAccount | null } {
+    const isRamServerOnly =
+      typeof world.ramServerOnlyModeEnabled === 'boolean'
+        ? world.ramServerOnlyModeEnabled
+        : DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED;
+    if (isRamServerOnly) {
+      return {
+        restored: false,
+        player: targetPlayerId ? world.players[targetPlayerId] || null : null,
+      };
+    }
     if (!backup || !backup.playerSnapshot || typeof backup.playerSnapshot !== 'object') {
       return { restored: false, player: null };
     }
@@ -9570,6 +9744,18 @@ async function startServer() {
     const cleanPass = String(password || '').trim();
     const cleanMetaMask = String(metamaskAddress || '').trim().toLowerCase();
     const hasValidMetaMask = /^0x[a-f0-9]{40}$/i.test(cleanMetaMask);
+    const isExternalWalletAllowed =
+      typeof world.externalWalletEnabled === 'boolean'
+        ? world.externalWalletEnabled
+        : DEFAULT_EXTERNAL_WALLET_ENABLED;
+
+    if (hasValidMetaMask && !isExternalWalletAllowed) {
+      res.status(403).json({
+        error:
+          'El administrador ha desactivado la conexión a MetaMask u otra wallet externa. Inicia sesión con usuario y clave y usa tu dirección interna del juego.',
+      });
+      return;
+    }
 
     if (!hasValidMetaMask) {
       if (!cleanName || cleanName.length < 2) {
@@ -10075,8 +10261,15 @@ async function startServer() {
       tokenId: requestedTokenId,
     });
 
+    const externalWalletEnabled =
+      typeof activeBc.externalWalletEnabled === 'boolean'
+        ? activeBc.externalWalletEnabled
+        : DEFAULT_EXTERNAL_WALLET_ENABLED;
+
     const inferredWalletMode: 'external' | 'ingame' | null = player
-      ? player.walletMode === 'external'
+      ? !externalWalletEnabled
+        ? 'ingame'
+        : player.walletMode === 'external'
         ? 'external'
         : player.walletMode === 'ingame'
         ? 'ingame'
@@ -10086,7 +10279,10 @@ async function startServer() {
         ? 'external'
         : null
       : null;
-    const modeStates = getExchangeWalletModeButtonStates(inferredWalletMode);
+    const modeStates = getExchangeWalletModeButtonStates(
+      inferredWalletMode,
+      externalWalletEnabled
+    );
 
     let inGameWalletAddress: string | null = inGameCreds?.address || null;
     let nativeBlessBalance = 0;
@@ -10164,6 +10360,7 @@ async function startServer() {
       blockchainConfig: activeBc,
       commonPoolAddress: systemBlessingPoolWallet.address,
       walletMode: inferredWalletMode,
+      externalWalletEnabled,
       canConnectExternalWallet: modeStates.canConnectExternalWallet,
       canCreateInGameWallet: modeStates.canCreateInGameWallet,
       boundWalletAddress: activeAddress,
@@ -10301,6 +10498,12 @@ async function startServer() {
         testModeBotDifficulty,
         renderFps,
         wsShipDeltaOnlyEnabled,
+        externalWalletEnabled,
+        ramServerOnlyModeEnabled,
+        render2DModeEnabled,
+        zoneActivationOverrides,
+        setZoneActivationOverride,
+        gameplayPricing,
         upsertNetwork,
         deleteNetworkId,
         toggleNetworkEnabled,
@@ -10333,6 +10536,22 @@ async function startServer() {
           typeof renderFps !== 'undefined' ? Number(renderFps) : undefined,
         wsShipDeltaOnlyEnabled:
           typeof wsShipDeltaOnlyEnabled === 'boolean' ? wsShipDeltaOnlyEnabled : undefined,
+        externalWalletEnabled:
+          typeof externalWalletEnabled === 'boolean' ? externalWalletEnabled : undefined,
+        ramServerOnlyModeEnabled:
+          typeof ramServerOnlyModeEnabled === 'boolean' ? ramServerOnlyModeEnabled : undefined,
+        render2DModeEnabled:
+          typeof render2DModeEnabled === 'boolean' ? render2DModeEnabled : undefined,
+        zoneActivationOverrides:
+          zoneActivationOverrides && typeof zoneActivationOverrides === 'object'
+            ? zoneActivationOverrides
+            : undefined,
+        setZoneActivationOverride:
+          setZoneActivationOverride && typeof setZoneActivationOverride === 'object'
+            ? setZoneActivationOverride
+            : undefined,
+        gameplayPricing:
+          gameplayPricing && typeof gameplayPricing === 'object' ? gameplayPricing : undefined,
         upsertNetwork,
         deleteNetworkId,
         toggleNetworkEnabled,
@@ -10358,6 +10577,38 @@ async function startServer() {
       if (wsShipDeltaOnlyChanged) {
         lastBroadcastShipSnap.clear();
       }
+      const nextExternalWalletEnabled =
+        typeof updated.config?.externalWalletEnabled === 'boolean'
+          ? updated.config.externalWalletEnabled
+          : DEFAULT_EXTERNAL_WALLET_ENABLED;
+      const externalWalletChanged = world.externalWalletEnabled !== nextExternalWalletEnabled;
+      world.externalWalletEnabled = nextExternalWalletEnabled;
+      if (!nextExternalWalletEnabled) {
+        for (const p of Object.values(world.players)) {
+          if (p.walletMode === 'external') {
+            p.walletMode = 'ingame';
+          }
+        }
+      }
+      const nextRamServerOnly =
+        typeof updated.config?.ramServerOnlyModeEnabled === 'boolean'
+          ? updated.config.ramServerOnlyModeEnabled
+          : DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED;
+      const ramServerOnlyChanged = world.ramServerOnlyModeEnabled !== nextRamServerOnly;
+      world.ramServerOnlyModeEnabled = nextRamServerOnly;
+      const nextRender2DMode =
+        typeof updated.config?.render2DModeEnabled === 'boolean'
+          ? updated.config.render2DModeEnabled
+          : DEFAULT_RENDER_2D_MODE_ENABLED;
+      const render2DModeChanged = Boolean(world.render2DModeEnabled) !== nextRender2DMode;
+      world.render2DModeEnabled = nextRender2DMode;
+      world.zoneActivationOverrides = normalizeAdminZoneActivationOverrides(
+        updated.config?.zoneActivationOverrides
+      );
+      world.gameplayPricing = normalizeAdminGameplayPricingConfig(
+        updated.config?.gameplayPricing
+      );
+      getCachedZoneSummaries(Date.now(), true);
       // Sincronizar en vivo los bots del Modo Prueba en todas las bases libres
       const botsChanged = syncTestModeBotsOnWorld(
         world,
@@ -10365,7 +10616,17 @@ async function startServer() {
         updated.config?.testModeBotDifficulty || 'medium',
         Date.now()
       );
-      if (botsChanged || renderFpsChanged || wsShipDeltaOnlyChanged) {
+      if (
+        botsChanged ||
+        renderFpsChanged ||
+        wsShipDeltaOnlyChanged ||
+        externalWalletChanged ||
+        ramServerOnlyChanged ||
+        render2DModeChanged ||
+        typeof zoneActivationOverrides !== 'undefined' ||
+        typeof setZoneActivationOverride !== 'undefined' ||
+        typeof gameplayPricing !== 'undefined'
+      ) {
         saveWorldToDisk(world);
         broadcastStateSnapshot(true);
       }
@@ -10374,7 +10635,8 @@ async function startServer() {
         config: updated.config,
         gameWalletAddress: systemBlessingPoolWallet.address,
         publicBlockchainConfig: getPublicActiveBlockchainConfig(DATA_DIR),
-        message: 'Configuración de red blockchain, token, FPS de renderizado, sincronización delta WebSocket y Modo Prueba guardada cifrada en disco.',
+        zoneSummaries: getCachedZoneSummaries(Date.now(), true),
+        message: 'Configuración de red blockchain, token, FPS de renderizado, sincronización delta WebSocket, modo memoria RAM + servidor oficial, wallet externa, zonas y precios guardada cifrada en disco.',
       });
     } catch (err) {
       res.status(400).json({
@@ -10423,6 +10685,17 @@ async function startServer() {
     const player = world.players[String(playerId || '')];
     if (!player) {
       res.status(404).json({ error: 'Sesión de comandante no encontrada.' });
+      return;
+    }
+    const isExternalWalletAllowed =
+      typeof world.externalWalletEnabled === 'boolean'
+        ? world.externalWalletEnabled
+        : DEFAULT_EXTERNAL_WALLET_ENABLED;
+    if (!isExternalWalletAllowed) {
+      res.status(403).json({
+        error:
+          'El administrador ha desactivado la conexión a MetaMask u otra wallet externa. Utiliza tu dirección interna del juego.',
+      });
       return;
     }
     const cleanAddr = String(walletAddress || '').trim();
@@ -10575,6 +10848,17 @@ async function startServer() {
       }
 
       // Modo 'external'
+      const isExternalWalletAllowed =
+        typeof world.externalWalletEnabled === 'boolean'
+          ? world.externalWalletEnabled
+          : DEFAULT_EXTERNAL_WALLET_ENABLED;
+      if (!isExternalWalletAllowed) {
+        res.status(403).json({
+          error:
+            'El administrador ha desactivado la conexión a MetaMask u otra wallet externa. Utiliza tu dirección interna del juego.',
+        });
+        return;
+      }
       let targetExternal = getDecryptedPlayerWalletAddress(player, DATA_DIR);
       if (typeof walletAddress === 'string' && isValidEvmAddress(walletAddress.trim())) {
         const candidate = walletAddress.trim();
@@ -10731,6 +11015,7 @@ async function startServer() {
 
       const swapCheck = canExecuteExchangeSwap({
         walletMode: effectiveMode,
+        externalWalletEnabled: activeBc.externalWalletEnabled,
         isValidAmount: true,
         nativeBlessBalance: balances.nativeBlessBalance,
         wblessBalance: balances.wblessBalance,
@@ -11240,6 +11525,17 @@ async function startServer() {
         res.status(404).json({ error: 'Comandante no encontrado.' });
         return;
       }
+      const isExternalWalletAllowed =
+        typeof world.externalWalletEnabled === 'boolean'
+          ? world.externalWalletEnabled
+          : DEFAULT_EXTERNAL_WALLET_ENABLED;
+      if (!isExternalWalletAllowed) {
+        res.status(403).json({
+          error:
+            'El administrador ha desactivado la conexión a MetaMask u otra wallet externa. Utiliza tu dirección interna del juego.',
+        });
+        return;
+      }
       const cleanAddr = String(walletAddress || '').trim();
       if (!isValidEvmAddress(cleanAddr)) {
         res.status(400).json({ error: 'Debes conectar tu wallet MetaMask antes de comprar Block.' });
@@ -11376,6 +11672,17 @@ async function startServer() {
       const player = world.players[String(playerId || '')];
       if (!player) {
         res.status(404).json({ error: 'Comandante no encontrado.' });
+        return;
+      }
+      const isExternalWalletAllowed =
+        typeof world.externalWalletEnabled === 'boolean'
+          ? world.externalWalletEnabled
+          : DEFAULT_EXTERNAL_WALLET_ENABLED;
+      if (!isExternalWalletAllowed) {
+        res.status(403).json({
+          error:
+            'El administrador ha desactivado la conexión a MetaMask u otra wallet externa. Utiliza tu dirección interna del juego.',
+        });
         return;
       }
       const cleanAddr = String(walletAddress || '').trim();
@@ -11666,7 +11973,8 @@ async function startServer() {
             const zonePurchaseCheck = canPurchaseBaseInZone(
               world.bases,
               getBaseZoneId(targetBase),
-              Date.now()
+              Date.now(),
+              world.zoneActivationOverrides
             );
             if (!zonePurchaseCheck.allowed) {
               res.status(400).json({
@@ -11771,13 +12079,30 @@ async function startServer() {
             });
             return;
           }
-          if (player.blocks < BASE_REBUILD_COST_BLOCKS) {
+          const hasClan50Support = Boolean(base.clanRebuild50PaidByClanId);
+          const clanPaidBlocks = hasClan50Support
+            ? Math.max(
+                0,
+                Math.min(
+                  BASE_REBUILD_COST_BLOCKS,
+                  Math.floor(base.clanRebuild50PaidAmountBlocks || Math.round(BASE_REBUILD_COST_BLOCKS * 0.5))
+                )
+              )
+            : 0;
+          const requiredOwnerBlocks = Math.max(0, BASE_REBUILD_COST_BLOCKS - clanPaidBlocks);
+
+          if (player.blocks < requiredOwnerBlocks) {
             res.status(400).json({
-              error: `Necesitas ${BASE_REBUILD_COST_BLOCKS.toLocaleString()} Block para reconstruir tu Base Estelar destruida.`,
+              error: hasClan50Support
+                ? `Tu Clan ya restauró el 50% (${clanPaidBlocks.toLocaleString()} Block). Necesitas ${requiredOwnerBlocks.toLocaleString()} Block para cubrir tu 50% restante y reconstruir tu Base Estelar.`
+                : `Necesitas ${BASE_REBUILD_COST_BLOCKS.toLocaleString()} Block para reconstruir tu Base Estelar destruida (o que el dueño de tu Clan restaure el 50% primero).`,
             });
             return;
           }
-          player.blocks -= BASE_REBUILD_COST_BLOCKS;
+          player.blocks -= requiredOwnerBlocks;
+          base.clanRebuild50PaidByClanId = null;
+          base.clanRebuild50PaidAmountBlocks = 0;
+          base.clanRebuild50PaidAt = null;
           base.rebuildStartedAt = now;
           base.rebuildCompletesAt = now + BASE_REBUILD_RECOVERY_DURATION_MS;
           world.ships = world.ships.filter((s) => s.baseId !== base.id);
@@ -11785,7 +12110,9 @@ async function startServer() {
           broadcastStateSnapshot(true);
           res.json({
             ok: true,
-            message: `Reconstrucción pagada (-${BASE_REBUILD_COST_BLOCKS.toLocaleString()} Block). Tu Base Estelar ${base.name} se recuperará en 1 hora con 1 Recolector, 1 defensa al azar, 1 nave de batalla al azar y 2 días de Campo de Tregua.`,
+            message: hasClan50Support
+              ? `¡Reconstrucción con apoyo de Clan completada! Pagaste tu 50% (-${requiredOwnerBlocks.toLocaleString()} Block) sumado al 50% aportado por tu Clan (${clanPaidBlocks.toLocaleString()} Block). Tu Base Estelar ${base.name} se recuperará en 1 hora con 1 Recolector, 1 defensa al azar, 1 nave de batalla al azar y 2 días de Campo de Tregua.`
+              : `Reconstrucción pagada (-${BASE_REBUILD_COST_BLOCKS.toLocaleString()} Block). Tu Base Estelar ${base.name} se recuperará en 1 hora con 1 Recolector, 1 defensa al azar, 1 nave de batalla al azar y 2 días de Campo de Tregua.`,
           });
           return;
         }
@@ -11910,7 +12237,7 @@ async function startServer() {
             });
             return;
           }
-          const cost = getBaseUpgradeCost(base.level);
+          const cost = getBaseUpgradeCost(base.level, world.gameplayPricing?.baseUpgrade);
           if (player.crystals < cost.crystals || player.blocks < cost.blocks) {
             res.status(400).json({
               error: `Requiere ${cost.crystals} Cristales Energéticos y ${cost.blocks} Block.`,
@@ -11919,7 +12246,8 @@ async function startServer() {
           }
           player.crystals -= cost.crystals;
           player.blocks -= cost.blocks;
-          const durationMs = getBaseUpgradeDurationMs(base.level); // 2 horas (7,200,000 ms)
+          const durationMs = getBaseUpgradeDurationMs(base.level, world.gameplayPricing?.baseUpgrade);
+          const durationText = formatUpgradeCountdown(durationMs);
           const targetLevel = base.level + 1;
           base.upgradeStartedAt = nowTs;
           base.upgradeCompletesAt = nowTs + durationMs;
@@ -11929,7 +12257,7 @@ async function startServer() {
           broadcastStateSnapshot(true);
           res.json({
             ok: true,
-            message: `Evolución de Base Estelar a Nivel ${targetLevel} iniciada (Tiempo de mejora: 2 horas · Al completarse: ${nextCaps.maxShips} naves, ${nextCaps.maxDefenses} defensas, ${nextCaps.maxHarvesters} recolectores, Rango ${nextCaps.maxDefenseRadius} u).`,
+            message: `Evolución de Base Estelar a Nivel ${targetLevel} iniciada (Tiempo de mejora: ${durationText} · Al completarse: ${nextCaps.maxShips} naves, ${nextCaps.maxDefenses} defensas, ${nextCaps.maxHarvesters} recolectores, Rango ${nextCaps.maxDefenseRadius} u).`,
           });
           return;
         }
@@ -12203,7 +12531,12 @@ async function startServer() {
             }
           }
           const targetZoneId = normalizeZoneId(payload?.zoneId, 1);
-          const zoneOpenCheck = canPurchaseBaseInZone(world.bases, targetZoneId, Date.now());
+          const zoneOpenCheck = canPurchaseBaseInZone(
+            world.bases,
+            targetZoneId,
+            Date.now(),
+            world.zoneActivationOverrides
+          );
           if (!zoneOpenCheck.allowed) {
             res.status(400).json({
               error:
@@ -14853,12 +15186,21 @@ async function startServer() {
           const base = player.baseId
             ? world.bases.find((b) => b.id === player.baseId && b.ownerId === player.id) || null
             : null;
+          const jumpPricing = getEffectiveSuperWeaponPricing(
+            'galactic_jump',
+            world.gameplayPricing
+          );
           const check = canPurchaseGalacticJumps({
             hasBase: Boolean(base),
             baseIsDestroyed: Boolean(base?.isDestroyed),
+            baseLevel: base?.level ?? 0,
             quantity: requestedQty,
             playerBlocks: player.blocks,
             playerCrystals: player.crystals,
+            customUnitCosts: {
+              costBlocks: jumpPricing.costBlocks,
+              costCrystals: jumpPricing.costCrystals,
+            },
           });
           if (!check.allowed || !base) {
             res.status(400).json({
@@ -14881,7 +15223,7 @@ async function startServer() {
           res.json({
             ok: true,
             galacticJumps: nextJumps,
-            message: `⚡ ¡Has adquirido ${check.quantity} Salto(s) Galáctico(s)! Ahora dispones de ${nextJumps} Salto(s) G (cada salto teletransporta hasta ${GALACTIC_JUMP_MAX_SHIPS} naves seleccionadas en 3 segundos).`,
+            message: `⚡ ¡Has adquirido ${check.quantity} Salto(s) Galáctico(s)! Ahora dispones de ${nextJumps} Salto(s) G (cada salto teletransporta hasta ${GALACTIC_JUMP_MAX_SHIPS} naves seleccionadas en 3 segundos y consume ${jumpPricing.useCostCrystals.toLocaleString()} Crystal al usarse).`,
           });
           return;
         }
@@ -14895,9 +15237,22 @@ async function startServer() {
             0,
             Math.floor(Number(player.galacticJumps ?? base?.galacticJumps ?? 0))
           );
-          if (availableJumps < 1) {
+          const jumpPricing = getEffectiveSuperWeaponPricing(
+            'galactic_jump',
+            world.gameplayPricing
+          );
+          const jumpUseCheck = canUseGalacticJump({
+            availableJumps,
+            playerCrystals: player.crystals,
+            playerBlocks: player.blocks,
+            useCostCrystals: jumpPricing.useCostCrystals,
+            useCostBlocks: jumpPricing.useCostBlocks,
+          });
+          if (!jumpUseCheck.allowed) {
             res.status(400).json({
-              error: 'No tienes Saltos Galácticos disponibles. Adquiere Saltos en la sección de Super Armas.',
+              error:
+                jumpUseCheck.reason ||
+                'No cumples los requisitos para ejecutar el Salto Galáctico.',
             });
             return;
           }
@@ -14976,9 +15331,17 @@ async function startServer() {
 
           const nextJumps = Math.max(0, availableJumps - 1);
           player.galacticJumps = nextJumps;
+          if (jumpUseCheck.costBlocks > 0) {
+            player.blocks = Math.max(0, player.blocks - jumpUseCheck.costBlocks);
+          }
+          if (jumpUseCheck.costCrystals > 0) {
+            player.crystals = Math.max(0, player.crystals - jumpUseCheck.costCrystals);
+          }
           if (base) {
             base.galacticJumps = nextJumps;
+            base.storedCrystals = player.crystals;
           }
+          sealPlayerAccountResources(player, DATA_DIR);
 
           saveWorldToDisk(world);
           broadcastStateSnapshot(true);
@@ -14986,11 +15349,15 @@ async function startServer() {
             candidateShips.length > GALACTIC_JUMP_MAX_SHIPS
               ? ` (${GALACTIC_JUMP_MAX_SHIPS} seleccionadas al azar de ${candidateShips.length})`
               : '';
+          const crystalCostNote =
+            jumpUseCheck.costCrystals > 0
+              ? ` (-${jumpUseCheck.costCrystals.toLocaleString()} Crystal)`
+              : '';
           res.json({
             ok: true,
             galacticJumps: nextJumps,
             jumpedShipIds: jumpingShips.map((s) => s.id),
-            message: `⚡ ¡SALTO GALÁCTICO INICIADO! ${jumpingShips.length} nave(s)${randomCapNote} han desaparecido y aparecerán en el punto señalado en 3 segundos. (Saltos G restantes: ${nextJumps})`,
+            message: `⚡ ¡SALTO GALÁCTICO INICIADO!${crystalCostNote} ${jumpingShips.length} nave(s)${randomCapNote} han desaparecido y aparecerán en el punto señalado en 3 segundos. (Saltos G restantes: ${nextJumps})`,
           });
           return;
         }
@@ -15031,35 +15398,37 @@ async function startServer() {
             }
           }
 
+          const swPricing = getEffectiveSuperWeaponPricing(typeId, world.gameplayPricing);
           const check = canPurchaseSuperWeaponForBase({
             baseLevel: base.level,
             currentStoredSuperWeaponsCount: base.superWeapons.length,
             typeId,
             lastAtomicPlasmaPurchasedAt: player.lastAtomicPlasmaPurchasedAt,
             nowMs: nowTs,
+            customPricing: swPricing,
           });
           if (!check.allowed) {
             res.status(400).json({ error: check.reason || 'No puedes adquirir más Super Armas.' });
             return;
           }
 
-          if (player.blocks < spec.costBlocks) {
+          if (player.blocks < swPricing.costBlocks) {
             res.status(400).json({
-              error: `Blocks insuficientes. Necesitas ${spec.costBlocks} BLOCK (tienes ${Math.floor(player.blocks)} BLOCK).`,
+              error: `Blocks insuficientes. Necesitas ${swPricing.costBlocks} BLOCK (tienes ${Math.floor(player.blocks)} BLOCK).`,
             });
             return;
           }
 
-          if (spec.costCrystals > 0 && player.crystals < spec.costCrystals) {
+          if (swPricing.costCrystals > 0 && player.crystals < swPricing.costCrystals) {
             res.status(400).json({
-              error: `Cristal insuficiente. Necesitas ${spec.costCrystals} Cristal (tienes ${Math.floor(player.crystals)}).`,
+              error: `Cristal insuficiente. Necesitas ${swPricing.costCrystals} Cristal (tienes ${Math.floor(player.crystals)}).`,
             });
             return;
           }
 
-          player.blocks = Math.max(0, player.blocks - spec.costBlocks);
-          if (spec.costCrystals > 0) {
-            player.crystals = Math.max(0, player.crystals - spec.costCrystals);
+          player.blocks = Math.max(0, player.blocks - swPricing.costBlocks);
+          if (swPricing.costCrystals > 0) {
+            player.crystals = Math.max(0, player.crystals - swPricing.costCrystals);
           }
           base.storedCrystals = player.crystals;
           sealPlayerAccountResources(player, DATA_DIR);
@@ -15081,11 +15450,15 @@ async function startServer() {
 
           saveWorldToDisk(world);
           broadcastStateSnapshot(true);
+          const atomicMinCrystals =
+            swPricing.fireMinCrystals ?? ATOMIC_PLASMA_FIRE_MIN_CRYSTALS;
+          const atomicConsumePct =
+            swPricing.fireConsumePercent ?? Math.round(ATOMIC_PLASMA_FIRE_CRYSTAL_CONSUME_RATIO * 100);
           res.json({
             ok: true,
             message:
               spec.id === 'atomic_plasma'
-                ? `☢️ ATOMIC PLASMA (Nv. 1 · 1 solo uso · solo BLOCK) adquirida y acoplada a tu base (${base.superWeapons.length}/${MAX_BASE_SUPER_WEAPONS}). Para dispararla necesitarás mínimo ${ATOMIC_PLASMA_FIRE_MIN_CRYSTALS.toLocaleString()} Crystal (consumirá el ${Math.round(ATOMIC_PLASMA_FIRE_CRYSTAL_CONSUME_RATIO * 100)}% al cargar). Podrás volver a comprarla tras 5 días.`
+                ? `☢️ ATOMIC PLASMA (Nv. 1 · 1 solo uso) adquirida y acoplada a tu base (${base.superWeapons.length}/${MAX_BASE_SUPER_WEAPONS}). Para dispararla necesitarás mínimo ${atomicMinCrystals.toLocaleString()} Crystal (consumirá el ${atomicConsumePct}% al cargar). Podrás volver a comprarla tras 5 días.`
                 : `${spec.name} (Nv. 1 · ${weaponMaxUses}/${weaponMaxUses} usos) adquirida y acoplada al arsenal de Super Armas de tu base (${base.superWeapons.length}/${MAX_BASE_SUPER_WEAPONS}).`,
           });
           return;
@@ -15129,9 +15502,13 @@ async function startServer() {
           }
 
           const spec = SUPER_WEAPON_CATALOG[swItem.typeId];
+          const swPricing = getEffectiveSuperWeaponPricing(
+            swItem.typeId,
+            world.gameplayPricing
+          );
           const nextLevel = swItem.level + 1;
-          const upgBlocks = Math.round(spec.upgradeCostBlocks * swItem.level);
-          const upgCrystals = Math.round(spec.upgradeCostCrystals * swItem.level);
+          const upgBlocks = Math.round(swPricing.upgradeCostBlocks * swItem.level);
+          const upgCrystals = Math.round(swPricing.upgradeCostCrystals * swItem.level);
 
           if (player.blocks < upgBlocks) {
             res.status(400).json({
@@ -15241,6 +15618,33 @@ async function startServer() {
               error: `${spec.name} (Nv. ${chosen.level}) está en enfriamiento individual (${remSec}s restantes de 2 minutos). Si tienes otras Super Armas hábiles puedes usarlas.`,
             });
             return;
+          }
+
+          if (chosen.typeId !== 'atomic_plasma') {
+            const activateCostCheck = canActivateOrUseSuperWeapon({
+              key: chosen.typeId,
+              playerBlocks: player.blocks,
+              playerCrystals: player.crystals,
+              customPricing: world.gameplayPricing,
+            });
+            if (!activateCostCheck.allowed) {
+              res.status(400).json({
+                error:
+                  activateCostCheck.reason ||
+                  `Recursos insuficientes para usar ${spec.name}.`,
+              });
+              return;
+            }
+            if (activateCostCheck.useCostBlocks > 0) {
+              player.blocks = Math.max(0, player.blocks - activateCostCheck.useCostBlocks);
+            }
+            if (activateCostCheck.useCostCrystals > 0) {
+              player.crystals = Math.max(0, player.crystals - activateCostCheck.useCostCrystals);
+              base.storedCrystals = player.crystals;
+            }
+            if (activateCostCheck.useCostBlocks > 0 || activateCostCheck.useCostCrystals > 0) {
+              sealPlayerAccountResources(player, DATA_DIR);
+            }
           }
 
           const randomExtremityAngle = Math.random() * Math.PI * 2;
@@ -15430,15 +15834,33 @@ async function startServer() {
             return;
           }
 
-          // Requisito de disparo: mínimo 50,000 Crystal; al cargar consume el 80% del Crystal del jugador
-          const fireCrystalCheck = calculateAtomicPlasmaFireCrystalCost(player.crystals);
+          // Requisito de disparo: mínimo configurado (por defecto 50,000 Crystal); al cargar consume el porcentaje configurado (por defecto 80%) + consumo adicional si fue configurado
+          const atomicPricing = getEffectiveSuperWeaponPricing(
+            'atomic_plasma',
+            world.gameplayPricing
+          );
+          if (atomicPricing.useCostBlocks > 0 && player.blocks < atomicPricing.useCostBlocks) {
+            res.status(400).json({
+              error: `Disparar Atomic Plasma requiere ${atomicPricing.useCostBlocks.toLocaleString()} Block adicionales (tienes ${Math.floor(player.blocks).toLocaleString()} Block).`,
+            });
+            return;
+          }
+          const fireCrystalCheck = calculateAtomicPlasmaFireCrystalCost(player.crystals, {
+            fireMinCrystals: atomicPricing.fireMinCrystals,
+            fireConsumePercent: atomicPricing.fireConsumePercent,
+            useCostCrystals: atomicPricing.useCostCrystals,
+          });
           if (!fireCrystalCheck.allowed) {
             res.status(400).json({
               error:
                 fireCrystalCheck.reason ||
-                `Atomic Plasma requiere un mínimo de ${ATOMIC_PLASMA_FIRE_MIN_CRYSTALS.toLocaleString()} Crystal para disparar.`,
+                `Atomic Plasma requiere un mínimo de ${(atomicPricing.fireMinCrystals ?? ATOMIC_PLASMA_FIRE_MIN_CRYSTALS).toLocaleString()} Crystal para disparar.`,
             });
             return;
+          }
+          if (atomicPricing.useCostBlocks > 0) {
+            player.blocks = Math.max(0, player.blocks - atomicPricing.useCostBlocks);
+            sealPlayerAccountResources(player, DATA_DIR);
           }
 
           const rawTargetX = Number(payload?.targetX);
@@ -15758,6 +16180,17 @@ async function startServer() {
           }
 
           if (newMetaMaskAddress) {
+            const isExternalWalletAllowed =
+              typeof world.externalWalletEnabled === 'boolean'
+                ? world.externalWalletEnabled
+                : DEFAULT_EXTERNAL_WALLET_ENABLED;
+            if (!isExternalWalletAllowed) {
+              res.status(403).json({
+                error:
+                  'El administrador ha desactivado la conexión a MetaMask u otra wallet externa.',
+              });
+              return;
+            }
             if (!/^0x[a-f0-9]{40}$/i.test(newMetaMaskAddress)) {
               res.status(400).json({
                 error: 'Dirección de MetaMask inválida.',
@@ -16341,6 +16774,778 @@ async function startServer() {
             awayModeScheduled: null,
             world: buildFullWorldObject(getPlayerZoneId(player), player.id),
             message: 'Programación de Cúpula de Modo Ausente cancelada.',
+          });
+          return;
+        }
+
+        case 'buy_clan_permit': {
+          const myBase = player.baseId ? world.bases.find((b) => b.id === player.baseId) || null : null;
+          const validation = canPurchaseClanPermit({
+            hasBase: Boolean(myBase),
+            baseIsDestroyed: Boolean(myBase?.isDestroyed),
+            baseLevel: myBase?.level || 0,
+            alreadyHasPermit: Boolean(player.hasClanPermit),
+            alreadyInClan: Boolean(player.clanId),
+            playerBlocks: player.blocks,
+            playerCrystals: player.crystals,
+            gameplayPricing: world.gameplayPricing,
+          });
+          if (!validation.allowed) {
+            res.status(400).json({ error: validation.reason || 'No puedes adquirir el Permiso de Clanes.' });
+            return;
+          }
+          player.blocks -= validation.costBlocks;
+          player.crystals -= validation.costCrystals;
+          player.hasClanPermit = true;
+          sealPlayerAccountResources(player, DATA_DIR);
+          saveWorldToDisk(world);
+          broadcastStateSnapshot(true);
+          res.json({
+            ok: true,
+            message: `Permiso de Clanes adquirido (-${validation.costBlocks.toLocaleString()} Block y -${validation.costCrystals.toLocaleString()} Crystal). Ya puedes fundar y nombrar tu Clan en tu Zona.`,
+          });
+          return;
+        }
+
+        case 'create_clan': {
+          const clanName = String(payload?.name || '').trim();
+          const myBase = player.baseId ? world.bases.find((b) => b.id === player.baseId) || null : null;
+          const playerZoneId = myBase ? getBaseZoneId(myBase) : getPlayerZoneId(player);
+          const allClans = Array.isArray(world.clans) ? world.clans : [];
+          const zoneClans = allClans.filter((c) => normalizeZoneId(c.zoneId, 1) === playerZoneId);
+
+          const validation = canCreateClan({
+            clanName,
+            zoneId: playerZoneId,
+            hasBase: Boolean(myBase),
+            baseIsDestroyed: Boolean(myBase?.isDestroyed),
+            baseLevel: myBase?.level || 0,
+            hasClanPermit: Boolean(player.hasClanPermit),
+            alreadyInClan: Boolean(player.clanId),
+            existingClansInZoneCount: zoneClans.length,
+            existingClanNames: zoneClans.map((c) => c.name),
+            playerBlocks: player.blocks,
+            playerCrystals: player.crystals,
+            gameplayPricing: world.gameplayPricing,
+          });
+          if (!validation.allowed) {
+            res.status(400).json({ error: validation.reason || 'No se pudo crear el Clan.' });
+            return;
+          }
+
+          if (validation.needsToPayPermitNow) {
+            player.blocks -= validation.permitCostBlocks;
+            player.crystals -= validation.permitCostCrystals;
+          }
+          player.hasClanPermit = false;
+
+          const now = Date.now();
+          const newClan: GalaxyClan = {
+            id: `clan-z${playerZoneId}-${now}-${Math.random().toString(36).slice(2, 6)}`,
+            name: validation.cleanName,
+            zoneId: playerZoneId,
+            ownerId: player.id,
+            ownerName: player.username,
+            memberIds: [player.id],
+            memberRestoreAuthorizations: { [player.id]: true },
+            pendingJoinRequestPlayerIds: [],
+            pendingInvitePlayerIds: [],
+            createdAt: now,
+            updatedAt: now,
+          };
+          player.clanId = newClan.id;
+          player.authorizesClanBaseRestore = true;
+
+          world.clans = reconcileClansAndSyncAlliances({
+            clans: [...allClans, newClan],
+            players: world.players,
+            nowMs: now,
+          }).clans;
+
+          sealPlayerAccountResources(player, DATA_DIR);
+          saveWorldToDisk(world);
+          broadcastStateSnapshot(true);
+          res.json({
+            ok: true,
+            clan: newClan,
+            message: validation.needsToPayPermitNow
+              ? `¡Clan "${newClan.name}" fundado en la Zona ${playerZoneId}! Se adquirió y activó tu Permiso de Clanes (-${validation.permitCostBlocks.toLocaleString()} Block y -${validation.permitCostCrystals.toLocaleString()} Crystal).`
+              : `¡Clan "${newClan.name}" fundado en la Zona ${playerZoneId} usando tu Permiso de Clanes!`,
+          });
+          return;
+        }
+
+        case 'rename_clan': {
+          const nextName = String(payload?.name || '').trim();
+          if (nextName.length < 3 || nextName.length > 26) {
+            res.status(400).json({ error: 'El nombre del Clan debe tener entre 3 y 26 caracteres.' });
+            return;
+          }
+          const allClans = Array.isArray(world.clans) ? world.clans : [];
+          const clan = allClans.find((c) => c.id === (payload?.clanId || player.clanId));
+          if (!clan) {
+            res.status(404).json({ error: 'Clan no encontrado.' });
+            return;
+          }
+          if (clan.ownerId !== player.id) {
+            res.status(403).json({ error: 'Solamente el dueño del Clan puede cambiar el nombre del Clan.' });
+            return;
+          }
+          const collision = allClans.some(
+            (c) =>
+              c.id !== clan.id &&
+              normalizeZoneId(c.zoneId, 1) === normalizeZoneId(clan.zoneId, 1) &&
+              c.name.trim().toLowerCase() === nextName.toLowerCase()
+          );
+          if (collision) {
+            res.status(400).json({ error: 'Ya existe otro Clan con ese nombre en esta Zona.' });
+            return;
+          }
+          const prevName = clan.name;
+          clan.name = nextName;
+          saveWorldToDisk(world);
+          broadcastStateSnapshot(true);
+          res.json({
+            ok: true,
+            clan,
+            message: `Nombre del Clan actualizado de "${prevName}" a "${nextName}".`,
+          });
+          return;
+        }
+
+        case 'request_join_clan': {
+          const clanId = String(payload?.clanId || '').trim();
+          const authorizeBaseRestore = payload?.authorizeBaseRestore !== false;
+          const allClans = Array.isArray(world.clans) ? world.clans : [];
+          const clan = allClans.find((c) => c.id === clanId);
+          if (!clan) {
+            res.status(404).json({ error: 'El Clan seleccionado ya no existe.' });
+            return;
+          }
+          if (player.clanId) {
+            res.status(400).json({ error: 'Ya perteneces a un Clan. Debes salir de tu Clan actual antes de solicitar unirte a otro.' });
+            return;
+          }
+          if (!authorizeBaseRestore) {
+            res.status(400).json({
+              error: 'Para unirte a un Clan debes autorizar la regla solidaria del 50% de restauración equitativa de bases del Clan.',
+            });
+            return;
+          }
+          const myBase = player.baseId ? world.bases.find((b) => b.id === player.baseId) || null : null;
+          const playerZoneId = myBase ? getBaseZoneId(myBase) : getPlayerZoneId(player);
+          if (normalizeZoneId(clan.zoneId, 1) !== playerZoneId) {
+            res.status(400).json({
+              error: `Solamente puedes solicitar unirte a un Clan de tu misma Zona (Zona ${playerZoneId}).`,
+            });
+            return;
+          }
+          if (clan.memberIds.length >= MAX_PLAYERS_PER_CLAN) {
+            res.status(400).json({
+              error: `El Clan "${clan.name}" ya alcanzó el máximo de ${MAX_PLAYERS_PER_CLAN} integrantes.`,
+            });
+            return;
+          }
+          const pricing = getEffectiveClanPricing(world.gameplayPricing);
+          if (player.blocks < pricing.joinCostBlocks) {
+            res.status(400).json({
+              error: `Necesitas tener al menos ${pricing.joinCostBlocks.toLocaleString()} Block disponibles para pagar la cuota de acceso al dueño del Clan cuando acepte tu solicitud.`,
+            });
+            return;
+          }
+          if (!Array.isArray(clan.pendingJoinRequestPlayerIds)) {
+            clan.pendingJoinRequestPlayerIds = [];
+          }
+          if (clan.pendingJoinRequestPlayerIds.includes(player.id)) {
+            res.status(400).json({ error: `Ya enviaste una solicitud para unirte al Clan "${clan.name}".` });
+            return;
+          }
+          clan.pendingJoinRequestPlayerIds.push(player.id);
+          player.authorizesClanBaseRestore = true;
+
+          pushGalaxyMessage({
+            recipientId: clan.ownerId,
+            senderId: player.id,
+            senderName: player.username,
+            subject: `Solicitud de Ingreso al Clan "${clan.name}"`,
+            body: `El comandante ${player.username} solicita unirse a tu Clan "${clan.name}" en la Zona ${clan.zoneId}. Ha autorizado el aporte solidario del 50% de restauración de bases y pagará ${pricing.joinCostBlocks.toLocaleString()} Block directamente a tu cuenta al ser aceptado. Abre [3] Alianzas y Clanes para aceptar o rechazar.`,
+            category: 'alliance',
+            urgent: true,
+            relatedBase: myBase,
+          });
+
+          saveWorldToDisk(world);
+          broadcastStateSnapshot(true);
+          res.json({
+            ok: true,
+            message: `Solicitud enviada al dueño del Clan "${clan.name}" (${clan.ownerName}). Al ser aceptada se transferirán ${pricing.joinCostBlocks.toLocaleString()} Block al dueño del Clan.`,
+          });
+          return;
+        }
+
+        case 'invite_to_clan': {
+          const targetPlayerId = String(payload?.targetPlayerId || '').trim();
+          const targetPlayer = world.players[targetPlayerId];
+          if (!targetPlayer) {
+            res.status(404).json({ error: 'Comandante objetivo no encontrado.' });
+            return;
+          }
+          const allClans = Array.isArray(world.clans) ? world.clans : [];
+          const clan = allClans.find((c) => c.id === player.clanId);
+          if (!clan) {
+            res.status(400).json({ error: 'No perteneces a ningún Clan.' });
+            return;
+          }
+          if (clan.ownerId !== player.id) {
+            res.status(403).json({ error: 'Solamente el dueño del Clan puede invitar a otros jugadores a unirse.' });
+            return;
+          }
+          if (clan.memberIds.length >= MAX_PLAYERS_PER_CLAN) {
+            res.status(400).json({
+              error: `Tu Clan "${clan.name}" ya alcanzó el límite máximo de ${MAX_PLAYERS_PER_CLAN} jugadores.`,
+            });
+            return;
+          }
+          if (targetPlayer.clanId) {
+            res.status(400).json({ error: `${targetPlayer.username} ya pertenece a un Clan.` });
+            return;
+          }
+          const targetBase = targetPlayer.baseId
+            ? world.bases.find((b) => b.id === targetPlayer.baseId) || null
+            : null;
+          const targetZoneId = targetBase ? getBaseZoneId(targetBase) : getPlayerZoneId(targetPlayer);
+          if (targetZoneId !== normalizeZoneId(clan.zoneId, 1)) {
+            res.status(400).json({
+              error: `${targetPlayer.username} no pertenece a la Zona ${clan.zoneId} de tu Clan.`,
+            });
+            return;
+          }
+          if (!Array.isArray(clan.pendingInvitePlayerIds)) {
+            clan.pendingInvitePlayerIds = [];
+          }
+          if (clan.pendingInvitePlayerIds.includes(targetPlayer.id)) {
+            res.status(400).json({ error: `Ya enviaste una invitación de Clan a ${targetPlayer.username}.` });
+            return;
+          }
+          clan.pendingInvitePlayerIds.push(targetPlayer.id);
+          const pricing = getEffectiveClanPricing(world.gameplayPricing);
+          const ownerBase = player.baseId ? world.bases.find((b) => b.id === player.baseId) || null : null;
+
+          pushGalaxyMessage({
+            recipientId: targetPlayer.id,
+            senderId: player.id,
+            senderName: player.username,
+            subject: `Invitación oficial al Clan "${clan.name}" (Zona ${clan.zoneId})`,
+            body: `El comandante ${player.username}, dueño del Clan "${clan.name}", te ha invitado a unirte a su Clan (${clan.memberIds.length}/${MAX_PLAYERS_PER_CLAN} integrantes). Al aceptar en [3] Alianzas y Clanes, autorizas el 50% de restauración solidaria de bases y abonas la cuota de entrada de ${pricing.joinCostBlocks.toLocaleString()} Block al dueño del Clan.`,
+            category: 'alliance',
+            urgent: true,
+            relatedBase: ownerBase,
+          });
+
+          saveWorldToDisk(world);
+          broadcastStateSnapshot(true);
+          res.json({
+            ok: true,
+            message: `Invitación al Clan "${clan.name}" enviada a ${targetPlayer.username}.`,
+          });
+          return;
+        }
+
+        case 'respond_clan_join_request': {
+          const requesterId = String(payload?.requesterId || '').trim();
+          const accept = Boolean(payload?.accept);
+          const allClans = Array.isArray(world.clans) ? world.clans : [];
+          const clan = allClans.find((c) => c.id === (payload?.clanId || player.clanId));
+          if (!clan) {
+            res.status(404).json({ error: 'Clan no encontrado.' });
+            return;
+          }
+          if (clan.ownerId !== player.id) {
+            res.status(403).json({ error: 'Solamente el dueño del Clan puede aceptar o rechazar solicitudes de ingreso.' });
+            return;
+          }
+          if (!Array.isArray(clan.pendingJoinRequestPlayerIds) || !clan.pendingJoinRequestPlayerIds.includes(requesterId)) {
+            res.status(400).json({ error: 'La solicitud de ingreso ya no está pendiente.' });
+            return;
+          }
+
+          clan.pendingJoinRequestPlayerIds = clan.pendingJoinRequestPlayerIds.filter((id) => id !== requesterId);
+          const requester = world.players[requesterId];
+          if (!requester) {
+            saveWorldToDisk(world);
+            broadcastStateSnapshot(true);
+            res.status(404).json({ error: 'El comandante solicitante ya no existe en el juego.' });
+            return;
+          }
+
+          if (!accept) {
+            pushGalaxyMessage({
+              recipientId: requester.id,
+              senderId: player.id,
+              senderName: player.username,
+              subject: `Solicitud al Clan "${clan.name}" Rechazada`,
+              body: `El dueño del Clan "${clan.name}" (${player.username}) no aprobó tu solicitud de ingreso en este momento.`,
+              category: 'alliance',
+              urgent: false,
+            });
+            saveWorldToDisk(world);
+            broadcastStateSnapshot(true);
+            res.json({
+              ok: true,
+              message: `Solicitud de ${requester.username} rechazada.`,
+            });
+            return;
+          }
+
+          const requesterBase = requester.baseId
+            ? world.bases.find((b) => b.id === requester.baseId) || null
+            : null;
+          const requesterZoneId = requesterBase ? getBaseZoneId(requesterBase) : getPlayerZoneId(requester);
+
+          const joinValidation = canJoinClan({
+            playerZoneId: requesterZoneId,
+            clanZoneId: normalizeZoneId(clan.zoneId, 1),
+            alreadyInClan: Boolean(requester.clanId),
+            currentMemberCount: clan.memberIds.length,
+            authorizedBaseRestore: true,
+            playerBlocks: requester.blocks,
+            gameplayPricing: world.gameplayPricing,
+          });
+          if (!joinValidation.allowed) {
+            res.status(400).json({
+              error: joinValidation.reason || `No se pudo completar el ingreso de ${requester.username} al Clan.`,
+            });
+            return;
+          }
+
+          // Transferir los 14,000 Block (o el monto configurado por Admin) del jugador ingresante al dueño del Clan
+          requester.blocks -= joinValidation.joinCostBlocks;
+          player.blocks += joinValidation.joinCostBlocks;
+          requester.clanId = clan.id;
+          requester.authorizesClanBaseRestore = true;
+          clan.memberIds = Array.from(new Set([...clan.memberIds, requester.id]));
+          clan.memberRestoreAuthorizations = {
+            ...(clan.memberRestoreAuthorizations || {}),
+            [requester.id]: true,
+          };
+          clan.pendingInvitePlayerIds = (clan.pendingInvitePlayerIds || []).filter((id) => id !== requester.id);
+
+          // Limpiar solicitudes del nuevo integrante en otros clanes
+          for (const otherClan of allClans) {
+            if (otherClan.id !== clan.id) {
+              otherClan.pendingJoinRequestPlayerIds = (otherClan.pendingJoinRequestPlayerIds || []).filter(
+                (id) => id !== requester.id
+              );
+              otherClan.pendingInvitePlayerIds = (otherClan.pendingInvitePlayerIds || []).filter(
+                (id) => id !== requester.id
+              );
+            }
+          }
+
+          world.clans = reconcileClansAndSyncAlliances({
+            clans: allClans,
+            players: world.players,
+            nowMs: Date.now(),
+          }).clans;
+
+          sealPlayerAccountResources(requester, DATA_DIR);
+          sealPlayerAccountResources(player, DATA_DIR);
+
+          pushGalaxyMessage({
+            recipientId: requester.id,
+            senderId: player.id,
+            senderName: player.username,
+            subject: `¡Bienvenido al Clan "${clan.name}"!`,
+            body: `${player.username} aceptó tu solicitud de ingreso al Clan "${clan.name}" (${clan.memberIds.length}/${MAX_PLAYERS_PER_CLAN}). Se abonaron -${joinValidation.joinCostBlocks.toLocaleString()} Block al dueño del Clan. Todos los miembros del Clan son aliados automáticos, se defienden mutuamente y cuentan con restauración solidaria del 50% de base.`,
+            category: 'alliance',
+            urgent: true,
+          });
+
+          saveWorldToDisk(world);
+          broadcastStateSnapshot(true);
+          res.json({
+            ok: true,
+            message: `Aceptaste a ${requester.username} en el Clan "${clan.name}" (+${joinValidation.joinCostBlocks.toLocaleString()} Block recibidos por cuota de entrada).`,
+          });
+          return;
+        }
+
+        case 'respond_clan_invite': {
+          const clanId = String(payload?.clanId || '').trim();
+          const accept = Boolean(payload?.accept);
+          const authorizeBaseRestore = payload?.authorizeBaseRestore !== false;
+          const allClans = Array.isArray(world.clans) ? world.clans : [];
+          const clan = allClans.find((c) => c.id === clanId);
+          if (!clan) {
+            res.status(404).json({ error: 'El Clan ya no existe.' });
+            return;
+          }
+          if (!Array.isArray(clan.pendingInvitePlayerIds) || !clan.pendingInvitePlayerIds.includes(player.id)) {
+            res.status(400).json({ error: 'No tienes una invitación pendiente para este Clan.' });
+            return;
+          }
+
+          if (!accept) {
+            clan.pendingInvitePlayerIds = clan.pendingInvitePlayerIds.filter((id) => id !== player.id);
+            saveWorldToDisk(world);
+            broadcastStateSnapshot(true);
+            res.json({
+              ok: true,
+              message: `Rechazaste la invitación al Clan "${clan.name}".`,
+            });
+            return;
+          }
+
+          const myBase = player.baseId ? world.bases.find((b) => b.id === player.baseId) || null : null;
+          const playerZoneId = myBase ? getBaseZoneId(myBase) : getPlayerZoneId(player);
+
+          const joinValidation = canJoinClan({
+            playerZoneId,
+            clanZoneId: normalizeZoneId(clan.zoneId, 1),
+            alreadyInClan: Boolean(player.clanId),
+            currentMemberCount: clan.memberIds.length,
+            authorizedBaseRestore: authorizeBaseRestore,
+            playerBlocks: player.blocks,
+            gameplayPricing: world.gameplayPricing,
+          });
+          if (!joinValidation.allowed) {
+            res.status(400).json({ error: joinValidation.reason || 'No puedes unirte al Clan.' });
+            return;
+          }
+
+          const clanOwner = world.players[clan.ownerId];
+          player.blocks -= joinValidation.joinCostBlocks;
+          if (clanOwner) {
+            clanOwner.blocks += joinValidation.joinCostBlocks;
+            sealPlayerAccountResources(clanOwner, DATA_DIR);
+          }
+
+          player.clanId = clan.id;
+          player.authorizesClanBaseRestore = true;
+          clan.pendingInvitePlayerIds = clan.pendingInvitePlayerIds.filter((id) => id !== player.id);
+          clan.pendingJoinRequestPlayerIds = (clan.pendingJoinRequestPlayerIds || []).filter(
+            (id) => id !== player.id
+          );
+          clan.memberIds = Array.from(new Set([...clan.memberIds, player.id]));
+          clan.memberRestoreAuthorizations = {
+            ...(clan.memberRestoreAuthorizations || {}),
+            [player.id]: true,
+          };
+
+          for (const otherClan of allClans) {
+            if (otherClan.id !== clan.id) {
+              otherClan.pendingJoinRequestPlayerIds = (otherClan.pendingJoinRequestPlayerIds || []).filter(
+                (id) => id !== player.id
+              );
+              otherClan.pendingInvitePlayerIds = (otherClan.pendingInvitePlayerIds || []).filter(
+                (id) => id !== player.id
+              );
+            }
+          }
+
+          world.clans = reconcileClansAndSyncAlliances({
+            clans: allClans,
+            players: world.players,
+            nowMs: Date.now(),
+          }).clans;
+
+          sealPlayerAccountResources(player, DATA_DIR);
+
+          if (clanOwner) {
+            pushGalaxyMessage({
+              recipientId: clanOwner.id,
+              senderId: player.id,
+              senderName: player.username,
+              subject: `${player.username} se unió a tu Clan "${clan.name}" (+${joinValidation.joinCostBlocks.toLocaleString()} Block)`,
+              body: `El comandante ${player.username} aceptó tu invitación al Clan "${clan.name}" (${clan.memberIds.length}/${MAX_PLAYERS_PER_CLAN}), autorizó el 50% de restauración solidaria de bases y te transfirió +${joinValidation.joinCostBlocks.toLocaleString()} Block por derecho de entrada.`,
+              category: 'alliance',
+              urgent: true,
+              relatedBase: myBase,
+            });
+          }
+
+          saveWorldToDisk(world);
+          broadcastStateSnapshot(true);
+          res.json({
+            ok: true,
+            message: `¡Te has unido al Clan "${clan.name}"! Pagaste -${joinValidation.joinCostBlocks.toLocaleString()} Block al dueño del Clan (${clan.ownerName}).`,
+          });
+          return;
+        }
+
+        case 'toggle_clan_restore_auth': {
+          const allClans = Array.isArray(world.clans) ? world.clans : [];
+          const clan = allClans.find((c) => c.id === player.clanId);
+          if (!clan) {
+            res.status(400).json({ error: 'No perteneces a ningún Clan.' });
+            return;
+          }
+          const nextAuth = payload?.authorized !== undefined ? Boolean(payload.authorized) : !player.authorizesClanBaseRestore;
+          player.authorizesClanBaseRestore = nextAuth;
+          clan.memberRestoreAuthorizations = {
+            ...(clan.memberRestoreAuthorizations || {}),
+            [player.id]: nextAuth,
+          };
+          saveWorldToDisk(world);
+          broadcastStateSnapshot(true);
+          res.json({
+            ok: true,
+            authorized: nextAuth,
+            message: nextAuth
+              ? `Autorizaste participar en la restauración solidaria del 50% de bases destruidas del Clan "${clan.name}".`
+              : `Pausaste tu autorización de restauración de bases del Clan "${clan.name}".`,
+          });
+          return;
+        }
+
+        case 'leave_clan': {
+          const allClans = Array.isArray(world.clans) ? world.clans : [];
+          const clan = allClans.find((c) => c.id === player.clanId || c.memberIds.includes(player.id));
+          if (!clan) {
+            res.status(400).json({ error: 'No perteneces a ningún Clan actualmente.' });
+            return;
+          }
+          const clanName = clan.name;
+          const wasOwner = clan.ownerId === player.id;
+          const formerClanmateIds = clan.memberIds.filter((id) => id !== player.id);
+
+          clan.memberIds = formerClanmateIds;
+          if (clan.memberRestoreAuthorizations) {
+            delete clan.memberRestoreAuthorizations[player.id];
+          }
+          player.clanId = null;
+          // Desvincular alianzas con ex-compañeros de clan al salir
+          player.alliedPlayerIds = (player.alliedPlayerIds || []).filter(
+            (aid) => !formerClanmateIds.includes(aid)
+          );
+          for (const mateId of formerClanmateIds) {
+            const mate = world.players[mateId];
+            if (mate && Array.isArray(mate.alliedPlayerIds)) {
+              mate.alliedPlayerIds = mate.alliedPlayerIds.filter((aid) => aid !== player.id);
+            }
+          }
+
+          let nextOwnerMsg = '';
+          if (formerClanmateIds.length === 0) {
+            world.clans = allClans.filter((c) => c.id !== clan.id);
+          } else {
+            if (wasOwner) {
+              const remainingObjects = formerClanmateIds
+                .map((id) => world.players[id])
+                .filter((p): p is PlayerAccount => Boolean(p));
+              const nextOwner = selectNextClanOwnerByWealth(remainingObjects);
+              if (nextOwner && world.players[nextOwner.id]) {
+                clan.ownerId = nextOwner.id;
+                clan.ownerName = nextOwner.username;
+                nextOwnerMsg = ` El nuevo dueño automático del Clan es ${clan.ownerName} por poseer la mayor cantidad combinada de Block y Crystal.`;
+                pushGalaxyMessage({
+                  recipientId: nextOwner.id,
+                  senderId: 'galactic-command',
+                  senderName: `Clan "${clanName}" · Sucesión Automática`,
+                  subject: `Ahora eres el Dueño del Clan "${clanName}"`,
+                  body: `El anterior dueño (${player.username}) salió del Clan "${clanName}". Por tener la mayor cantidad combinada de Block y Crystal entre los integrantes, has sido designado automáticamente como nuevo Dueño del Clan.`,
+                  category: 'alliance',
+                  urgent: true,
+                });
+              }
+            }
+            world.clans = reconcileClansAndSyncAlliances({
+              clans: allClans,
+              players: world.players,
+              nowMs: Date.now(),
+            }).clans;
+          }
+
+          saveWorldToDisk(world);
+          broadcastStateSnapshot(true);
+          res.json({
+            ok: true,
+            message: `Has salido del Clan "${clanName}" sin costo.${nextOwnerMsg}`,
+          });
+          return;
+        }
+
+        case 'clan_assist_rebuild_base': {
+          const allClans = Array.isArray(world.clans) ? world.clans : [];
+          const clan = allClans.find((c) => c.id === player.clanId);
+          if (!clan) {
+            res.status(400).json({ error: 'No perteneces a ningún Clan.' });
+            return;
+          }
+          if (clan.ownerId !== player.id) {
+            res.status(403).json({
+              error: 'Solamente el dueño del Clan puede seleccionar una base destruida del Clan y activar la restauración solidaria del 50%.',
+            });
+            return;
+          }
+          const targetBaseId = String(payload?.baseId || '').trim();
+          const targetBase = world.bases.find(
+            (b) =>
+              (targetBaseId ? b.id === targetBaseId : Boolean(b.ownerId && clan.memberIds.includes(b.ownerId) && b.isDestroyed))
+          );
+          if (!targetBase || !targetBase.ownerId || !clan.memberIds.includes(targetBase.ownerId)) {
+            res.status(404).json({
+              error: 'Selecciona una Base Estelar destruida que pertenezca a un integrante de tu Clan.',
+            });
+            return;
+          }
+          if (!targetBase.isDestroyed) {
+            res.status(400).json({ error: `La Base Estelar ${targetBase.name} está activa y no requiere restauración.` });
+            return;
+          }
+          if (targetBase.clanRebuild50PaidByClanId) {
+            res.status(400).json({
+              error: `El Clan ya cubrió el 50% de restauración para la Base Estelar ${targetBase.name}. Ahora su dueño (${targetBase.ownerName}) solo debe pagar su 50% restante.`,
+            });
+            return;
+          }
+
+          const now = Date.now();
+          const rebuildStatus = getDestroyedBaseReconstructionStatus({
+            isDestroyed: targetBase.isDestroyed,
+            destroyedAt: targetBase.destroyedAt,
+            rebuildStartedAt: targetBase.rebuildStartedAt,
+            rebuildCompletesAt: targetBase.rebuildCompletesAt,
+            nowMs: now,
+          });
+          if (rebuildStatus.isRebuilding || rebuildStatus.rebuildCompleted) {
+            res.status(400).json({ error: `La Base Estelar ${targetBase.name} ya se encuentra en proceso de recuperación.` });
+            return;
+          }
+          if (rebuildStatus.expiredThreeDayWindow) {
+            releaseExpiredDestroyedBaseToFreePool(world, targetBase);
+            saveWorldToDisk(world);
+            broadcastStateSnapshot(true);
+            res.status(400).json({
+              error: 'El plazo de 3 días para reconstruir esta Base Estelar ya expiró.',
+            });
+            return;
+          }
+
+          const contribPlan = calculateClanEquitableBaseRestoreContributions({
+            totalBaseRebuildCostBlocks: BASE_REBUILD_COST_BLOCKS,
+            destroyedPlayerId: targetBase.ownerId,
+            clanOwnerId: clan.ownerId,
+            members: clan.memberIds
+              .map((mid) => world.players[mid])
+              .filter((m): m is PlayerAccount => Boolean(m))
+              .map((m) => ({
+                playerId: m.id,
+                username: m.username,
+                blocks: m.blocks,
+                authorizedRestore:
+                  clan.memberRestoreAuthorizations?.[m.id] ??
+                  m.authorizesClanBaseRestore ??
+                  true,
+              })),
+          });
+          if (!contribPlan.allowed) {
+            res.status(400).json({
+              error: contribPlan.reason || 'El Clan no cuenta con suficientes Block entre sus miembros autorizados para cubrir el 50%.',
+            });
+            return;
+          }
+
+          const breakdownLines: string[] = [];
+          for (const contrib of contribPlan.contributions) {
+            const member = world.players[contrib.playerId];
+            if (member && contrib.debitBlocks > 0) {
+              member.blocks = Math.max(0, member.blocks - contrib.debitBlocks);
+              sealPlayerAccountResources(member, DATA_DIR);
+              breakdownLines.push(`${member.username}: -${contrib.debitBlocks.toLocaleString()} Block`);
+            }
+          }
+
+          targetBase.clanRebuild50PaidByClanId = clan.id;
+          targetBase.clanRebuild50PaidAmountBlocks = contribPlan.clanShareBlocks;
+          targetBase.clanRebuild50PaidAt = now;
+
+          const breakdownText = breakdownLines.join(', ');
+          const destroyedOwner = world.players[targetBase.ownerId];
+          if (destroyedOwner) {
+            pushGalaxyMessage({
+              recipientId: destroyedOwner.id,
+              senderId: player.id,
+              senderName: `Clan "${clan.name}" · Restauración 50%`,
+              subject: `¡Tu Clan "${clan.name}" restauró el 50% de tu Base ${targetBase.name}!`,
+              body: `El dueño del Clan (${player.username}) activó el beneficio de restauración del 50% para tu Base Estelar ${targetBase.name} (-${contribPlan.clanShareBlocks.toLocaleString()} Block aportados equitativamente según riqueza: ${breakdownText}). Ahora solo debes pagar tu 50% restante (${contribPlan.destroyedPlayerShareBlocks.toLocaleString()} Block) para iniciar la recuperación.`,
+              category: 'alliance',
+              urgent: true,
+              relatedBase: targetBase,
+            });
+          }
+
+          saveWorldToDisk(world);
+          broadcastStateSnapshot(true);
+          res.json({
+            ok: true,
+            clanShareBlocks: contribPlan.clanShareBlocks,
+            ownerRemainingShareBlocks: contribPlan.destroyedPlayerShareBlocks,
+            contributions: contribPlan.contributions,
+            message: `¡Restauración solidaria del 50% aplicada a ${targetBase.name} (-${contribPlan.clanShareBlocks.toLocaleString()} Block equitativos: ${breakdownText})! El dueño (${targetBase.ownerName}) ahora solo paga el 50% restante (${contribPlan.destroyedPlayerShareBlocks.toLocaleString()} Block).`,
+          });
+          return;
+        }
+
+        case 'arrange_fleet': {
+          const requestedIds: string[] = Array.isArray(payload?.shipIds)
+            ? payload.shipIds.map((id: unknown) => String(id))
+            : [];
+          const candidateShips = world.ships.filter(
+            (s) =>
+              s.ownerId === player.id &&
+              s.energy > 0 &&
+              !SHIP_CATALOG[s.typeId]?.isHarvester &&
+              !isShipInGalacticJumpTransit(s, Date.now()) &&
+              (requestedIds.length > 0 ? requestedIds.includes(s.id) : true)
+          );
+          if (candidateShips.length === 0) {
+            res.status(400).json({ error: 'Selecciona al menos 1 nave para acomodar su formación.' });
+            return;
+          }
+
+          const myBase = player.baseId ? world.bases.find((b) => b.id === player.baseId) || null : null;
+          const zoneId = myBase ? getBaseZoneId(myBase) : getPlayerZoneId(player);
+          const centerX =
+            typeof payload?.targetX === 'number' && Number.isFinite(payload.targetX)
+              ? payload.targetX
+              : undefined;
+          const centerY =
+            typeof payload?.targetY === 'number' && Number.isFinite(payload.targetY)
+              ? payload.targetY
+              : undefined;
+
+          const arrangedList = computeUnobstructedFleetArrangement({
+            ships: candidateShips.map((s) => ({
+              id: s.id,
+              x: s.x,
+              y: s.y,
+              typeId: s.typeId,
+              angle: s.angle,
+            })),
+            centerX,
+            centerY,
+            zoneId,
+          });
+          const arrangedMap = new Map(arrangedList.map((a) => [a.shipId, a]));
+
+          for (const ship of candidateShips) {
+            const slot = arrangedMap.get(ship.id);
+            if (!slot) continue;
+            const clamped = clampPointToZoneBounds(slot.x, slot.y, zoneId, 180);
+            ship.order = 'move';
+            ship.targetBaseId = null;
+            ship.targetX = clamped.x;
+            ship.targetY = clamped.y;
+            ship.angle = slot.angle;
+          }
+
+          saveWorldToDisk(world);
+          broadcastStateSnapshot(true);
+          res.json({
+            ok: true,
+            arrangedCount: candidateShips.length,
+            message: `${candidateShips.length} nave(s) acomodadas en formación táctica despejada sin obstrucción de paso.`,
           });
           return;
         }
