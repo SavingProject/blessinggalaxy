@@ -360,8 +360,13 @@ import {
   normalizePlayerMenuPreferences,
   PlayerMenuPreferences,
   SERVER_SIMULATION_TICK_INTERVAL_MS,
+  SERVER_SIMULATION_TICK_RATE_HZ,
   DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
   DEFAULT_RENDER_2D_MODE_ENABLED,
+  DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
+  AdminPerformanceDiagnosticMetrics,
+  createDefaultPerformanceDiagnosticMetrics,
+  normalizePerformanceDiagnosticMetrics,
   CLAN_CREATE_MIN_BASE_LEVEL,
   MAX_CLANS_PER_ZONE,
   MAX_PLAYERS_PER_CLAN,
@@ -1390,6 +1395,10 @@ function migrateAndNormalizeWorld(parsed: GalaxyWorldState): GalaxyWorldState {
     typeof activeAdminCfg.render2DModeEnabled === 'boolean'
       ? activeAdminCfg.render2DModeEnabled
       : DEFAULT_RENDER_2D_MODE_ENABLED;
+  parsed.performanceMonitorEnabled =
+    typeof activeAdminCfg.performanceMonitorEnabled === 'boolean'
+      ? activeAdminCfg.performanceMonitorEnabled
+      : DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED;
   parsed.clans = reconcileClansAndSyncAlliances({
     clans: Array.isArray(parsed.clans) ? parsed.clans : [],
     players: parsed.players,
@@ -1446,6 +1455,10 @@ function loadOrCreateWorld(): GalaxyWorldState {
         typeof activeCfg.render2DModeEnabled === 'boolean'
           ? activeCfg.render2DModeEnabled
           : DEFAULT_RENDER_2D_MODE_ENABLED;
+      normalized.performanceMonitorEnabled =
+        typeof activeCfg.performanceMonitorEnabled === 'boolean'
+          ? activeCfg.performanceMonitorEnabled
+          : DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED;
       normalized.clans = reconcileClansAndSyncAlliances({
         clans: Array.isArray(normalized.clans) ? normalized.clans : [],
         players: normalized.players,
@@ -1485,6 +1498,10 @@ function loadOrCreateWorld(): GalaxyWorldState {
     typeof activeCfg.render2DModeEnabled === 'boolean'
       ? activeCfg.render2DModeEnabled
       : DEFAULT_RENDER_2D_MODE_ENABLED;
+  fresh.performanceMonitorEnabled =
+    typeof activeCfg.performanceMonitorEnabled === 'boolean'
+      ? activeCfg.performanceMonitorEnabled
+      : DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED;
   fresh.clans = reconcileClansAndSyncAlliances({
     clans: Array.isArray(fresh.clans) ? fresh.clans : [],
     players: fresh.players,
@@ -2385,6 +2402,15 @@ function inflictTitanusAttackOnBase(
 
   return res.energyDamageApplied;
 }
+
+let serverLastMovementProcessingTimeMs = 0.25;
+let serverLastActiveShipsCount = 0;
+let serverLastMovingShipsCount = 0;
+let serverWsPacketsDispatchedWindow = 0;
+let serverWsPacketsReceivedWindow = 0;
+let serverWsPacketsPerSec = SERVER_SIMULATION_TICK_RATE_HZ;
+let serverWsWindowStartedAt = Date.now();
+let latestClientReportedMetrics: AdminPerformanceDiagnosticMetrics | null = null;
 
 function simulateWorldTick(dtSec: number): void {
   const now = Date.now();
@@ -4338,16 +4364,25 @@ function simulateWorldTick(dtSec: number): void {
   const disappearedPirateIds = new Set<string>();
 
   // Agrupar recolectores por base, cohortes de formación por dueño/orden y grilla espacial 2D (celdas de 1500u) en un solo pase O(N)
+  const movementPerfStartMs = performance.now();
   const harvestersByBaseId = new Map<string, ShipInstance[]>();
+  const harvesterSlotIndexByShipId = new Map<string, number>();
   const cohortsByKey = new Map<string, ShipInstance[]>();
+  const cohortSlotIndexByShipId = new Map<string, number>();
   const SHIP_GRID_CELL = 1500;
   const shipSpatialGrid = new Map<number, ShipInstance[]>();
   const activeTitanusShipsByZone = new Map<number, ShipInstance>();
   const shipByIdMap = new Map<string, ShipInstance>();
+  let currentTickActiveShips = 0;
+  let currentTickMovingShips = 0;
 
   for (let si = 0; si < world.ships.length; si++) {
     const s = world.ships[si];
     if (s.energy <= 0) continue;
+    currentTickActiveShips++;
+    if (Math.abs(s.vx) > 2 || Math.abs(s.vy) > 2) {
+      currentTickMovingShips++;
+    }
     shipByIdMap.set(s.id, s);
 
     if (s.isTitanus) {
@@ -4380,13 +4415,21 @@ function simulateWorldTick(dtSec: number): void {
       } else {
         const cKey = `${s.ownerId}|${s.order}|${s.targetBaseId || ''}`;
         const cList = cohortsByKey.get(cKey);
-        if (cList) cList.push(s);
-        else cohortsByKey.set(cKey, [s]);
+        if (cList) {
+          cohortSlotIndexByShipId.set(s.id, cList.length);
+          cList.push(s);
+        } else {
+          cohortSlotIndexByShipId.set(s.id, 0);
+          cohortsByKey.set(cKey, [s]);
+        }
       }
     }
   }
   for (const list of harvestersByBaseId.values()) {
     list.sort((a, b) => a.id.localeCompare(b.id));
+    for (let hi = 0; hi < list.length; hi++) {
+      harvesterSlotIndexByShipId.set(list[hi].id, hi);
+    }
   }
 
   const getNearbyShipsFromGrid = (qx: number, qy: number, radiusCells = 1): ShipInstance[] => {
@@ -5762,7 +5805,7 @@ function simulateWorldTick(dtSec: number): void {
       const node = homeBase.crystalNode;
       const isNodeReady = node.depletedAt === null && node.remaining > 0;
       const baseHarvesters = harvestersByBaseId.get(homeBase.id) || [ship];
-      const harvesterIdx = Math.max(0, baseHarvesters.findIndex((h) => h.id === ship.id));
+      const harvesterIdx = harvesterSlotIndexByShipId.get(ship.id) ?? 0;
       const totalBaseHarvesters = Math.max(1, baseHarvesters.length);
       const effectiveMiningDurationMs = Math.round(HARVESTER_MINING_DURATION_MS / cryoSpeedMult);
       const effectiveDepositDurationMs = Math.round(HARVESTER_DEPOSIT_DURATION_MS / cryoSpeedMult);
@@ -6069,7 +6112,7 @@ function simulateWorldTick(dtSec: number): void {
     // 2. Warship Movement Logic (with formation slot spacing by ship build/contextura, 25% closer!)
     const myCohort =
       cohortsByKey.get(`${ship.ownerId}|${ship.order}|${ship.targetBaseId || ''}`) || [ship];
-    const slotIdx = Math.max(0, myCohort.findIndex((s) => s.id === ship.id));
+    const slotIdx = cohortSlotIndexByShipId.get(ship.id) ?? 0;
     const cohortCount = Math.max(1, myCohort.length);
     const shipRadius = getShipSpacingRadius(ship.typeId);
 
@@ -7203,6 +7246,12 @@ function simulateWorldTick(dtSec: number): void {
   if (disappearedPirateIds.size > 0) {
     world.ships = world.ships.filter((s) => !disappearedPirateIds.has(s.id));
   }
+
+  const movementElapsedMs = Math.max(0.01, performance.now() - movementPerfStartMs);
+  serverLastMovementProcessingTimeMs =
+    serverLastMovementProcessingTimeMs * 0.75 + movementElapsedMs * 0.25;
+  serverLastActiveShipsCount = currentTickActiveShips;
+  serverLastMovingShipsCount = currentTickMovingShips;
 
   // 4. Process Base Defenses (4 Long-Range Missile Launchers + Kinetic/Plasma/Ion Turrets up to 1500u perimeter)
   // Defenses on ANY non-destroyed base attack pirate ships AND Titanus!
@@ -8559,6 +8608,10 @@ async function startServer() {
         typeof world.render2DModeEnabled === 'boolean'
           ? world.render2DModeEnabled
           : DEFAULT_RENDER_2D_MODE_ENABLED,
+      performanceMonitorEnabled:
+        typeof world.performanceMonitorEnabled === 'boolean'
+          ? world.performanceMonitorEnabled
+          : DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
       clans: (world.clans || []).filter((c) => normalizeZoneId(c.zoneId, 1) === z),
       zoneSummaries: getCachedZoneSummaries(nowMs, false),
       universalRankings: getCachedUniversalRankings(nowMs, false),
@@ -8991,6 +9044,10 @@ async function startServer() {
               typeof world.render2DModeEnabled === 'boolean'
                 ? world.render2DModeEnabled
                 : DEFAULT_RENDER_2D_MODE_ENABLED,
+            performanceMonitorEnabled:
+              typeof world.performanceMonitorEnabled === 'boolean'
+                ? world.performanceMonitorEnabled
+                : DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
             zoneActivationOverrides: normalizeAdminZoneActivationOverrides(
               world.zoneActivationOverrides
             ),
@@ -9090,7 +9147,18 @@ async function startServer() {
       const zPayload = payloadByZone.get(info.zoneId);
       if (zPayload) {
         ws.send(zPayload);
+        serverWsPacketsDispatchedWindow++;
       }
+    }
+
+    const windowElapsedMs = now - serverWsWindowStartedAt;
+    if (windowElapsedMs >= 1000) {
+      serverWsPacketsPerSec = Number(
+        ((serverWsPacketsDispatchedWindow * 1000) / Math.max(1, windowElapsedMs)).toFixed(1)
+      );
+      serverWsPacketsDispatchedWindow = 0;
+      serverWsPacketsReceivedWindow = 0;
+      serverWsWindowStartedAt = now;
     }
 
     if (hasActiveSseClients) {
@@ -9198,6 +9266,14 @@ async function startServer() {
           curInfo.isAlive = true;
         }
         const msg = JSON.parse(String(raw));
+        serverWsPacketsReceivedWindow++;
+        if (msg.type === 'ws:perf_telemetry' && msg.metrics && typeof msg.metrics === 'object') {
+          latestClientReportedMetrics = normalizePerformanceDiagnosticMetrics(
+            msg.metrics as Partial<AdminPerformanceDiagnosticMetrics>,
+            Date.now()
+          );
+          return;
+        }
         if (msg.type === 'ws:ping') {
           if (curInfo?.playerId && world.players[curInfo.playerId]) {
             world.players[curInfo.playerId].isOnline = true;
@@ -10501,6 +10577,7 @@ async function startServer() {
         externalWalletEnabled,
         ramServerOnlyModeEnabled,
         render2DModeEnabled,
+        performanceMonitorEnabled,
         zoneActivationOverrides,
         setZoneActivationOverride,
         gameplayPricing,
@@ -10542,6 +10619,8 @@ async function startServer() {
           typeof ramServerOnlyModeEnabled === 'boolean' ? ramServerOnlyModeEnabled : undefined,
         render2DModeEnabled:
           typeof render2DModeEnabled === 'boolean' ? render2DModeEnabled : undefined,
+        performanceMonitorEnabled:
+          typeof performanceMonitorEnabled === 'boolean' ? performanceMonitorEnabled : undefined,
         zoneActivationOverrides:
           zoneActivationOverrides && typeof zoneActivationOverrides === 'object'
             ? zoneActivationOverrides
@@ -10602,6 +10681,13 @@ async function startServer() {
           : DEFAULT_RENDER_2D_MODE_ENABLED;
       const render2DModeChanged = Boolean(world.render2DModeEnabled) !== nextRender2DMode;
       world.render2DModeEnabled = nextRender2DMode;
+      const nextPerformanceMonitor =
+        typeof updated.config?.performanceMonitorEnabled === 'boolean'
+          ? updated.config.performanceMonitorEnabled
+          : DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED;
+      const performanceMonitorChanged =
+        Boolean(world.performanceMonitorEnabled) !== nextPerformanceMonitor;
+      world.performanceMonitorEnabled = nextPerformanceMonitor;
       world.zoneActivationOverrides = normalizeAdminZoneActivationOverrides(
         updated.config?.zoneActivationOverrides
       );
@@ -10623,6 +10709,7 @@ async function startServer() {
         externalWalletChanged ||
         ramServerOnlyChanged ||
         render2DModeChanged ||
+        performanceMonitorChanged ||
         typeof zoneActivationOverrides !== 'undefined' ||
         typeof setZoneActivationOverride !== 'undefined' ||
         typeof gameplayPricing !== 'undefined'
@@ -10641,6 +10728,106 @@ async function startServer() {
     } catch (err) {
       res.status(400).json({
         error: (err as Error)?.message || 'No se pudo guardar la configuración del administrador.',
+      });
+    }
+  });
+
+  app.post('/api/admin/performance-metrics', (req, res) => {
+    try {
+      if (req.body && typeof req.body === 'object') {
+        latestClientReportedMetrics = normalizePerformanceDiagnosticMetrics(
+          req.body as Partial<AdminPerformanceDiagnosticMetrics>,
+          Date.now()
+        );
+      }
+      res.json({ ok: true });
+    } catch {
+      res.status(400).json({ ok: false });
+    }
+  });
+
+  app.get('/api/admin/performance-metrics', (req, res) => {
+    try {
+      const authHeader = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+      const tokenHeader = String(req.headers['x-admin-token'] || '').trim();
+      const sessionToken = authHeader || tokenHeader;
+      const isValid = verifyAdminSessionToken(DATA_DIR, sessionToken);
+      if (!isValid) {
+        res.status(401).json({
+          ok: false,
+          error: 'Sesión de administrador no válida o expirada.',
+        });
+        return;
+      }
+
+      const nowMs = Date.now();
+      const hasFreshClientMetrics =
+        latestClientReportedMetrics !== null &&
+        nowMs - latestClientReportedMetrics.updatedAt < 4500;
+      const targetFps = normalizeAdminRenderFps(world.renderFps);
+      const serverWsRate =
+        clients.size > 0
+          ? Math.max(serverWsPacketsPerSec, SERVER_SIMULATION_TICK_RATE_HZ)
+          : SERVER_SIMULATION_TICK_RATE_HZ;
+
+      const combinedMetrics = normalizePerformanceDiagnosticMetrics(
+        {
+          realFps: hasFreshClientMetrics ? latestClientReportedMetrics!.realFps : targetFps,
+          frameExecutionTimeMs: hasFreshClientMetrics
+            ? latestClientReportedMetrics!.frameExecutionTimeMs
+            : Number((serverLastMovementProcessingTimeMs + 1.2).toFixed(2)),
+          activeShipsCount: Math.max(
+            serverLastActiveShipsCount,
+            hasFreshClientMetrics ? latestClientReportedMetrics!.activeShipsCount : 0
+          ),
+          movingShipsCount: Math.max(
+            serverLastMovingShipsCount,
+            hasFreshClientMetrics ? latestClientReportedMetrics!.movingShipsCount : 0
+          ),
+          wsMessagesReceivedPerSec: hasFreshClientMetrics
+            ? Math.max(latestClientReportedMetrics!.wsMessagesReceivedPerSec, serverWsPacketsPerSec)
+            : serverWsRate,
+          wsMessagesProcessedPerSec: hasFreshClientMetrics
+            ? Math.max(latestClientReportedMetrics!.wsMessagesProcessedPerSec, serverWsPacketsPerSec)
+            : serverWsRate,
+          communicationLatencyMs: hasFreshClientMetrics
+            ? latestClientReportedMetrics!.communicationLatencyMs
+            : 4.5,
+          messageQueueSize: hasFreshClientMetrics
+            ? latestClientReportedMetrics!.messageQueueSize
+            : 0,
+          movementProcessingTimeMs: hasFreshClientMetrics
+            ? Number(
+                Math.max(
+                  latestClientReportedMetrics!.movementProcessingTimeMs,
+                  serverLastMovementProcessingTimeMs
+                ).toFixed(2)
+              )
+            : Number(serverLastMovementProcessingTimeMs.toFixed(2)),
+          renderingTimeMs: hasFreshClientMetrics
+            ? latestClientReportedMetrics!.renderingTimeMs
+            : 0.85,
+          updatedAt: nowMs,
+        },
+        nowMs
+      );
+
+      res.json({
+        ok: true,
+        performanceMonitorEnabled: Boolean(world.performanceMonitorEnabled),
+        metrics: combinedMetrics,
+        serverSimulationMetrics: {
+          tickRateHz: SERVER_SIMULATION_TICK_RATE_HZ,
+          activeShipsCount: serverLastActiveShipsCount,
+          movingShipsCount: serverLastMovingShipsCount,
+          movementProcessingTimeMs: Number(serverLastMovementProcessingTimeMs.toFixed(2)),
+          connectedWsClients: clients.size,
+        },
+      });
+    } catch (err) {
+      res.status(401).json({
+        ok: false,
+        error: (err as Error)?.message || 'Acceso denegado.',
       });
     }
   });

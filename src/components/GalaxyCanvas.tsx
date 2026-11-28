@@ -40,6 +40,10 @@ import {
   SUPER_WEAPON_VANISH_FLASH_MS,
   SUPER_WEAPON_VISUAL_SIZE,
   TITANUS_VISUAL_RADIUS,
+  ShipMovementStateBufferEntry,
+  createShipMovementBufferEntry,
+  ingestServerShipStateIntoBuffer,
+  stepBufferedShipKinematics,
 } from '../game/rules';
 import {
   ActiveBaseSuperWeaponInstance,
@@ -122,6 +126,15 @@ interface GalaxyCanvasProps {
   onRightClickOrder: (worldX: number, worldY: number, targetBase: StarBaseInstance | null) => void;
   onZoomChange: (newZoom: number) => void;
   onClickBlessShip?: (ship: ShipInstance) => void;
+  shipMovementBufferRef?: React.MutableRefObject<Map<string, ShipMovementStateBufferEntry>>;
+  onFrameDiagnostics?: (diag: {
+    realFps: number;
+    frameExecutionTimeMs: number;
+    activeShipsCount: number;
+    movingShipsCount: number;
+    movementProcessingTimeMs: number;
+    renderingTimeMs: number;
+  }) => void;
 }
 
 export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
@@ -148,8 +161,12 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
   onRightClickOrder,
   onZoomChange,
   onClickBlessShip,
+  shipMovementBufferRef,
+  onFrameDiagnostics,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const internalMovementBufferRef = useRef<Map<string, ShipMovementStateBufferEntry>>(new Map());
+  const activeMovementBufferRef = shipMovementBufferRef || internalMovementBufferRef;
   const propsRef = useRef({
     currentPlayerId,
     gameState,
@@ -172,6 +189,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
     onRightClickOrder,
     onZoomChange,
     onClickBlessShip,
+    onFrameDiagnostics,
   });
 
   useEffect(() => {
@@ -197,6 +215,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
       onRightClickOrder,
       onZoomChange,
       onClickBlessShip,
+      onFrameDiagnostics,
     };
   }, [
     currentPlayerId,
@@ -220,6 +239,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
     onRightClickOrder,
     onZoomChange,
     onClickBlessShip,
+    onFrameDiagnostics,
   ]);
 
   useEffect(() => {
@@ -382,19 +402,18 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
     const fxImpactSpawnedIds = new Set<string>();
     const fxClientStartMap = new Map<string, number>();
     const baseLastImpactClientMs = new Map<string, number>();
-    const visualShipState = new Map<
+    const visualShipState = activeMovementBufferRef.current;
+    const shipThrusterAudioState = new Map<
       string,
-      {
-        x: number;
-        y: number;
-        angle: number;
-        prevSpeed?: number;
-        lastTurbineAt?: number;
-        lastServerX: number;
-        lastServerY: number;
-        lastPacketAtMs: number;
-      }
+      { prevSpeed: number; lastTurbineAt: number }
     >();
+    let diagFramesInWindow = 0;
+    let diagFpsWindowStartMs = performance.now();
+    let diagRealFpsEwma = 60;
+    let diagFrameExecEwmaMs = 1.4;
+    let diagMovementEwmaMs = 0.25;
+    let diagRenderEwmaMs = 1.15;
+    let diagLastEmitAtMs = 0;
     const visualSuperRayState = new Map<
       string,
       { x: number; y: number; spawnedClientMs: number; firstBaseImpactClientMs: number | null }
@@ -990,6 +1009,19 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         return;
       }
 
+      const frameStartPerfMs = performance.now();
+      diagFramesInWindow++;
+      const fpsWinElapsed = frameStartPerfMs - diagFpsWindowStartMs;
+      if (fpsWinElapsed >= 500) {
+        const instantFps = Math.min(targetFps, (diagFramesInWindow * 1000) / Math.max(1, fpsWinElapsed));
+        diagRealFpsEwma = diagRealFpsEwma * 0.65 + instantFps * 0.35;
+        diagFramesInWindow = 0;
+        diagFpsWindowStartMs = frameStartPerfMs;
+      } else if (elapsedMs > 2) {
+        const instFrameFps = Math.min(targetFps, 1000 / elapsedMs);
+        diagRealFpsEwma = diagRealFpsEwma * 0.94 + instFrameFps * 0.06;
+      }
+
       const rawDt = elapsedMs / 1000;
       lastTime = nowMs;
       const dt = Math.min(Math.max(0.001, rawDt), 0.065);
@@ -1162,48 +1194,54 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         const myBase =
           myId !== null ? world.bases.find((b) => b.ownerId === myId) || null : null;
 
-        // Ultra-fluid 60 FPS predictive dead-reckoning + frame-rate-independent exponential smoothing
-        const basePosAlpha = 1 - Math.exp(-16 * dt);
-        const catchupPosAlpha = 1 - Math.exp(-22 * dt);
-        const angBlend = 1 - Math.exp(-18 * dt);
-        const interpBoundW = viewHalfW + 950;
-        const interpBoundH = viewHalfH + 950;
-        for (const ship of world.ships) {
+        // ====================================================================
+        // SEPARACIÓN ENTRE SIMULACIÓN CINEMÁTICA Y RENDERIZADO:
+        // Buffer de Estados de Movimiento + Interpolación Continua por requestAnimationFrame
+        // independiente de WebSocket + Suavizado ante variaciones de latencia + Caché de trayectorias
+        // ====================================================================
+        const moveStartPerfMs = performance.now();
+        const combatSpeedMult = world.combatSpeedMultiplier || 1;
+        const baseByIdLookup = new Map<string, StarBaseInstance>();
+        for (let bi = 0; bi < world.bases.length; bi++) {
+          baseByIdLookup.set(world.bases[bi].id, world.bases[bi]);
+        }
+
+        let activeShipsCount = 0;
+        let movingShipsCount = 0;
+        const serverWallNowMs = Date.now();
+
+        for (let si = 0; si < world.ships.length; si++) {
+          const ship = world.ships[si];
           if (ship.energy <= 0) continue;
-          if (
-            Math.abs(ship.x - cam.x) > interpBoundW ||
-            Math.abs(ship.y - cam.y) > interpBoundH
-          ) {
-            continue;
-          }
-          const spd = Math.hypot(ship.vx, ship.vy);
-          let vis = visualShipState.get(ship.id);
-          const distErr = vis ? Math.hypot(ship.x - vis.x, ship.y - vis.y) : Infinity;
-          if (!vis || distErr > 1400) {
-            vis = {
-              x: ship.x,
-              y: ship.y,
-              angle: ship.angle,
-              prevSpeed: spd,
-              lastTurbineAt: 0,
-              lastServerX: ship.x,
-              lastServerY: ship.y,
-              lastPacketAtMs: nowMs,
-            };
-            visualShipState.set(ship.id, vis);
+          activeShipsCount++;
+
+          const serverSpd = Math.hypot(ship.vx, ship.vy);
+          let entry = visualShipState.get(ship.id);
+          const distErr = entry ? Math.hypot(ship.x - entry.x, ship.y - entry.y) : Infinity;
+
+          if (!entry || distErr > 1600) {
+            entry = createShipMovementBufferEntry(ship, nowMs);
+            visualShipState.set(ship.id, entry);
           } else {
-            const prevSpd = vis.prevSpeed ?? 0;
-            const lastTurbine = vis.lastTurbineAt ?? 0;
-            // Detect when a stationary/docked ship ignites its thrusters to start moving ("cuando van a arrancar, un efecto de la turbina, un sonido corto de salida")
+            ingestServerShipStateIntoBuffer(entry, ship, nowMs);
+          }
+
+          // Efecto sonoro espacial de ignición de turbina cuando la nave arranca
+          let audioSt = shipThrusterAudioState.get(ship.id);
+          if (!audioSt) {
+            audioSt = { prevSpeed: serverSpd, lastTurbineAt: 0 };
+            shipThrusterAudioState.set(ship.id, audioSt);
+          } else {
+            const effSpd = Math.max(serverSpd, Math.hypot(entry.vx, entry.vy));
             if (
               curState === 'playing' &&
-              prevSpd < 6 &&
-              spd > 24 &&
-              nowMs - lastTurbine > 1400
+              audioSt.prevSpeed < 6 &&
+              effSpd > 24 &&
+              nowMs - audioSt.lastTurbineAt > 1400
             ) {
               const spatial = soundEngine.computeSpatialParams(
-                ship.x,
-                ship.y,
+                entry.x,
+                entry.y,
                 cam.x,
                 cam.y,
                 cam.zoom,
@@ -1212,56 +1250,71 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
               );
               if (spatial.gain > 0) {
                 soundEngine.playShipThrusterStart(ship.typeId, spatial);
-                vis.lastTurbineAt = nowMs;
+                audioSt.lastTurbineAt = nowMs;
               }
             }
-            vis.prevSpeed = spd;
+            audioSt.prevSpeed = effSpd;
+          }
 
-            if (ship.x !== vis.lastServerX || ship.y !== vis.lastServerY) {
-              vis.lastServerX = ship.x;
-              vis.lastServerY = ship.y;
-              vis.lastPacketAtMs = nowMs;
-            }
+          if (isShipInGalacticJumpTransit(ship, serverWallNowMs)) {
+            const destX = typeof ship.jumpingToX === 'number' ? ship.jumpingToX : ship.x;
+            const destY = typeof ship.jumpingToY === 'number' ? ship.jumpingToY : ship.y;
+            entry.x = destX;
+            entry.y = destY;
+            entry.serverX = destX;
+            entry.serverY = destY;
+            entry.lastServerPacketAtMs = nowMs;
+          } else if (
+            ship.isPirate &&
+            ship.pirateState === 'raiding_base' &&
+            ship.pirateStealStartedAt
+          ) {
+            const targetRaidBase = ship.targetBaseId
+              ? baseByIdLookup.get(ship.targetBaseId) || null
+              : null;
+            entry.x = targetRaidBase ? targetRaidBase.x : ship.x;
+            entry.y = targetRaidBase ? targetRaidBase.y : ship.y;
+            entry.vx = 0;
+            entry.vy = 0;
+          } else {
+            const isMovingNow =
+              serverSpd > 1.5 ||
+              Math.hypot(entry.vx, entry.vy) > 1.5 ||
+              nowMs < entry.optimisticLockUntilMs ||
+              Math.abs(entry.serverX - entry.x) > 0.5 ||
+              Math.abs(entry.serverY - entry.y) > 0.5;
 
-            if (isShipInGalacticJumpTransit(ship, Date.now())) {
-              // Mientras la nave está desaparecida durante los 3s del Salto Galáctico, fijar visualmente su destino para que emerja limpia sin barrido intermedio
-              const destX = typeof ship.jumpingToX === 'number' ? ship.jumpingToX : ship.x;
-              const destY = typeof ship.jumpingToY === 'number' ? ship.jumpingToY : ship.y;
-              vis.x = destX;
-              vis.y = destY;
-              vis.lastServerX = destX;
-              vis.lastServerY = destY;
-              vis.lastPacketAtMs = nowMs;
-            } else if (ship.isPirate && ship.pirateState === 'raiding_base' && ship.pirateStealStartedAt) {
-              // Cuando una nave pirata se asienta en una base para robarle, debe quedar exactamente encima de la base
-              const targetRaidBase = ship.targetBaseId
-                ? world.bases.find((b) => b.id === ship.targetBaseId)
-                : null;
-              vis.x = targetRaidBase ? targetRaidBase.x : ship.x;
-              vis.y = targetRaidBase ? targetRaidBase.y : ship.y;
+            if (isMovingNow) {
+              movingShipsCount++;
+              stepBufferedShipKinematics(entry, dt, nowMs, combatSpeedMult);
             } else {
-              // Extrapolación predictiva exacta según el tiempo transcurrido desde el último paquete WebSocket
-              // (sin tirar hacia atrás contra la velocidad real de la nave)
-              const leadSec =
-                spd > 2.5 ? Math.min(0.06, Math.max(0, (nowMs - vis.lastPacketAtMs) / 1000)) : 0;
-              const predX = ship.x + ship.vx * leadSec;
-              const predY = ship.y + ship.vy * leadSec;
-              const posAlpha = distErr > 260 ? catchupPosAlpha : basePosAlpha;
-              vis.x += (predX - vis.x) * posAlpha;
-              vis.y += (predY - vis.y) * posAlpha;
+              // Nave estacionaria en órbita/defensa: suavizar únicamente orientación
+              let angDiff = ((ship.angle - entry.angle + Math.PI) % (Math.PI * 2)) - Math.PI;
+              if (angDiff < -Math.PI) angDiff += Math.PI * 2;
+              entry.angle += angDiff * (1 - Math.exp(-15 * dt));
             }
+          }
+        }
 
-            let angDiff = ((ship.angle - vis.angle + Math.PI) % (Math.PI * 2)) - Math.PI;
-            if (angDiff < -Math.PI) angDiff += Math.PI * 2;
-            vis.angle += angDiff * angBlend;
-          }
-        }
         if (visualShipState.size > world.ships.length + 60) {
-          const aliveSet = new Set(world.ships.map((s) => s.id));
+          const aliveSet = new Set<string>();
+          for (let i = 0; i < world.ships.length; i++) {
+            aliveSet.add(world.ships[i].id);
+          }
           for (const k of visualShipState.keys()) {
-            if (!aliveSet.has(k)) visualShipState.delete(k);
+            if (!aliveSet.has(k)) {
+              visualShipState.delete(k);
+              shipThrusterAudioState.delete(k);
+            }
           }
         }
+
+        const moveStepDurationMs = Math.max(0.01, performance.now() - moveStartPerfMs);
+        diagMovementEwmaMs = diagMovementEwmaMs * 0.8 + moveStepDurationMs * 0.2;
+        (window as unknown as { __BLESS_LAST_ACTIVE_SHIPS__?: number }).__BLESS_LAST_ACTIVE_SHIPS__ =
+          activeShipsCount;
+        (window as unknown as { __BLESS_LAST_MOVING_SHIPS__?: number }).__BLESS_LAST_MOVING_SHIPS__ =
+          movingShipsCount;
 
         // Process newly arrived Combat FX into +30% enhanced particles & distance-attenuated context-specific sounds
         for (const fx of world.recentCombatFX) {
@@ -2593,10 +2646,11 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
                   ? Math.max(0, nowMs - visRay.firstBaseImpactClientMs)
                   : null;
               const spd = getTitanusSuperRaySpeedAtElapsedMs(rayElapsedMs, firstBaseHitElapsedMs);
+              const rayPosAlpha = 1 - Math.exp(-16 * dt);
               visRay.x += Math.cos(sRay.angle) * spd * dt;
               visRay.y += Math.sin(sRay.angle) * spd * dt;
-              visRay.x += (sRay.x - visRay.x) * basePosAlpha;
-              visRay.y += (sRay.y - visRay.y) * basePosAlpha;
+              visRay.x += (sRay.x - visRay.x) * rayPosAlpha;
+              visRay.y += (sRay.y - visRay.y) * rayPosAlpha;
             }
             if (
               Math.abs(visRay.x - cam.x) <= viewHalfW + sRay.radius * 3.5 &&
@@ -2871,6 +2925,27 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
       }
 
       ctx.restore(); // Exit DPR scale
+
+      const frameTotalMs = Math.max(0.05, performance.now() - frameStartPerfMs);
+      const renderStepMs = Math.max(0.02, frameTotalMs - diagMovementEwmaMs);
+      diagFrameExecEwmaMs = diagFrameExecEwmaMs * 0.82 + frameTotalMs * 0.18;
+      diagRenderEwmaMs = diagRenderEwmaMs * 0.82 + renderStepMs * 0.18;
+
+      if (nowMs - diagLastEmitAtMs >= 320) {
+        diagLastEmitAtMs = nowMs;
+        const winAny = window as unknown as {
+          __BLESS_LAST_ACTIVE_SHIPS__?: number;
+          __BLESS_LAST_MOVING_SHIPS__?: number;
+        };
+        propsRef.current.onFrameDiagnostics?.({
+          realFps: Number(Math.min(targetFps, Math.max(1, diagRealFpsEwma)).toFixed(1)),
+          frameExecutionTimeMs: Number(diagFrameExecEwmaMs.toFixed(2)),
+          activeShipsCount: winAny.__BLESS_LAST_ACTIVE_SHIPS__ ?? 0,
+          movingShipsCount: winAny.__BLESS_LAST_MOVING_SHIPS__ ?? 0,
+          movementProcessingTimeMs: Number(diagMovementEwmaMs.toFixed(2)),
+          renderingTimeMs: Number(diagRenderEwmaMs.toFixed(2)),
+        });
+      }
     };
 
     animId = requestAnimationFrame(renderFrame);

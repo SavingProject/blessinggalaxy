@@ -6602,3 +6602,277 @@ test('Admin 2D Mode button (render2DModeEnabled): defaults to false (2.5D), togg
   assert.equal(isGlobalRender2DMode(), false);
 });
 
+import {
+  DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
+  createDefaultPerformanceDiagnosticMetrics,
+  normalizePerformanceDiagnosticMetrics,
+  createShipMovementBufferEntry,
+  ingestServerShipStateIntoBuffer,
+  stepBufferedShipKinematics,
+  updateCachedTrajectoryVector,
+  applyBatchFleetOrderOptimistic,
+  shouldTriggerReactHudSyncForDelta,
+  ShipMovementStateBufferEntry,
+} from './rules';
+
+test('Ship movement performance optimization & Admin MONITOREO: WebSocket-independent interpolation, movement state buffer, latency jitter smoothing, batch optimistic fleet orders, React render avoidance, and 9 diagnostic metrics', () => {
+  // 1. Admin MONITOREO is disabled by default and normalizes all 9 diagnostic metrics
+  assert.equal(DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED, false);
+  const defaultCfg = createDefaultAdminBlockchainConfig();
+  assert.equal(defaultCfg.performanceMonitorEnabled, false);
+
+  const enabledMonCfg = normalizeAdminBlockchainConfig({
+    ...defaultCfg,
+    performanceMonitorEnabled: true,
+  });
+  assert.equal(enabledMonCfg.performanceMonitorEnabled, true);
+
+  const defMetrics = createDefaultPerformanceDiagnosticMetrics();
+  assert.equal(defMetrics.realFps, 60);
+  assert.equal(defMetrics.activeShipsCount, 0);
+  assert.equal(defMetrics.messageQueueSize, 0);
+
+  const normMetrics = normalizePerformanceDiagnosticMetrics({
+    realFps: 59.8,
+    frameExecutionTimeMs: 4.327,
+    activeShipsCount: 420,
+    movingShipsCount: 380,
+    wsMessagesReceivedPerSec: 18,
+    wsMessagesProcessedPerSec: 18,
+    communicationLatencyMs: 24,
+    messageQueueSize: 2,
+    movementProcessingTimeMs: 0.412,
+    renderingTimeMs: 3.15,
+  });
+  assert.equal(normMetrics.realFps, 59.8);
+  assert.equal(normMetrics.frameExecutionTimeMs, 4.33);
+  assert.equal(normMetrics.activeShipsCount, 420);
+  assert.equal(normMetrics.movingShipsCount, 380);
+  assert.equal(normMetrics.wsMessagesReceivedPerSec, 18);
+  assert.equal(normMetrics.wsMessagesProcessedPerSec, 18);
+  assert.equal(normMetrics.communicationLatencyMs, 24);
+  assert.equal(normMetrics.messageQueueSize, 2);
+  assert.equal(normMetrics.movementProcessingTimeMs, 0.41);
+  assert.equal(normMetrics.renderingTimeMs, 3.15);
+
+  // 2. WebSocket-independent interpolation: ship never pauses when packet intervals exceed 60ms (e.g. 250ms network jitter)
+  const buf = createShipMovementBufferEntry(
+    {
+      id: 'ship-interp-1',
+      x: 1000,
+      y: 1000,
+      vx: 150,
+      vy: 0,
+      targetX: 2500,
+      targetY: 1000,
+      speed: 150,
+      angle: 0,
+      order: 'move',
+    },
+    1000
+  );
+
+  // Simulate 20 consecutive 16.67ms rAF frames (333ms total) WITHOUT a single WebSocket packet arriving:
+  // Previously, the 60ms dead-reckoning cap froze the ship at x = 1000 + 150 * 0.06 = 1009 after 60ms!
+  // Now, the ship advances monotonically on every single frame.
+  let prevX = buf.x;
+  for (let frame = 1; frame <= 20; frame++) {
+    stepBufferedShipKinematics(buf, 1 / 60, 1000 + frame * 16.67);
+    assert.ok(
+      buf.x > prevX,
+      `Frame ${frame}: ship must continue advancing monotonically (${buf.x} > ${prevX}) without freezing`
+    );
+    prevX = buf.x;
+  }
+  assert.ok(buf.x > 1040, `Expected continuous travel > 1040 over 333ms, got ${buf.x}`);
+
+  // When a slightly delayed WebSocket packet arrives behind our smooth visual progression along the same trajectory,
+  // latency jitter smoothing blends forward without snapping the ship backward or causing a pause.
+  const xBeforeDelayedPacket = buf.x;
+  ingestServerShipStateIntoBuffer(
+    buf,
+    {
+      id: 'ship-interp-1',
+      x: xBeforeDelayedPacket - 6, // slightly behind due to network transit latency
+      y: 1000,
+      vx: 150,
+      vy: 0,
+      targetX: 2500,
+      targetY: 1000,
+      speed: 150,
+      angle: 0,
+      order: 'move',
+    },
+    1340
+  );
+  stepBufferedShipKinematics(buf, 1 / 60, 1356);
+  assert.ok(
+    buf.x >= xBeforeDelayedPacket,
+    `Ship must not snap backward or pause when delayed packet arrives (${buf.x} >= ${xBeforeDelayedPacket})`
+  );
+
+  // 3. Batch fleet orders + Optimistic lock prevents stale in-flight packets from causing a momentary pause right after ordering ships
+  const movementBuffer = new Map<string, ShipMovementStateBufferEntry>();
+  const fleetShips: any[] = [];
+  for (let i = 0; i < 200; i++) {
+    fleetShips.push({
+      id: `ship-${i}`,
+      ownerId: 'p1',
+      ownerName: 'Commander',
+      typeId: 'interceptor',
+      x: 2000 + (i % 15) * 30,
+      y: 2000 + Math.floor(i / 15) * 30,
+      vx: 0,
+      vy: 0,
+      angle: 0,
+      energy: 500,
+      maxEnergy: 500,
+      power: 45,
+      speed: 170,
+      evasion: 0.25,
+      cargoCapacity: 0,
+      cargoCrystals: 0,
+      level: 3,
+      kills: 0,
+      order: 'idle',
+      targetX: 2000,
+      targetY: 2000,
+      targetShipId: null,
+      targetBaseId: null,
+      patrolOriginX: 2000,
+      patrolOriginY: 2000,
+      lastShotAt: 0,
+    });
+  }
+
+  const batchRes = applyBatchFleetOrderOptimistic({
+    ships: fleetShips,
+    selectedShipIds: fleetShips.map((s) => s.id),
+    playerId: 'p1',
+    order: 'move',
+    targetX: 5000,
+    targetY: 5000,
+    bases: [],
+    warsMap: {},
+    movementBuffer,
+    nowMs: 2000,
+  });
+  assert.equal(batchRes.updatedShipCount, 200);
+
+  // Verify ships received distinct squadron formation offsets and cached unit trajectory vectors
+  const firstEntry = movementBuffer.get('ship-0')!;
+  const secondEntry = movementBuffer.get('ship-1')!;
+  assert.ok(firstEntry && secondEntry);
+  assert.ok(
+    firstEntry.targetX !== secondEntry.targetX || firstEntry.targetY !== secondEntry.targetY
+  );
+  assert.ok(firstEntry.optimisticLockUntilMs > 2000);
+
+  // Step 2 frames after ordering
+  stepBufferedShipKinematics(firstEntry, 1 / 60, 2016);
+  stepBufferedShipKinematics(firstEntry, 1 / 60, 2033);
+  const progressedX = firstEntry.x;
+  assert.ok(progressedX > 2000);
+
+  // Simulate an old in-flight WebSocket packet arriving at t=2050ms still reporting the ship as 'idle' at (2000, 2000)
+  ingestServerShipStateIntoBuffer(
+    firstEntry,
+    {
+      id: 'ship-0',
+      x: 2000,
+      y: 2000,
+      vx: 0,
+      vy: 0,
+      targetX: 2000,
+      targetY: 2000,
+      speed: 170,
+      angle: 0,
+      order: 'idle',
+    },
+    2050
+  );
+  stepBufferedShipKinematics(firstEntry, 1 / 60, 2066);
+  assert.ok(
+    firstEntry.x > progressedX,
+    'Optimistic lock must ignore stale in-flight idle packet and keep ship moving smoothly without a momentary pause'
+  );
+
+  // 4. Large fleet scalability without artificial ship limits: stepping 600 simultaneous ships takes well under 25ms
+  for (let i = 200; i < 600; i++) {
+    const e = createShipMovementBufferEntry(
+      {
+        id: `ship-${i}`,
+        x: 1000 + i,
+        y: 1500 + i,
+        vx: 120,
+        vy: 90,
+        targetX: 8000,
+        targetY: 7500,
+        speed: 150,
+        angle: 0.64,
+        order: 'move',
+      },
+      2000
+    );
+    updateCachedTrajectoryVector(e, e.x, e.y, 8000, 7500, true);
+    movementBuffer.set(`ship-${i}`, e);
+  }
+  assert.equal(movementBuffer.size, 600);
+  const tStart = performance.now();
+  movementBuffer.forEach((entry) => {
+    stepBufferedShipKinematics(entry, 1 / 60, 2080);
+  });
+  const elapsedBatchMs = performance.now() - tStart;
+  assert.ok(
+    elapsedBatchMs < 25,
+    `Expected 600 simultaneous moving ships to step kinematics rapidly (<25ms), took ${elapsedBatchMs.toFixed(2)}ms`
+  );
+
+  // 5. Avoid unnecessary React re-renders on movement-only delta frames
+  assert.equal(
+    shouldTriggerReactHudSyncForDelta({
+      immediateUiSync: false,
+      hasChangedBases: false,
+      hasChatUpdate: false,
+      hasMessagesUpdate: false,
+      hasHistoryUpdate: false,
+      hasMarketUpdate: false,
+      hasZoneSummariesUpdate: false,
+      hasClansUpdate: false,
+      hasAdminFlagsChange: false,
+      shipCountChanged: false,
+      changedShipPatches: [
+        { id: 'ship-0', x: 2045, y: 2045, vx: 120, vy: 120, angle: 0.78 },
+        { id: 'ship-1', x: 2080, y: 2045, vx: 120, vy: 120, angle: 0.78 },
+      ],
+      currentPlayerPrev: { blocks: 10000, crystals: 5000, baseId: 'b1' },
+      currentPlayerNext: { blocks: 10000, crystals: 5000, baseId: 'b1' },
+      elapsedSinceLastReactSyncMs: 250,
+    }),
+    false
+  );
+  // Whereas an urgent UI update (e.g., player resource change) triggers React sync immediately
+  assert.equal(
+    shouldTriggerReactHudSyncForDelta({
+      immediateUiSync: false,
+      hasChangedBases: false,
+      hasChatUpdate: false,
+      hasMessagesUpdate: false,
+      hasHistoryUpdate: false,
+      hasMarketUpdate: false,
+      hasZoneSummariesUpdate: false,
+      hasClansUpdate: false,
+      hasAdminFlagsChange: false,
+      shipCountChanged: false,
+      changedShipPatches: [
+        { id: 'ship-0', x: 2045, y: 2045, vx: 120, vy: 120, angle: 0.78 },
+      ],
+      currentPlayerPrev: { blocks: 10000, crystals: 5000, baseId: 'b1' },
+      currentPlayerNext: { blocks: 10500, crystals: 5200, baseId: 'b1' },
+      elapsedSinceLastReactSyncMs: 250,
+    }),
+    true
+  );
+});
+
+

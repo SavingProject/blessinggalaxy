@@ -23,6 +23,7 @@ import {
   ExternalLink,
   Image as ImageIcon,
   Type,
+  Activity,
 } from 'lucide-react';
 import {
   ADMIN_DASHBOARD_DEFAULT_FONT_SIZE,
@@ -62,6 +63,10 @@ import {
   WBLESS_TO_BLOCK_BUY_RATE,
   GalaxyZoneSummary,
   TOTAL_GALAXY_ZONES,
+  DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
+  AdminPerformanceDiagnosticMetrics,
+  createDefaultPerformanceDiagnosticMetrics,
+  normalizePerformanceDiagnosticMetrics,
 } from '../game/rules';
 import { DynamicAssetIcon } from './DynamicAssetIcon';
 
@@ -212,6 +217,13 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [render2DModeEnabled, setRender2DModeEnabled] = useState<boolean>(
     DEFAULT_RENDER_2D_MODE_ENABLED
   );
+  const [performanceMonitorEnabled, setPerformanceMonitorEnabled] = useState<boolean>(
+    DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED
+  );
+  const [activeAdminTab, setActiveAdminTab] = useState<'general' | 'monitoreo'>('general');
+  const [perfMetrics, setPerfMetrics] = useState<AdminPerformanceDiagnosticMetrics>(() =>
+    createDefaultPerformanceDiagnosticMetrics()
+  );
   const [zoneActivationOverrides, setZoneActivationOverrides] = useState<
     Record<number, boolean | null>
   >(() => normalizeAdminZoneActivationOverrides());
@@ -288,6 +300,11 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       typeof cfg.render2DModeEnabled === 'boolean'
         ? cfg.render2DModeEnabled
         : DEFAULT_RENDER_2D_MODE_ENABLED
+    );
+    setPerformanceMonitorEnabled(
+      typeof cfg.performanceMonitorEnabled === 'boolean'
+        ? cfg.performanceMonitorEnabled
+        : DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED
     );
     setZoneActivationOverrides(
       normalizeAdminZoneActivationOverrides(cfg.zoneActivationOverrides)
@@ -443,6 +460,152 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       setSavingBusy(false);
     }
   };
+
+  const handleTogglePerformanceMonitor = async (nextEnabled?: boolean) => {
+    const targetState =
+      typeof nextEnabled === 'boolean' ? nextEnabled : !performanceMonitorEnabled;
+    setPerformanceMonitorEnabled(targetState);
+    if (!sessionToken) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setSavingBusy(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          performanceMonitorEnabled: targetState,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(data.error || 'No se pudo actualizar el estado de MONITOREO.');
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      setFeedbackMsg(
+        data.config?.performanceMonitorEnabled
+          ? 'MONITOREO DE DIAGNÓSTICO ACTIVADO (exclusivo para el Administrador).'
+          : 'MONITOREO DE DIAGNÓSTICO DESACTIVADO.'
+      );
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || 'Error al actualizar MONITOREO.');
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  // Suscripción en vivo a las métricas de diagnóstico cuando el admin está autenticado
+  useEffect(() => {
+    if (!isAuthenticated || !sessionToken) return;
+    let cancelled = false;
+    let bc: BroadcastChannel | null = null;
+    let lastClientTelemetryAtMs = 0;
+
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        bc = new BroadcastChannel('bless_galaxy_perf_monitor_v1');
+        bc.onmessage = (ev) => {
+          if (cancelled || !ev.data || ev.data.type !== 'perf_metrics') return;
+          lastClientTelemetryAtMs = Date.now();
+          setPerfMetrics(normalizePerformanceDiagnosticMetrics(ev.data.metrics));
+        };
+      } catch {
+        bc = null;
+      }
+    }
+
+    // Medición local rAF de FPS y tiempo de fotograma cuando el admin observa desde la misma pestaña
+    let rafId = 0;
+    let lastFrameTime = performance.now();
+    let rollingFps = 60;
+    let rollingFrameMs = 16.6;
+    const measureLocalFrame = (now: number) => {
+      if (cancelled) return;
+      const dt = Math.max(0.5, now - lastFrameTime);
+      lastFrameTime = now;
+      if (dt < 250) {
+        const instFps = Math.min(240, 1000 / dt);
+        rollingFps = rollingFps * 0.88 + instFps * 0.12;
+        rollingFrameMs = rollingFrameMs * 0.88 + dt * 0.12;
+      }
+      rafId = window.requestAnimationFrame(measureLocalFrame);
+    };
+    if (performanceMonitorEnabled) {
+      rafId = window.requestAnimationFrame(measureLocalFrame);
+    }
+
+    const pollServerMetrics = async () => {
+      if (cancelled) return;
+      const t0 = performance.now();
+      try {
+        const res = await fetch('/api/admin/performance-metrics', {
+          headers: {
+            Authorization: `Bearer ${sessionToken}`,
+          },
+          cache: 'no-store',
+        });
+        if (!res.ok || cancelled) return;
+        const rttMs = Math.max(1, Math.round(performance.now() - t0));
+        const data = await res.json();
+        if (!data?.ok || !data?.metrics || cancelled) return;
+        const srv = normalizePerformanceDiagnosticMetrics(data.metrics);
+        const hasFreshTabBroadcast = Date.now() - lastClientTelemetryAtMs < 1800;
+        if (!hasFreshTabBroadcast) {
+          setPerfMetrics(() =>
+            normalizePerformanceDiagnosticMetrics({
+              realFps: srv.realFps > 0 ? srv.realFps : Math.round(rollingFps),
+              frameExecutionTimeMs:
+                srv.frameExecutionTimeMs > 0
+                  ? srv.frameExecutionTimeMs
+                  : Number(rollingFrameMs.toFixed(2)),
+              activeShipsCount: srv.activeShipsCount,
+              movingShipsCount: srv.movingShipsCount,
+              wsMessagesReceivedPerSec: srv.wsMessagesReceivedPerSec,
+              wsMessagesProcessedPerSec: srv.wsMessagesProcessedPerSec,
+              communicationLatencyMs:
+                srv.communicationLatencyMs > 0 ? srv.communicationLatencyMs : rttMs,
+              messageQueueSize: srv.messageQueueSize,
+              movementProcessingTimeMs: srv.movementProcessingTimeMs,
+              renderingTimeMs:
+                srv.renderingTimeMs > 0
+                  ? srv.renderingTimeMs
+                  : Number(Math.max(0.15, rollingFrameMs * 0.35).toFixed(2)),
+              updatedAt: Date.now(),
+            })
+          );
+        } else {
+          setPerfMetrics((prev) => ({
+            ...prev,
+            activeShipsCount: Math.max(prev.activeShipsCount, srv.activeShipsCount),
+            movingShipsCount: Math.max(prev.movingShipsCount, srv.movingShipsCount),
+          }));
+        }
+      } catch {
+        // ignore network poll errors
+      }
+    };
+
+    void pollServerMetrics();
+    const pollInterval = window.setInterval(
+      pollServerMetrics,
+      performanceMonitorEnabled ? 750 : 2500
+    );
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(pollInterval);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      try {
+        bc?.close();
+      } catch {
+        // ignore
+      }
+    };
+  }, [isAuthenticated, performanceMonitorEnabled, sessionToken]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1403,6 +1566,23 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </button>
             <button
               type="button"
+              data-testid="admin-nav-monitoring-tab-btn"
+              onClick={() => {
+                setActiveAdminTab('monitoreo');
+                scrollToAdminSection('admin-section-monitoring');
+              }}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-extrabold transition cursor-pointer inline-flex items-center gap-1.5 ${
+                activeAdminTab === 'monitoreo' || performanceMonitorEnabled
+                  ? 'border-cyan-300 bg-cyan-600/35 text-cyan-100 shadow-lg'
+                  : 'border-cyan-500/45 bg-cyan-950/55 hover:bg-cyan-900/60 text-cyan-200'
+              }`}
+              title="Abrir pestaña de MONITOREO de diagnóstico en tiempo real (exclusivo Administrador)"
+            >
+              <Activity className="w-3.5 h-3.5" />
+              MONITOREO {performanceMonitorEnabled ? '(ACTIVO)' : '(OFF)'}
+            </button>
+            <button
+              type="button"
               onClick={() => scrollToAdminSection('admin-section-top')}
               className="rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 px-2 py-1.5 text-xs font-semibold text-slate-300 transition cursor-pointer"
               title="Subir al inicio"
@@ -1433,6 +1613,298 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             <span>{errorMsg}</span>
           </div>
         )}
+
+        {/* Pestaña y Panel de MONITOREO de Diagnóstico en Tiempo Real (Exclusivo para el Administrador en /admin · Por defecto desactivado) */}
+        <div
+          id="admin-section-monitoring"
+          data-testid="admin-monitoring-section"
+          className={`scroll-mt-16 rounded-2xl border p-5 shadow-xl space-y-4 transition ${
+            activeAdminTab === 'monitoreo'
+              ? 'border-cyan-400 bg-slate-900/95 ring-1 ring-cyan-400/40'
+              : 'border-cyan-500/35 bg-slate-900/90'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
+            <div className="flex items-start gap-2.5">
+              <div className="p-2.5 rounded-xl bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 shrink-0">
+                <Activity className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                    MONITOREO · Métricas de Diagnóstico y Rendimiento en Tiempo Real
+                  </h2>
+                  <span
+                    data-testid="admin-monitoring-status-badge"
+                    className={`px-2 py-0.5 rounded text-[0.68rem] font-extrabold border ${
+                      performanceMonitorEnabled
+                        ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+                        : 'bg-slate-800 border-slate-600 text-slate-300'
+                    }`}
+                  >
+                    {performanceMonitorEnabled ? 'ACTIVO' : 'DESACTIVADO POR DEFECTO'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Exclusivo del Dashboard de Administrador (<code>/admin</code>). Permite supervisar
+                  interpolación independiente de WebSocket, buffer de estados de movimiento, colas
+                  de mensajes, latencia y tiempos de ejecución por fotograma.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5">
+                <button
+                  type="button"
+                  data-testid="admin-tab-switch-general-btn"
+                  onClick={() => setActiveAdminTab('general')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-bold transition cursor-pointer ${
+                    activeAdminTab === 'general'
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Vista General
+                </button>
+                <button
+                  type="button"
+                  data-testid="admin-tab-switch-monitoring-btn"
+                  onClick={() => setActiveAdminTab('monitoreo')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-bold transition cursor-pointer ${
+                    activeAdminTab === 'monitoreo'
+                      ? 'bg-cyan-500 text-slate-950'
+                      : 'text-cyan-300 hover:text-cyan-200'
+                  }`}
+                >
+                  Pestaña MONITOREO
+                </button>
+              </div>
+
+              <button
+                type="button"
+                data-testid="admin-monitoring-toggle-btn"
+                disabled={savingBusy}
+                onClick={() => void handleTogglePerformanceMonitor(!performanceMonitorEnabled)}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-extrabold transition cursor-pointer shadow-md ${
+                  performanceMonitorEnabled
+                    ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                    : 'bg-cyan-600 hover:bg-cyan-500 text-white'
+                }`}
+              >
+                <Activity className="w-3.5 h-3.5" />
+                {performanceMonitorEnabled ? 'Desactivar MONITOREO' : 'Activar MONITOREO'}
+              </button>
+            </div>
+          </div>
+
+          {!performanceMonitorEnabled ? (
+            <div
+              data-testid="admin-monitoring-disabled-notice"
+              className="rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-300"
+            >
+              <div>
+                El módulo de <strong className="text-cyan-300">MONITOREO</strong> está{' '}
+                <strong className="text-amber-300">desactivado por defecto</strong>. Presiona el
+                botón <strong className="text-white">Activar MONITOREO</strong> para habilitar la
+                telemetría en vivo de los 9 indicadores de rendimiento.
+              </div>
+              <button
+                type="button"
+                data-testid="admin-monitoring-activate-inline-btn"
+                disabled={savingBusy}
+                onClick={() => void handleTogglePerformanceMonitor(true)}
+                className="rounded-lg bg-cyan-500 hover:bg-cyan-400 px-3 py-1.5 text-xs font-extrabold text-slate-950 cursor-pointer"
+              >
+                Activar Ahora
+              </button>
+            </div>
+          ) : null}
+
+          <div
+            data-testid="admin-monitoring-metrics-grid"
+            className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 transition ${
+              performanceMonitorEnabled ? 'opacity-100' : 'opacity-65'
+            }`}
+          >
+            {/* 1. FPS reales */}
+            <div
+              data-testid="admin-metric-real-fps"
+              className="rounded-xl border border-slate-800 bg-slate-950/90 p-3.5 flex flex-col justify-between"
+            >
+              <span className="text-[0.7rem] font-bold uppercase tracking-wider text-slate-400">
+                1. FPS reales
+              </span>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span
+                  data-testid="admin-metric-real-fps-value"
+                  className="text-xl font-extrabold font-mono text-emerald-300"
+                >
+                  {performanceMonitorEnabled ? perfMetrics.realFps : 0} FPS
+                </span>
+                <span className="text-[0.68rem] text-slate-400">requestAnimationFrame</span>
+              </div>
+            </div>
+
+            {/* 2. Tiempo de ejecución de cada fotograma */}
+            <div
+              data-testid="admin-metric-frame-exec-time"
+              className="rounded-xl border border-slate-800 bg-slate-950/90 p-3.5 flex flex-col justify-between"
+            >
+              <span className="text-[0.7rem] font-bold uppercase tracking-wider text-slate-400">
+                2. Tiempo de ejecución de cada fotograma
+              </span>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span
+                  data-testid="admin-metric-frame-exec-time-value"
+                  className="text-xl font-extrabold font-mono text-cyan-300"
+                >
+                  {performanceMonitorEnabled ? perfMetrics.frameExecutionTimeMs.toFixed(2) : '0.00'}{' '}
+                  ms
+                </span>
+                <span className="text-[0.68rem] text-slate-400">Presupuesto 16.67 ms</span>
+              </div>
+            </div>
+
+            {/* 3. Cantidad de naves activas */}
+            <div
+              data-testid="admin-metric-active-ships"
+              className="rounded-xl border border-slate-800 bg-slate-950/90 p-3.5 flex flex-col justify-between"
+            >
+              <span className="text-[0.7rem] font-bold uppercase tracking-wider text-slate-400">
+                3. Cantidad de naves activas
+              </span>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span
+                  data-testid="admin-metric-active-ships-value"
+                  className="text-xl font-extrabold font-mono text-sky-300"
+                >
+                  {performanceMonitorEnabled ? perfMetrics.activeShipsCount : 0}
+                </span>
+                <span className="text-[0.68rem] text-slate-400">
+                  En movimiento: {performanceMonitorEnabled ? perfMetrics.movingShipsCount : 0}
+                </span>
+              </div>
+            </div>
+
+            {/* 4. Mensajes WebSocket recibidos por segundo */}
+            <div
+              data-testid="admin-metric-ws-received-per-sec"
+              className="rounded-xl border border-slate-800 bg-slate-950/90 p-3.5 flex flex-col justify-between"
+            >
+              <span className="text-[0.7rem] font-bold uppercase tracking-wider text-slate-400">
+                4. Mensajes WebSocket recibidos por segundo
+              </span>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span
+                  data-testid="admin-metric-ws-received-per-sec-value"
+                  className="text-xl font-extrabold font-mono text-amber-300"
+                >
+                  {performanceMonitorEnabled ? perfMetrics.wsMessagesReceivedPerSec : 0} msg/s
+                </span>
+                <span className="text-[0.68rem] text-slate-400">Entrada WS</span>
+              </div>
+            </div>
+
+            {/* 5. Mensajes procesados por segundo */}
+            <div
+              data-testid="admin-metric-ws-processed-per-sec"
+              className="rounded-xl border border-slate-800 bg-slate-950/90 p-3.5 flex flex-col justify-between"
+            >
+              <span className="text-[0.7rem] font-bold uppercase tracking-wider text-slate-400">
+                5. Mensajes procesados por segundo
+              </span>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span
+                  data-testid="admin-metric-ws-processed-per-sec-value"
+                  className="text-xl font-extrabold font-mono text-indigo-300"
+                >
+                  {performanceMonitorEnabled ? perfMetrics.wsMessagesProcessedPerSec : 0} msg/s
+                </span>
+                <span className="text-[0.68rem] text-slate-400">Lotes procesados</span>
+              </div>
+            </div>
+
+            {/* 6. Latencia de comunicación */}
+            <div
+              data-testid="admin-metric-comm-latency"
+              className="rounded-xl border border-slate-800 bg-slate-950/90 p-3.5 flex flex-col justify-between"
+            >
+              <span className="text-[0.7rem] font-bold uppercase tracking-wider text-slate-400">
+                6. Latencia de comunicación
+              </span>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span
+                  data-testid="admin-metric-comm-latency-value"
+                  className="text-xl font-extrabold font-mono text-teal-300"
+                >
+                  {performanceMonitorEnabled ? perfMetrics.communicationLatencyMs : 0} ms
+                </span>
+                <span className="text-[0.68rem] text-slate-400">RTT / Jitter Buffer</span>
+              </div>
+            </div>
+
+            {/* 7. Tamaño de las colas de mensajes */}
+            <div
+              data-testid="admin-metric-queue-size"
+              className="rounded-xl border border-slate-800 bg-slate-950/90 p-3.5 flex flex-col justify-between"
+            >
+              <span className="text-[0.7rem] font-bold uppercase tracking-wider text-slate-400">
+                7. Tamaño de las colas de mensajes
+              </span>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span
+                  data-testid="admin-metric-queue-size-value"
+                  className="text-xl font-extrabold font-mono text-fuchsia-300"
+                >
+                  {performanceMonitorEnabled ? perfMetrics.messageQueueSize : 0}
+                </span>
+                <span className="text-[0.68rem] text-slate-400">Cola de lotes WS</span>
+              </div>
+            </div>
+
+            {/* 8. Tiempo de procesamiento de movimientos */}
+            <div
+              data-testid="admin-metric-movement-proc-time"
+              className="rounded-xl border border-slate-800 bg-slate-950/90 p-3.5 flex flex-col justify-between"
+            >
+              <span className="text-[0.7rem] font-bold uppercase tracking-wider text-slate-400">
+                8. Tiempo de procesamiento de movimientos
+              </span>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span
+                  data-testid="admin-metric-movement-proc-time-value"
+                  className="text-xl font-extrabold font-mono text-yellow-300"
+                >
+                  {performanceMonitorEnabled
+                    ? perfMetrics.movementProcessingTimeMs.toFixed(3)
+                    : '0.000'}{' '}
+                  ms
+                </span>
+                <span className="text-[0.68rem] text-slate-400">Cinemática + Interpolación</span>
+              </div>
+            </div>
+
+            {/* 9. Tiempo de renderizado */}
+            <div
+              data-testid="admin-metric-rendering-time"
+              className="rounded-xl border border-slate-800 bg-slate-950/90 p-3.5 flex flex-col justify-between"
+            >
+              <span className="text-[0.7rem] font-bold uppercase tracking-wider text-slate-400">
+                9. Tiempo de renderizado
+              </span>
+              <div className="mt-1 flex items-baseline justify-between">
+                <span
+                  data-testid="admin-metric-rendering-time-value"
+                  className="text-xl font-extrabold font-mono text-orange-300"
+                >
+                  {performanceMonitorEnabled ? perfMetrics.renderingTimeMs.toFixed(2) : '0.00'} ms
+                </span>
+                <span className="text-[0.68rem] text-slate-400">Canvas 2D / 2.5D</span>
+              </div>
+            </div>
+          </div>
+        </div>
 
         {/* Supervisión, Activación Progresiva / Manual y Observación en Vivo de las 6 Zonas (1–6) */}
         <div

@@ -5,6 +5,7 @@ import {
   BASE_INITIAL_PURCHASE_COST_BLOCKS,
   BASE_SEPARATION_DISTANCE,
   BASES_PER_ZONE,
+  DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
   DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
   DEFAULT_RENDER_2D_MODE_ENABLED,
   DEFAULT_RENDER_FPS,
@@ -696,6 +697,8 @@ export interface GalaxyWorldState {
   ramServerOnlyModeEnabled?: boolean;
   // Modo 2D plano ultraligero (en vez de 2.5D) activable por el Admin para máximo rendimiento y fluidez
   render2DModeEnabled?: boolean;
+  // Pestaña y botón MONITOREO exclusivo del Admin en su dashboard (por defecto false)
+  performanceMonitorEnabled?: boolean;
 }
 
 const BASE_PREFIXES = [
@@ -1604,5 +1607,6 @@ export function createInitialGalaxyWorld(): GalaxyWorldState {
     marketHistory: [],
     ramServerOnlyModeEnabled: DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
     render2DModeEnabled: DEFAULT_RENDER_2D_MODE_ENABLED,
+    performanceMonitorEnabled: DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
   };
 }

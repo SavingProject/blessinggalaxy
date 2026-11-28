@@ -12,6 +12,7 @@ import {
   BLESSING_DEFAULT_RPC_URL,
   BLOCK_TO_WBLESS_SELL_RATE,
   createDefaultAdminBlockchainConfig,
+  DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
   DEFAULT_BLESS_NATIVE_TX_FEE,
   DEFAULT_BLESS_TOKEN_TX_FEE,
   DEFAULT_CHAIN_ICON_URLS,
@@ -2947,6 +2948,7 @@ export function updateAdminBlockchainDashboardConfig(params: {
   gameplayPricing?: Partial<AdminGameplayPricingConfig>;
   ramServerOnlyModeEnabled?: boolean;
   render2DModeEnabled?: boolean;
+  performanceMonitorEnabled?: boolean;
 }): {
   ok: boolean;
   config: AdminBlockchainDashboardConfig;
@@ -3515,6 +3517,12 @@ export function updateAdminBlockchainDashboardConfig(params: {
     currentConfig.render2DModeEnabled = DEFAULT_RENDER_2D_MODE_ENABLED;
   }
 
+  if (typeof params.performanceMonitorEnabled === 'boolean') {
+    currentConfig.performanceMonitorEnabled = params.performanceMonitorEnabled;
+  } else if (typeof currentConfig.performanceMonitorEnabled !== 'boolean') {
+    currentConfig.performanceMonitorEnabled = DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED;
+  }
+
   const finalNormalized = normalizeAdminBlockchainConfig(currentConfig);
   finalNormalized.updatedAt = Date.now();
   const saved = saveEncryptedAdminVault(params.dataDir, {
@@ -3570,6 +3578,7 @@ export function getPublicActiveBlockchainConfig(
   gameplayPricing: AdminGameplayPricingConfig;
   ramServerOnlyModeEnabled: boolean;
   render2DModeEnabled: boolean;
+  performanceMonitorEnabled: boolean;
   networks: AdminBlockchainNetworkItem[];
   tokens: AdminExchangeTokenItem[];
   enabledNetworks: AdminBlockchainNetworkItem[];
@@ -3668,6 +3677,10 @@ export function getPublicActiveBlockchainConfig(
       typeof cfg.render2DModeEnabled === 'boolean'
         ? cfg.render2DModeEnabled
         : DEFAULT_RENDER_2D_MODE_ENABLED,
+    performanceMonitorEnabled:
+      typeof cfg.performanceMonitorEnabled === 'boolean'
+        ? cfg.performanceMonitorEnabled
+        : DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
     networks: cfg.networks,
     tokens: cfg.tokens,
     enabledNetworks: catalog.enabledNetworks,

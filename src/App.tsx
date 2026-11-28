@@ -80,6 +80,11 @@ import {
   computeUnobstructedFleetArrangement,
   DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
   getUnnecessaryLocalStorageKeysToPurge,
+  applyBatchFleetOrderOptimistic,
+  shouldTriggerReactHudSyncForDelta,
+  ShipMovementStateBufferEntry,
+  AdminPerformanceDiagnosticMetrics,
+  normalizePerformanceDiagnosticMetrics,
 } from './game/rules';
 import {
   createInitialGalaxyWorld,
@@ -412,6 +417,105 @@ export default function App() {
   const [selectedZoneId, setSelectedZoneId] = useState<number>(1);
   const activeZoneIdRef = useRef<number>(1);
   const worldSyncCoordinatorRef = useRef(createInitialWorldStateSyncCoordinator(1));
+  const shipMovementBufferRef = useRef<Map<string, ShipMovementStateBufferEntry>>(new Map());
+  const wsMessageQueueRef = useRef<Array<{ msg: any; source: WorldUpdateTransportSource }>>([]);
+  const wsQueueDrainScheduledRef = useRef<boolean>(false);
+  const wsPerfStatsRef = useRef({
+    receivedInWindow: 0,
+    processedInWindow: 0,
+    receivedPerSec: 0,
+    processedPerSec: 0,
+    lastRateWindowAtMs: performance.now(),
+    latencyMs: 12,
+    lastPingSentAtMs: 0,
+    maxQueueSizeInWindow: 0,
+    lastTelemetrySentAtMs: 0,
+  });
+  const perfBroadcastChannelRef = useRef<BroadcastChannel | null>(null);
+
+  useEffect(() => {
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        perfBroadcastChannelRef.current = new BroadcastChannel('bless_galaxy_perf_monitor_v1');
+      } catch {
+        perfBroadcastChannelRef.current = null;
+      }
+    }
+    return () => {
+      try {
+        perfBroadcastChannelRef.current?.close();
+      } catch {
+        // ignore
+      }
+      perfBroadcastChannelRef.current = null;
+    };
+  }, []);
+
+  const handleFrameDiagnostics = useCallback(
+    (frameSample: {
+      realFps: number;
+      frameExecutionTimeMs: number;
+      activeShipsCount: number;
+      movingShipsCount: number;
+      movementProcessingTimeMs: number;
+      renderingTimeMs: number;
+    }) => {
+      const nowPerf = performance.now();
+      const st = wsPerfStatsRef.current;
+      const elapsedSec = (nowPerf - st.lastRateWindowAtMs) / 1000;
+      if (elapsedSec >= 0.95) {
+        st.receivedPerSec = Math.round(st.receivedInWindow / Math.max(0.2, elapsedSec));
+        st.processedPerSec = Math.round(st.processedInWindow / Math.max(0.2, elapsedSec));
+        st.receivedInWindow = 0;
+        st.processedInWindow = 0;
+        st.lastRateWindowAtMs = nowPerf;
+      }
+
+      const currentQueueLen = wsMessageQueueRef.current.length;
+      const effectiveQueueSize = Math.max(currentQueueLen, st.maxQueueSizeInWindow);
+      st.maxQueueSizeInWindow = currentQueueLen;
+
+      if (nowPerf - st.lastTelemetrySentAtMs >= 550) {
+        st.lastTelemetrySentAtMs = nowPerf;
+        const payload: AdminPerformanceDiagnosticMetrics = normalizePerformanceDiagnosticMetrics({
+          realFps: frameSample.realFps,
+          frameExecutionTimeMs: frameSample.frameExecutionTimeMs,
+          activeShipsCount: frameSample.activeShipsCount,
+          movingShipsCount: frameSample.movingShipsCount,
+          wsMessagesReceivedPerSec: st.receivedPerSec,
+          wsMessagesProcessedPerSec: st.processedPerSec,
+          communicationLatencyMs: st.latencyMs,
+          messageQueueSize: effectiveQueueSize,
+          movementProcessingTimeMs: frameSample.movementProcessingTimeMs,
+          renderingTimeMs: frameSample.renderingTimeMs,
+          updatedAt: Date.now(),
+        });
+
+        try {
+          perfBroadcastChannelRef.current?.postMessage({
+            type: 'perf_metrics',
+            metrics: payload,
+          });
+        } catch {
+          // ignore
+        }
+
+        if (wsRef.current?.readyState === WebSocket.OPEN) {
+          try {
+            wsRef.current.send(
+              JSON.stringify({
+                type: 'ws:perf_telemetry',
+                metrics: payload,
+              })
+            );
+          } catch {
+            // ignore
+          }
+        }
+      }
+    },
+    []
+  );
 
   const buildZoneQuery = useCallback((pid?: string | null, zId?: number) => {
     const params = new URLSearchParams();
@@ -528,6 +632,18 @@ export default function App() {
 
       if (msg.type === 'ws:pong') {
         lastPacketPerfTime = performance.now();
+        wsPerfStatsRef.current.processedInWindow += 1;
+        if (typeof (msg as any).clientTime === 'number' && (msg as any).clientTime > 0) {
+          const rtt = Math.max(1, Date.now() - (msg as any).clientTime);
+          wsPerfStatsRef.current.latencyMs = Math.round(
+            wsPerfStatsRef.current.latencyMs * 0.7 + rtt * 0.3
+          );
+        } else if (wsPerfStatsRef.current.lastPingSentAtMs > 0) {
+          const rtt = Math.max(1, performance.now() - wsPerfStatsRef.current.lastPingSentAtMs);
+          wsPerfStatsRef.current.latencyMs = Math.round(
+            wsPerfStatsRef.current.latencyMs * 0.7 + rtt * 0.3
+          );
+        }
         worldSyncCoordinatorRef.current = {
           ...worldSyncCoordinatorRef.current,
           wsConnected: true,
@@ -538,6 +654,7 @@ export default function App() {
 
       if (msg.type === 'ws:action:result' && typeof msg.requestId === 'string') {
         lastPacketPerfTime = performance.now();
+        wsPerfStatsRef.current.processedInWindow += 1;
         worldSyncCoordinatorRef.current = {
           ...worldSyncCoordinatorRef.current,
           wsConnected: true,
@@ -554,6 +671,14 @@ export default function App() {
           });
         }
         return;
+      }
+
+      wsPerfStatsRef.current.processedInWindow += 1;
+      if (typeof msg.serverTime === 'number' && msg.serverTime > 0) {
+        const approxOneWay = Math.max(1, Math.min(450, Math.abs(Date.now() - msg.serverTime)));
+        wsPerfStatsRef.current.latencyMs = Math.round(
+          wsPerfStatsRef.current.latencyMs * 0.85 + approxOneWay * 0.15
+        );
       }
 
       if (msg.type === 'world:tick' && msg.world && Array.isArray(msg.world.bases)) {
@@ -666,6 +791,10 @@ export default function App() {
             typeof d.externalWalletEnabled === 'boolean'
               ? d.externalWalletEnabled
               : cur.externalWalletEnabled,
+          performanceMonitorEnabled:
+            typeof (d as any).performanceMonitorEnabled === 'boolean'
+              ? (d as any).performanceMonitorEnabled
+              : cur.performanceMonitorEnabled,
           zoneActivationOverrides: d.zoneActivationOverrides ?? cur.zoneActivationOverrides,
           gameplayPricing: d.gameplayPricing ?? cur.gameplayPricing,
           clans: Array.isArray(d.clans) ? d.clans : cur.clans,
@@ -693,28 +822,70 @@ export default function App() {
 
         worldRef.current = nextWorld;
         const now = performance.now();
-        const renderFpsChanged =
-          typeof d.renderFps === 'number' &&
-          normalizeAdminRenderFps(d.renderFps) !== normalizeAdminRenderFps(cur.renderFps);
-        const render2DModeChanged =
-          typeof d.render2DModeEnabled === 'boolean' &&
-          d.render2DModeEnabled !== Boolean(cur.render2DModeEnabled);
-        const hasUrgentUiUpdate =
-          Boolean(msg.immediateUiSync) ||
-          renderFpsChanged ||
-          render2DModeChanged ||
-          Array.isArray(d.chatMessages) ||
-          Array.isArray(d.messages) ||
-          Array.isArray(d.marketOrders);
-        // El Canvas 2D lee `worldRef.current` al instante en cada cuadro (60 FPS sin latencia),
-        // mientras React actualiza los paneles HUD a una cadencia controlada para no bloquear jamás la animación.
+        const curPid = currentPlayerIdRef.current;
+        const hasAdminFlagsChange =
+          (typeof d.renderFps === 'number' &&
+            normalizeAdminRenderFps(d.renderFps) !== normalizeAdminRenderFps(cur.renderFps)) ||
+          (typeof d.render2DModeEnabled === 'boolean' &&
+            d.render2DModeEnabled !== Boolean(cur.render2DModeEnabled)) ||
+          (typeof d.externalWalletEnabled === 'boolean' &&
+            d.externalWalletEnabled !== Boolean(cur.externalWalletEnabled));
+        // Separación estricta entre comunicación, simulación y renderizado React:
+        // Si el paquete delta únicamente mueve coordenadas de naves, evitamos re-renderizar el árbol React.
         if (
-          (hasUrgentUiUpdate && now - lastReactSync >= 55) ||
-          now - lastReactSync >= 220
+          shouldTriggerReactHudSyncForDelta({
+            immediateUiSync: msg.immediateUiSync,
+            hasChangedBases: Array.isArray(d.changedBases) && d.changedBases.length > 0,
+            hasChatUpdate: Array.isArray(d.chatMessages),
+            hasMessagesUpdate: Array.isArray(d.messages),
+            hasHistoryUpdate: Array.isArray(d.attackHistory) || Array.isArray(d.marketHistory),
+            hasMarketUpdate: Array.isArray(d.marketOrders),
+            hasZoneSummariesUpdate: Array.isArray(d.zoneSummaries),
+            hasClansUpdate: Array.isArray(d.clans),
+            hasAdminFlagsChange,
+            shipCountChanged: updatedShips.length !== cur.ships.length,
+            changedShipPatches: d.changedShips ?? null,
+            currentPlayerPrev: curPid ? cur.players[curPid] ?? null : null,
+            currentPlayerNext: curPid ? nextWorld.players[curPid] ?? null : null,
+            elapsedSinceLastReactSyncMs: now - lastReactSync,
+          })
         ) {
           lastReactSync = now;
           setWorld(nextWorld);
         }
+      }
+    };
+
+    const drainWsMessageQueue = () => {
+      wsQueueDrainScheduledRef.current = false;
+      if (unmounted) {
+        wsMessageQueueRef.current.length = 0;
+        return;
+      }
+      const queue = wsMessageQueueRef.current;
+      if (queue.length === 0) return;
+      // Procesamiento por lotes optimizado: si se acumularon múltiples paquetes en la cola,
+      // procesamos en orden en un solo barrido sin bloquear el hilo de animación.
+      const batch = queue.splice(0, queue.length);
+      for (let i = 0; i < batch.length; i++) {
+        applyIncomingWorldMessage(batch[i].msg, batch[i].source);
+      }
+    };
+
+    const enqueueIncomingWorldMessage = (msg: any, source: WorldUpdateTransportSource = 'ws') => {
+      if (unmounted || !msg) return;
+      wsPerfStatsRef.current.receivedInWindow += 1;
+      if (msg.type === 'ws:pong' || msg.type === 'ws:action:result') {
+        applyIncomingWorldMessage(msg, source);
+        return;
+      }
+      wsMessageQueueRef.current.push({ msg, source });
+      if (wsMessageQueueRef.current.length > wsPerfStatsRef.current.maxQueueSizeInWindow) {
+        wsPerfStatsRef.current.maxQueueSizeInWindow = wsMessageQueueRef.current.length;
+      }
+      if (!wsQueueDrainScheduledRef.current) {
+        wsQueueDrainScheduledRef.current = true;
+        queueMicrotask(drainWsMessageQueue);
       }
     };
 
@@ -803,6 +974,7 @@ export default function App() {
           wsPingTimer = setInterval(() => {
             if (ws?.readyState === WebSocket.OPEN) {
               try {
+                wsPerfStatsRef.current.lastPingSentAtMs = performance.now();
                 ws.send(
                   JSON.stringify({
                     type: 'ws:ping',
@@ -813,13 +985,13 @@ export default function App() {
                 // ignore
               }
             }
-          }, 15_000);
+          }, 5_000);
         };
 
         ws.onmessage = (ev) => {
           try {
             const msg = JSON.parse(String(ev.data));
-            applyIncomingWorldMessage(msg, 'ws');
+            enqueueIncomingWorldMessage(msg, 'ws');
           } catch {
             // ignore malformed frame
           }
@@ -2470,6 +2642,29 @@ export default function App() {
       setCommandMode(null);
       playSelectedFleetTurbineSound(ids);
 
+      if (modeToExecute === 'attack_move' || modeToExecute === 'patrol') {
+        const cur = worldRef.current;
+        if (cur && ids.length > 0) {
+          const curWarsMap: Record<string, string[]> = {};
+          for (const [pid, p] of Object.entries(cur.players)) {
+            curWarsMap[pid] = p.declaredWarOnIds || [];
+          }
+          applyBatchFleetOrderOptimistic({
+            ships: cur.ships,
+            selectedShipIds: ids,
+            playerId: currentPlayerId,
+            order: modeToExecute,
+            targetX: Math.round(worldX),
+            targetY: Math.round(worldY),
+            zoneId: cur.activeZoneId,
+            bases: cur.bases,
+            warsMap: curWarsMap,
+            movementBuffer: shipMovementBufferRef.current,
+            nowMs: performance.now(),
+          });
+        }
+      }
+
       if (modeToExecute === 'attack_move') {
         sendAction('fleet_order', {
           order: 'attack_move',
@@ -2595,48 +2790,19 @@ export default function App() {
       }
 
       if (cur && (!targetBase || targetBase.ownerId === currentPlayerId)) {
-        const idSet = new Set(activeSelectedWarshipIds);
-        for (const s of cur.ships) {
-          if (
-            s.ownerId === currentPlayerId &&
-            s.energy > 0 &&
-            !SHIP_CATALOG[s.typeId].isHarvester &&
-            idSet.has(s.id)
-          ) {
-            let destX = Math.round(worldX);
-            let destY = Math.round(worldY);
-            for (const b of cur.bases) {
-              if (!b.ownerId || b.ownerId === currentPlayerId || b.isDestroyed) continue;
-              if (areOwnersAtWar(currentPlayerId, b.ownerId, curWarsMap)) continue;
-              const clamped = clampPointOutsideBaseDefensePerimeter(
-                destX,
-                destY,
-                b.x,
-                b.y,
-                b.level,
-                getShipSpacingRadius(s.typeId) + 12
-              );
-              if (clamped.wasClamped) {
-                destX = clamped.x;
-                destY = clamped.y;
-              }
-            }
-            s.order = 'move';
-            s.isDisengagingMove = true;
-            s.targetBaseId = null;
-            s.targetX = destX;
-            s.targetY = destY;
-            s.lastUnderFireAt = 0;
-            const dx = destX - s.x;
-            const dy = destY - s.y;
-            const dist = Math.hypot(dx, dy);
-            if (dist > 8) {
-              s.angle = Math.atan2(dy, dx);
-              s.vx = (dx / dist) * s.speed;
-              s.vy = (dy / dist) * s.speed;
-            }
-          }
-        }
+        applyBatchFleetOrderOptimistic({
+          ships: cur.ships,
+          selectedShipIds: activeSelectedWarshipIds,
+          playerId: currentPlayerId,
+          order: 'move',
+          targetX: Math.round(worldX),
+          targetY: Math.round(worldY),
+          zoneId: cur.activeZoneId,
+          bases: cur.bases,
+          warsMap: curWarsMap,
+          movementBuffer: shipMovementBufferRef.current,
+          nowMs: performance.now(),
+        });
       }
 
       if (targetBase && targetBase.ownerId !== currentPlayerId) {
@@ -2922,6 +3088,8 @@ export default function App() {
         flagPlacementMode={flagPlacementMode}
         selectedDefenseId={selectedDefenseId}
         graphicsQuality={graphicsQuality}
+        shipMovementBufferRef={shipMovementBufferRef}
+        onFrameDiagnostics={handleFrameDiagnostics}
         onSelectBase={(b) => {
           setSelectedBaseId(b ? b.id : null);
           selectedShipIdsRef.current = [];

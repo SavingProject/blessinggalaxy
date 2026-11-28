@@ -6166,6 +6166,7 @@ export interface AdminGameplayPricingConfig {
 
 export const DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED = true; // Modo Memoria RAM + Servidor Oficial (sin persistencia local innecesaria)
 export const DEFAULT_RENDER_2D_MODE_ENABLED = false; // Modo 2D plano ultraligero (en vez de 2.5D) activable por el Admin para máximo rendimiento y fluidez
+export const DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED = false; // Pestaña y botón MONITOREO exclusivo del Admin en su dashboard (por defecto desactivado)
 
 export type AdminZoneActivationOverrides = Record<number, boolean | null | undefined>;
 
@@ -6189,6 +6190,7 @@ export interface AdminBlockchainDashboardConfig {
   externalWalletEnabled?: boolean; // Si es true (por defecto), los usuarios pueden conectar MetaMask u otra wallet; el Admin puede desactivarlo
   ramServerOnlyModeEnabled?: boolean; // Si es true, desactiva escrituras automáticas/backups en localStorage y mantiene estados temporales en RAM usando el servidor como fuente oficial
   render2DModeEnabled?: boolean; // Si es true, todo el juego se renderiza en 2D en vez de 2.5D para consumir muchos menos recursos y mejorar la fluidez
+  performanceMonitorEnabled?: boolean; // Si es true, activa el MONITOREO de diagnóstico en tiempo real exclusivo del Admin en /admin (por defecto false)
   zoneActivationOverrides?: Record<number, boolean | null>; // Control manual del Admin para activar (true) o desactivar (false) zonas aunque esté llena o no la anterior
   gameplayPricing?: AdminGameplayPricingConfig; // Precios y tiempos de actualización de la base + precios y consumos de las super armas + clanes editables por el Admin
   updatedAt: number;
@@ -6403,6 +6405,7 @@ export function createDefaultAdminBlockchainConfig(): AdminBlockchainDashboardCo
     externalWalletEnabled: DEFAULT_EXTERNAL_WALLET_ENABLED,
     ramServerOnlyModeEnabled: DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
     render2DModeEnabled: DEFAULT_RENDER_2D_MODE_ENABLED,
+    performanceMonitorEnabled: DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
     zoneActivationOverrides: {},
     gameplayPricing: createDefaultAdminGameplayPricingConfig(),
     updatedAt: Date.now(),
@@ -6628,6 +6631,10 @@ export function normalizeAdminBlockchainConfig(
       typeof base.render2DModeEnabled === 'boolean'
         ? base.render2DModeEnabled
         : DEFAULT_RENDER_2D_MODE_ENABLED,
+    performanceMonitorEnabled:
+      typeof base.performanceMonitorEnabled === 'boolean'
+        ? base.performanceMonitorEnabled
+        : DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
     zoneActivationOverrides: normalizeAdminZoneActivationOverrides(base.zoneActivationOverrides),
     gameplayPricing: normalizeAdminGameplayPricingConfig(base.gameplayPricing),
   };
@@ -12827,6 +12834,839 @@ export function getUnnecessaryLocalStorageKeysToPurge(allKeys: ReadonlyArray<str
     );
   });
 }
+
+// ============================================================================
+// MOTOR DE MOVIMIENTO CONTINUO INDEPENDIENTE DE WEBSOCKET, BUFFER DE ESTADOS,
+// SUAVIZADO ANTE VARIACIONES DE LATENCIA, CACHÉ DE TRAYECTORIAS, LOTES Y MONITOREO
+// ============================================================================
+
+export interface AdminPerformanceDiagnosticMetrics {
+  realFps: number; // FPS reales
+  frameExecutionTimeMs: number; // Tiempo de ejecución de cada fotograma (ms)
+  activeShipsCount: number; // Cantidad de naves activas
+  movingShipsCount: number; // Cantidad de naves en movimiento activo
+  wsMessagesReceivedPerSec: number; // Mensajes WebSocket recibidos por segundo
+  wsMessagesProcessedPerSec: number; // Mensajes procesados por segundo
+  communicationLatencyMs: number; // Latencia de comunicación (ms)
+  messageQueueSize: number; // Tamaño de las colas de mensajes
+  movementProcessingTimeMs: number; // Tiempo de procesamiento de movimientos (ms)
+  renderingTimeMs: number; // Tiempo de renderizado (ms)
+  updatedAt: number;
+}
+
+export function createDefaultPerformanceDiagnosticMetrics(
+  nowMs = Date.now()
+): AdminPerformanceDiagnosticMetrics {
+  return {
+    realFps: 60,
+    frameExecutionTimeMs: 0,
+    activeShipsCount: 0,
+    movingShipsCount: 0,
+    wsMessagesReceivedPerSec: 0,
+    wsMessagesProcessedPerSec: 0,
+    communicationLatencyMs: 0,
+    messageQueueSize: 0,
+    movementProcessingTimeMs: 0,
+    renderingTimeMs: 0,
+    updatedAt: nowMs,
+  };
+}
+
+export function normalizePerformanceDiagnosticMetrics(
+  raw?: Partial<AdminPerformanceDiagnosticMetrics> | null,
+  nowMs = Date.now()
+): AdminPerformanceDiagnosticMetrics {
+  const def = createDefaultPerformanceDiagnosticMetrics(nowMs);
+  if (!raw || typeof raw !== 'object') return def;
+  const safeNum = (v: unknown, fallback: number, decimals = 2) => {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) return fallback;
+    const f = Math.pow(10, decimals);
+    return Math.round(n * f) / f;
+  };
+  return {
+    realFps: safeNum(raw.realFps, def.realFps, 1),
+    frameExecutionTimeMs: safeNum(raw.frameExecutionTimeMs, def.frameExecutionTimeMs, 2),
+    activeShipsCount: Math.max(0, Math.floor(safeNum(raw.activeShipsCount, def.activeShipsCount, 0))),
+    movingShipsCount: Math.max(0, Math.floor(safeNum(raw.movingShipsCount, def.movingShipsCount, 0))),
+    wsMessagesReceivedPerSec: safeNum(raw.wsMessagesReceivedPerSec, def.wsMessagesReceivedPerSec, 1),
+    wsMessagesProcessedPerSec: safeNum(raw.wsMessagesProcessedPerSec, def.wsMessagesProcessedPerSec, 1),
+    communicationLatencyMs: safeNum(raw.communicationLatencyMs, def.communicationLatencyMs, 1),
+    messageQueueSize: Math.max(0, Math.floor(safeNum(raw.messageQueueSize, def.messageQueueSize, 0))),
+    movementProcessingTimeMs: safeNum(raw.movementProcessingTimeMs, def.movementProcessingTimeMs, 2),
+    renderingTimeMs: safeNum(raw.renderingTimeMs, def.renderingTimeMs, 2),
+    updatedAt: typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : nowMs,
+  };
+}
+
+export interface ShipMovementStateBufferEntry {
+  id: string;
+  // Posición y ángulo visual continuo actualizado en cada requestAnimationFrame (independiente de WebSocket)
+  x: number;
+  y: number;
+  angle: number;
+  // Velocidad cinemática continua en el cliente
+  vx: number;
+  vy: number;
+  speed: number;
+  // Buffer de estados autoritativos del servidor para absorber variaciones de latencia (jitter)
+  serverX: number;
+  serverY: number;
+  serverVx: number;
+  serverVy: number;
+  serverAngle: number;
+  targetX: number | null;
+  targetY: number | null;
+  order: string;
+  lastServerPacketAtMs: number;
+  packetIntervalEwmaMs: number;
+  jitterEwmaMs: number;
+  // Caché de vector unitario de trayectoria para evitar cálculos trigonométricos/hipotenusa repetitivos
+  cachedTargetX: number | null;
+  cachedTargetY: number | null;
+  cachedAnchorX: number;
+  cachedAnchorY: number;
+  cachedDirX: number;
+  cachedDirY: number;
+  cachedHeadingRad: number;
+  cachedDistToTarget: number;
+  // Bloqueo optimista de comando en lote para que paquetes en vuelo previos a la orden no pausen la nave
+  optimisticLockUntilMs: number;
+  optimisticTargetX: number | null;
+  optimisticTargetY: number | null;
+  optimisticVx: number;
+  optimisticVy: number;
+  optimisticAngle: number;
+  optimisticOrder: string | null;
+  // Estado visual auxiliar para renderizado de estela, inclinación e impacto
+  bank: number;
+  hitFlash: number;
+  lastEnergy: number;
+  trail: Array<{ x: number; y: number; angle: number }>;
+  lastTrailSampleMs: number;
+}
+
+export interface ShipKinematicSnapshotInput {
+  id: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  speed?: number;
+  energy?: number;
+  targetX?: number | null;
+  targetY?: number | null;
+  order?: string;
+}
+
+/**
+ * Actualiza la caché de trayectoria unitaria hacia `(targetX, targetY)` únicamente cuando
+ * cambia el destino o la nave se ha desplazado lo suficiente desde el último punto de anclaje,
+ * evitando cálculos repetitivos de `Math.hypot` y `Math.atan2` en cada fotograma.
+ */
+export function updateCachedTrajectoryVector(
+  entry: ShipMovementStateBufferEntry,
+  fromX: number,
+  fromY: number,
+  targetX: number | null,
+  targetY: number | null,
+  forceRefresh = false
+): void {
+  if (typeof targetX !== 'number' || typeof targetY !== 'number') {
+    entry.cachedTargetX = null;
+    entry.cachedTargetY = null;
+    entry.cachedDirX = Math.cos(entry.angle);
+    entry.cachedDirY = Math.sin(entry.angle);
+    entry.cachedDistToTarget = 0;
+    return;
+  }
+
+  const targetChanged =
+    entry.cachedTargetX === null ||
+    entry.cachedTargetY === null ||
+    Math.abs(targetX - entry.cachedTargetX) > 0.5 ||
+    Math.abs(targetY - entry.cachedTargetY) > 0.5;
+  const anchorMovedSq =
+    (fromX - entry.cachedAnchorX) * (fromX - entry.cachedAnchorX) +
+    (fromY - entry.cachedAnchorY) * (fromY - entry.cachedAnchorY);
+
+  if (!forceRefresh && !targetChanged && anchorMovedSq < 36) {
+    // Reusar vector unitario cacheado y actualizar distancia proyectada por producto punto O(1)
+    const remDx = targetX - fromX;
+    const remDy = targetY - fromY;
+    const dotDist = remDx * entry.cachedDirX + remDy * entry.cachedDirY;
+    entry.cachedDistToTarget = Math.max(0, dotDist);
+    return;
+  }
+
+  const dx = targetX - fromX;
+  const dy = targetY - fromY;
+  const dist = Math.hypot(dx, dy);
+  entry.cachedTargetX = targetX;
+  entry.cachedTargetY = targetY;
+  entry.cachedAnchorX = fromX;
+  entry.cachedAnchorY = fromY;
+  entry.cachedDistToTarget = dist;
+  if (dist > 0.5) {
+    entry.cachedDirX = dx / dist;
+    entry.cachedDirY = dy / dist;
+    entry.cachedHeadingRad = Math.atan2(dy, dx);
+  } else {
+    entry.cachedDirX = Math.cos(entry.angle);
+    entry.cachedDirY = Math.sin(entry.angle);
+    entry.cachedHeadingRad = entry.angle;
+  }
+}
+
+export function createShipMovementBufferEntry(
+  ship: ShipKinematicSnapshotInput,
+  nowMs = Date.now()
+): ShipMovementStateBufferEntry {
+  const vx = Number(ship.vx) || 0;
+  const vy = Number(ship.vy) || 0;
+  const spd = Math.max(Number(ship.speed) || 0, Math.hypot(vx, vy));
+  const tx = typeof ship.targetX === 'number' ? ship.targetX : null;
+  const ty = typeof ship.targetY === 'number' ? ship.targetY : null;
+  const entry: ShipMovementStateBufferEntry = {
+    id: ship.id,
+    x: Number(ship.x) || 0,
+    y: Number(ship.y) || 0,
+    angle: Number(ship.angle) || 0,
+    vx,
+    vy,
+    speed: spd,
+    serverX: Number(ship.x) || 0,
+    serverY: Number(ship.y) || 0,
+    serverVx: vx,
+    serverVy: vy,
+    serverAngle: Number(ship.angle) || 0,
+    targetX: tx,
+    targetY: ty,
+    order: String(ship.order || 'defend'),
+    lastServerPacketAtMs: nowMs,
+    packetIntervalEwmaMs: SERVER_SIMULATION_TICK_INTERVAL_MS,
+    jitterEwmaMs: 4,
+    cachedTargetX: null,
+    cachedTargetY: null,
+    cachedAnchorX: Number(ship.x) || 0,
+    cachedAnchorY: Number(ship.y) || 0,
+    cachedDirX: Math.cos(Number(ship.angle) || 0),
+    cachedDirY: Math.sin(Number(ship.angle) || 0),
+    cachedHeadingRad: Number(ship.angle) || 0,
+    cachedDistToTarget: 0,
+    optimisticLockUntilMs: 0,
+    optimisticTargetX: null,
+    optimisticTargetY: null,
+    optimisticVx: 0,
+    optimisticVy: 0,
+    optimisticAngle: Number(ship.angle) || 0,
+    optimisticOrder: null,
+    bank: 0,
+    hitFlash: 0,
+    lastEnergy: Number(ship.energy) || 100,
+    trail: [{ x: Number(ship.x) || 0, y: Number(ship.y) || 0, angle: Number(ship.angle) || 0 }],
+    lastTrailSampleMs: nowMs,
+  };
+  updateCachedTrajectoryVector(entry, entry.x, entry.y, tx, ty, true);
+  return entry;
+}
+
+/**
+ * Ingiere un nuevo estado autoritativo del servidor en el Buffer de Estados de Movimiento:
+ * - Mide variaciones de latencia (jitter EWMA) entre paquetes.
+ * - Protege órdenes locales en vuelo (`optimisticLockUntilMs`) para que un paquete delta anterior
+ *   a la orden del jugador no detenga ni retroceda momentáneamente la nave recién ordenada.
+ */
+export function ingestServerShipStateIntoBuffer(
+  entry: ShipMovementStateBufferEntry,
+  ship: ShipKinematicSnapshotInput,
+  nowMs = Date.now()
+): void {
+  const sx = Number(ship.x) || 0;
+  const sy = Number(ship.y) || 0;
+  const svx = Number(ship.vx) || 0;
+  const svy = Number(ship.vy) || 0;
+  const sAngle = Number(ship.angle) || 0;
+  const sOrder = String(ship.order || entry.order || 'defend');
+  const sTx = typeof ship.targetX === 'number' ? ship.targetX : null;
+  const sTy = typeof ship.targetY === 'number' ? ship.targetY : null;
+  const sSpd = Math.max(Number(ship.speed) || 0, Math.hypot(svx, svy), entry.speed);
+
+  if (typeof ship.energy === 'number') {
+    if (ship.energy < entry.lastEnergy - 0.5) {
+      entry.hitFlash = 1.0;
+    }
+    entry.lastEnergy = ship.energy;
+  }
+
+  const posChanged = Math.abs(sx - entry.serverX) > 0.25 || Math.abs(sy - entry.serverY) > 0.25;
+  const velChanged = Math.abs(svx - entry.serverVx) > 0.5 || Math.abs(svy - entry.serverVy) > 0.5;
+  const targetChanged = sTx !== entry.targetX || sTy !== entry.targetY;
+
+  if (posChanged || velChanged || targetChanged) {
+    const dtPacketMs = Math.max(4, Math.min(400, nowMs - entry.lastServerPacketAtMs));
+    const jitterSample = Math.abs(dtPacketMs - entry.packetIntervalEwmaMs);
+    entry.packetIntervalEwmaMs = entry.packetIntervalEwmaMs * 0.8 + dtPacketMs * 0.2;
+    entry.jitterEwmaMs = entry.jitterEwmaMs * 0.8 + jitterSample * 0.2;
+    entry.lastServerPacketAtMs = nowMs;
+  }
+
+  // Verificar si existe un bloqueo optimista de movimiento reciente (ej. clic derecho hace <260ms)
+  if (nowMs < entry.optimisticLockUntilMs) {
+    const optTx = entry.optimisticTargetX;
+    const optTy = entry.optimisticTargetY;
+    const serverConfirmedOrder =
+      optTx !== null &&
+      optTy !== null &&
+      sTx !== null &&
+      sTy !== null &&
+      Math.hypot(sTx - optTx, sTy - optTy) <= 650 &&
+      Math.hypot(svx, svy) > 2;
+
+    if (serverConfirmedOrder) {
+      // El servidor ya confirmó y procesó la orden en lote; liberar bloqueo optimista
+      entry.optimisticLockUntilMs = 0;
+    } else {
+      // Paquete pre-orden en vuelo: actualizar ancla de posición del servidor pero conservar
+      // la velocidad y destino optimistas para que la nave no sufra una pausa momentánea
+      entry.serverX = sx;
+      entry.serverY = sy;
+      entry.speed = sSpd;
+      return;
+    }
+  }
+
+  entry.serverX = sx;
+  entry.serverY = sy;
+  entry.serverVx = svx;
+  entry.serverVy = svy;
+  entry.serverAngle = sAngle;
+  entry.targetX = sTx;
+  entry.targetY = sTy;
+  entry.order = sOrder;
+  entry.speed = sSpd;
+
+  updateCachedTrajectoryVector(entry, entry.x, entry.y, sTx, sTy, targetChanged);
+}
+
+function lerpAngleShortest(a: number, b: number, t: number): number {
+  const diff = ((b - a + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+  return a + diff * t;
+}
+
+/**
+ * Avanza la posición visual de una nave en cada `requestAnimationFrame` de forma 100%
+ * independiente de la llegada de paquetes WebSocket:
+ * 1. Integra continuamente la velocidad a lo largo de la trayectoria cacheada en cada fotograma (`dtSec`),
+ *    eliminando el límite antiguo de 60ms que congelaba las naves ante variaciones de red.
+ * 2. Proyecta el estado del buffer del servidor y aplica corrección suave adaptativa según el jitter de latencia.
+ * 3. Impide retrocesos o pausas a mitad de trayecto modulando suavemente la velocidad de avance
+ *    para mantener movimiento monótono hacia adelante mientras la nave se desplaza hacia su objetivo.
+ */
+export function stepBufferedShipKinematics(
+  entry: ShipMovementStateBufferEntry,
+  dtSec: number,
+  nowMs = Date.now(),
+  combatSpeedMultiplier = 1
+): void {
+  const clampedDt = Math.min(0.085, Math.max(0.001, dtSec));
+  const isOptimisticActive = nowMs < entry.optimisticLockUntilMs;
+
+  const activeTargetX = isOptimisticActive ? entry.optimisticTargetX : entry.targetX;
+  const activeTargetY = isOptimisticActive ? entry.optimisticTargetY : entry.targetY;
+  const activeOrder = isOptimisticActive && entry.optimisticOrder ? entry.optimisticOrder : entry.order;
+
+  updateCachedTrajectoryVector(entry, entry.x, entry.y, activeTargetX, activeTargetY, false);
+
+  const serverVelMag = Math.hypot(entry.serverVx, entry.serverVy);
+  const optVelMag = isOptimisticActive ? Math.hypot(entry.optimisticVx, entry.optimisticVy) : 0;
+  const nominalSpeed = Math.max(
+    serverVelMag,
+    optVelMag,
+    (entry.speed || 0) * Math.max(0.5, combatSpeedMultiplier)
+  );
+
+  // Determinar si la nave tiene movimiento activo por velocidad o por distancia restante al destino
+  const hasDestinationMove =
+    activeTargetX !== null &&
+    activeTargetY !== null &&
+    (activeOrder === 'move' || activeOrder === 'attack_move' || activeOrder === 'patrol') &&
+    entry.cachedDistToTarget > 12 &&
+    nominalSpeed > 2;
+
+  const desiredVx = isOptimisticActive
+    ? entry.optimisticVx
+    : serverVelMag > 1.5
+    ? entry.serverVx
+    : hasDestinationMove
+    ? entry.cachedDirX * nominalSpeed
+    : 0;
+  const desiredVy = isOptimisticActive
+    ? entry.optimisticVy
+    : serverVelMag > 1.5
+    ? entry.serverVy
+    : hasDestinationMove
+    ? entry.cachedDirY * nominalSpeed
+    : 0;
+
+  // Suavizar transición de velocidad para absorción de variaciones de latencia
+  const velBlend = 1 - Math.exp(-18 * clampedDt);
+  entry.vx += (desiredVx - entry.vx) * velBlend;
+  entry.vy += (desiredVy - entry.vy) * velBlend;
+
+  const currentVelMag = Math.hypot(entry.vx, entry.vy);
+
+  // Tiempo transcurrido desde el último paquete del servidor (soporta hasta 500ms de variación de latencia sin pausar)
+  const timeSincePacketSec = Math.min(
+    0.5,
+    Math.max(0, (nowMs - entry.lastServerPacketAtMs) / 1000)
+  );
+
+  // Posición esperada del servidor extrapolada continuamente hasta el instante actual `nowMs`
+  let expectedServerX = entry.serverX + entry.serverVx * timeSincePacketSec;
+  let expectedServerY = entry.serverY + entry.serverVy * timeSincePacketSec;
+
+  // Evitar que la extrapolación del servidor sobrepase el punto de destino
+  if (activeTargetX !== null && activeTargetY !== null && serverVelMag > 1.5) {
+    const sToTargX = activeTargetX - entry.serverX;
+    const sToTargY = activeTargetY - entry.serverY;
+    const sDistToTarg = Math.hypot(sToTargX, sToTargY);
+    const sTravelDist = serverVelMag * timeSincePacketSec;
+    if (sTravelDist >= sDistToTarg && sDistToTarg > 0.1) {
+      expectedServerX = activeTargetX;
+      expectedServerY = activeTargetY;
+    }
+  }
+
+  const snapDist = Math.hypot(expectedServerX - entry.x, expectedServerY - entry.y);
+  if (snapDist > 900) {
+    // Salto cuántico / teletransporte ("Salto G" o cambio de zona): sincronizar al instante
+    entry.x = expectedServerX;
+    entry.y = expectedServerY;
+    entry.angle = isOptimisticActive ? entry.optimisticAngle : entry.serverAngle;
+    entry.trail = [{ x: entry.x, y: entry.y, angle: entry.angle }];
+    return;
+  }
+
+  // 1. Avance cinemático continuo en cada requestAnimationFrame (independiente del WebSocket)
+  let stepX = entry.vx * clampedDt;
+  let stepY = entry.vy * clampedDt;
+
+  // 2. Corrección suave ante variaciones de latencia (sin tirones hacia atrás ni pausas)
+  if (!isOptimisticActive) {
+    const errX = expectedServerX - (entry.x + stepX);
+    const errY = expectedServerY - (entry.y + stepY);
+    // Frecuencia de convergencia adaptativa según el jitter medido:
+    // mayor jitter -> corrección más suave para que el movimiento nunca tironee
+    const jitterFactor = Math.min(1, entry.jitterEwmaMs / 45);
+    const correctionHz = 12.5 - jitterFactor * 5.5;
+    const corrAlpha = 1 - Math.exp(-correctionHz * clampedDt);
+
+    if (currentVelMag > 2.5) {
+      const moveDirX = entry.vx / currentVelMag;
+      const moveDirY = entry.vy / currentVelMag;
+      // Descomponer el error en componente longitudinal (a lo largo de la trayectoria) y lateral
+      const alongErr = errX * moveDirX + errY * moveDirY;
+      const latErrX = errX - alongErr * moveDirX;
+      const latErrY = errY - alongErr * moveDirY;
+
+      // Corregir error lateral suavemente
+      stepX += latErrX * corrAlpha;
+      stepY += latErrY * corrAlpha;
+
+      // Para el error longitudinal, modular la velocidad de avance sin retroceder nunca:
+      // Si el cliente va ligeramente adelantado (alongErr < 0), desacelera como máximo al 72%
+      // de su paso normal en este frame pero NUNCA se detiene ni retrocede.
+      const stepMag = Math.hypot(stepX, stepY);
+      const maxBackwardDamp = -stepMag * 0.28;
+      const clampedAlongAdjust =
+        alongErr < 0
+          ? Math.max(maxBackwardDamp, alongErr * corrAlpha * 0.55)
+          : Math.min(stepMag * 0.45 + 6, alongErr * corrAlpha * 0.85);
+      stepX += moveDirX * clampedAlongAdjust;
+      stepY += moveDirY * clampedAlongAdjust;
+    } else {
+      stepX += errX * corrAlpha;
+      stepY += errY * corrAlpha;
+    }
+  }
+
+  // Evitar sobrepasar el destino final cuando está llegando al punto ordenado
+  if (
+    activeTargetX !== null &&
+    activeTargetY !== null &&
+    (activeOrder === 'move' || activeOrder === 'attack_move')
+  ) {
+    const remDx = activeTargetX - entry.x;
+    const remDy = activeTargetY - entry.y;
+    const remDist = Math.hypot(remDx, remDy);
+    const stepDist = Math.hypot(stepX, stepY);
+    if (remDist <= 4 && serverVelMag < 2) {
+      stepX = remDx * (1 - Math.exp(-14 * clampedDt));
+      stepY = remDy * (1 - Math.exp(-14 * clampedDt));
+    } else if (stepDist > remDist && remDist > 0.5) {
+      stepX = (remDx / remDist) * remDist;
+      stepY = (remDy / remDist) * remDist;
+    }
+  }
+
+  entry.x += stepX;
+  entry.y += stepY;
+
+  const targetAngle = isOptimisticActive
+    ? entry.optimisticAngle
+    : currentVelMag > 4 && (activeOrder === 'move' || activeOrder === 'patrol')
+    ? entry.cachedHeadingRad
+    : entry.serverAngle;
+
+  const prevAngle = entry.angle;
+  const rotAlpha = 1 - Math.exp(-15 * clampedDt);
+  entry.angle = lerpAngleShortest(entry.angle, targetAngle, rotAlpha);
+
+  const angVel =
+    (((entry.angle - prevAngle + Math.PI * 3) % (Math.PI * 2)) - Math.PI) / clampedDt;
+  const targetBank = Math.max(-1, Math.min(1, angVel * 0.22));
+  entry.bank += (targetBank - entry.bank) * Math.min(1, clampedDt * 10);
+  entry.hitFlash = Math.max(0, entry.hitFlash - clampedDt * 3.8);
+
+  if (currentVelMag > 6 && nowMs - entry.lastTrailSampleMs >= 26) {
+    entry.lastTrailSampleMs = nowMs;
+    entry.trail.unshift({ x: entry.x, y: entry.y, angle: entry.angle });
+    if (entry.trail.length > 7) {
+      entry.trail.length = 7;
+    }
+  } else if (currentVelMag <= 6 && entry.trail.length > 1 && nowMs - entry.lastTrailSampleMs >= 55) {
+    entry.lastTrailSampleMs = nowMs;
+    entry.trail.pop();
+  }
+}
+
+/**
+ * Aplica una actualización por lotes (batch update) optimista para múltiples naves cuando el jugador
+ * emite una orden de movimiento (`move`, `attack_move`, `patrol`), calculando la formación de escuadrón
+ * idéntica a la del servidor en un solo pase O(N) y registrando el bloqueo optimista en el buffer de estados
+ * para que las naves inicien su desplazamiento al instante sin pausas por paquetes anteriores en vuelo.
+ */
+export function applyBatchFleetOrderOptimistic<
+  S extends {
+    id: string;
+    ownerId: string;
+    typeId: ShipTypeId;
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    angle: number;
+    speed: number;
+    energy: number;
+    order: string;
+    targetBaseId?: string | null;
+    targetX?: number | null;
+    targetY?: number | null;
+    isDisengagingMove?: boolean;
+    lastUnderFireAt?: number;
+  }
+>(params: {
+  ships: S[];
+  selectedShipIds: ReadonlyArray<string>;
+  playerId: string;
+  order: 'move' | 'attack_move' | 'patrol';
+  targetX: number;
+  targetY: number;
+  zoneId?: number;
+  bases?: ReadonlyArray<{
+    id: string;
+    ownerId: string | null;
+    x: number;
+    y: number;
+    level: number;
+    isDestroyed?: boolean;
+  }>;
+  warsMap?: Record<string, string[]>;
+  movementBuffer?: Map<string, ShipMovementStateBufferEntry> | null;
+  nowMs?: number;
+  lockDurationMs?: number;
+}): {
+  updatedShipCount: number;
+  assignments: Array<{
+    shipId: string;
+    destX: number;
+    destY: number;
+    vx: number;
+    vy: number;
+    angle: number;
+  }>;
+} {
+  const nowMs = params.nowMs ?? Date.now();
+  const lockDurationMs = Math.max(120, Math.min(700, params.lockDurationMs ?? 320));
+  const idSet =
+    params.selectedShipIds && params.selectedShipIds.length > 0
+      ? new Set(params.selectedShipIds)
+      : null;
+
+  const orderedShips: S[] = [];
+  for (let i = 0; i < params.ships.length; i++) {
+    const s = params.ships[i];
+    if (!s || s.ownerId !== params.playerId || s.energy <= 0) continue;
+    const spec = SHIP_CATALOG[s.typeId];
+    if (!spec || spec.isHarvester) continue;
+    if (idSet && !idSet.has(s.id)) continue;
+    orderedShips.push(s);
+  }
+
+  if (orderedShips.length === 0) {
+    return { updatedShipCount: 0, assignments: [] };
+  }
+
+  // Ordenar naves pesadas primero (idéntico al servidor) para que la formación coincida exactamente
+  orderedShips.sort((a, b) => getShipSpacingRadius(b.typeId) - getShipSpacingRadius(a.typeId));
+
+  let fleetCenterX = 0;
+  let fleetCenterY = 0;
+  for (let i = 0; i < orderedShips.length; i++) {
+    const buf = params.movementBuffer?.get(orderedShips[i].id);
+    fleetCenterX += buf ? buf.x : orderedShips[i].x;
+    fleetCenterY += buf ? buf.y : orderedShips[i].y;
+  }
+  fleetCenterX /= orderedShips.length;
+  fleetCenterY /= orderedShips.length;
+
+  const headingToTarget = Math.atan2(
+    params.targetY - fleetCenterY,
+    params.targetX - fleetCenterX
+  );
+
+  // Pre-filtrar bases cercanas al destino una sola vez para todo el lote de naves
+  const relevantNonWarBases: Array<{
+    id: string;
+    ownerId: string;
+    x: number;
+    y: number;
+    level: number;
+  }> = [];
+  if (Array.isArray(params.bases) && params.warsMap) {
+    for (let i = 0; i < params.bases.length; i++) {
+      const b = params.bases[i];
+      if (!b || !b.ownerId || b.ownerId === params.playerId || b.isDestroyed) continue;
+      if (Math.abs(b.x - params.targetX) > 2600 || Math.abs(b.y - params.targetY) > 2600) {
+        continue;
+      }
+      if (areOwnersAtWar(params.playerId, b.ownerId, params.warsMap)) continue;
+      relevantNonWarBases.push({
+        id: b.id,
+        ownerId: b.ownerId,
+        x: b.x,
+        y: b.y,
+        level: b.level,
+      });
+    }
+  }
+
+  const assignments: Array<{
+    shipId: string;
+    destX: number;
+    destY: number;
+    vx: number;
+    vy: number;
+    angle: number;
+  }> = [];
+
+  for (let idx = 0; idx < orderedShips.length; idx++) {
+    const s = orderedShips[idx];
+    const sqOffset = getFleetSquadronFormationOffset(
+      idx,
+      orderedShips.length,
+      s.typeId,
+      headingToTarget
+    );
+    let destX = Math.round(params.targetX + sqOffset.offsetX);
+    let destY = Math.round(params.targetY + sqOffset.offsetY);
+
+    if (typeof params.zoneId === 'number') {
+      const cz = clampPointToZoneBounds(destX, destY, params.zoneId, 200);
+      destX = cz.x;
+      destY = cz.y;
+    }
+
+    const spacingMargin = getShipSpacingRadius(s.typeId) + 12;
+    for (let bi = 0; bi < relevantNonWarBases.length; bi++) {
+      const b = relevantNonWarBases[bi];
+      const clamped = clampPointOutsideBaseDefensePerimeter(
+        destX,
+        destY,
+        b.x,
+        b.y,
+        b.level,
+        spacingMargin
+      );
+      if (clamped.wasClamped) {
+        destX = clamped.x;
+        destY = clamped.y;
+      }
+    }
+
+    if (typeof params.zoneId === 'number') {
+      const cz = clampPointToZoneBounds(destX, destY, params.zoneId, 200);
+      destX = cz.x;
+      destY = cz.y;
+    }
+
+    const buf = params.movementBuffer?.get(s.id);
+    const curX = buf ? buf.x : s.x;
+    const curY = buf ? buf.y : s.y;
+    const dx = destX - curX;
+    const dy = destY - curY;
+    const dist = Math.hypot(dx, dy);
+    const spd = Math.max(20, Number(s.speed) || 95);
+    const angle = dist > 4 ? Math.atan2(dy, dx) : s.angle;
+    const vx = dist > 4 ? (dx / dist) * spd : 0;
+    const vy = dist > 4 ? (dy / dist) * spd : 0;
+
+    s.order = params.order;
+    s.isDisengagingMove = params.order === 'move';
+    s.targetBaseId = null;
+    s.targetX = destX;
+    s.targetY = destY;
+    s.lastUnderFireAt = 0;
+    s.angle = angle;
+    s.vx = vx;
+    s.vy = vy;
+
+    if (params.movementBuffer) {
+      let entry = buf;
+      if (!entry) {
+        entry = createShipMovementBufferEntry(s, nowMs);
+        params.movementBuffer.set(s.id, entry);
+      }
+      entry.order = params.order;
+      entry.targetX = destX;
+      entry.targetY = destY;
+      entry.vx = vx;
+      entry.vy = vy;
+      entry.speed = spd;
+      entry.optimisticLockUntilMs = nowMs + lockDurationMs;
+      entry.optimisticTargetX = destX;
+      entry.optimisticTargetY = destY;
+      entry.optimisticVx = vx;
+      entry.optimisticVy = vy;
+      entry.optimisticAngle = angle;
+      entry.optimisticOrder = params.order;
+      updateCachedTrajectoryVector(entry, entry.x, entry.y, destX, destY, true);
+    }
+
+    assignments.push({
+      shipId: s.id,
+      destX,
+      destY,
+      vx,
+      vy,
+      angle,
+    });
+  }
+
+  return {
+    updatedShipCount: assignments.length,
+    assignments,
+  };
+}
+
+/**
+ * Determina si un paquete `world:delta` requiere sincronizar de inmediato el árbol de componentes React (`setWorld`),
+ * o si contiene únicamente cambios cinemáticos de naves (`x, y, vx, vy, angle`) que ya son renderizados a 60 FPS
+ * directamente por `GalaxyCanvas` mediante `requestAnimationFrame` y el `shipMovementBuffer`.
+ * Esto evita renderizados innecesarios de componentes React durante el desplazamiento de grandes flotas.
+ */
+export function shouldTriggerReactHudSyncForDelta(params: {
+  immediateUiSync?: boolean;
+  hasChangedBases: boolean;
+  hasChatUpdate: boolean;
+  hasMessagesUpdate: boolean;
+  hasHistoryUpdate: boolean;
+  hasMarketUpdate: boolean;
+  hasZoneSummariesUpdate: boolean;
+  hasClansUpdate: boolean;
+  hasAdminFlagsChange: boolean;
+  shipCountChanged: boolean;
+  changedShipPatches?: ReadonlyArray<Record<string, any>> | null;
+  currentPlayerPrev?: {
+    blocks?: number;
+    crystals?: number;
+    baseId?: string | null;
+    battleScore?: number;
+    kills?: number;
+    clanId?: string | null;
+    awayModeUntil?: number | null;
+    truceUntil?: number | null;
+  } | null;
+  currentPlayerNext?: {
+    blocks?: number;
+    crystals?: number;
+    baseId?: string | null;
+    battleScore?: number;
+    kills?: number;
+    clanId?: string | null;
+    awayModeUntil?: number | null;
+    truceUntil?: number | null;
+  } | null;
+  elapsedSinceLastReactSyncMs: number;
+}): boolean {
+  if (
+    params.immediateUiSync ||
+    params.hasChangedBases ||
+    params.hasChatUpdate ||
+    params.hasMessagesUpdate ||
+    params.hasHistoryUpdate ||
+    params.hasMarketUpdate ||
+    params.hasZoneSummariesUpdate ||
+    params.hasClansUpdate ||
+    params.hasAdminFlagsChange ||
+    params.shipCountChanged
+  ) {
+    return true;
+  }
+
+  const prevP = params.currentPlayerPrev;
+  const nextP = params.currentPlayerNext;
+  if (prevP && nextP) {
+    if (
+      Math.floor(Number(prevP.blocks || 0)) !== Math.floor(Number(nextP.blocks || 0)) ||
+      Math.floor(Number(prevP.crystals || 0)) !== Math.floor(Number(nextP.crystals || 0)) ||
+      (prevP.baseId || null) !== (nextP.baseId || null) ||
+      Math.floor(Number(prevP.battleScore || 0)) !== Math.floor(Number(nextP.battleScore || 0)) ||
+      Math.floor(Number(prevP.kills || 0)) !== Math.floor(Number(nextP.kills || 0)) ||
+      (prevP.clanId || null) !== (nextP.clanId || null) ||
+      (prevP.awayModeUntil || null) !== (nextP.awayModeUntil || null) ||
+      (prevP.truceUntil || null) !== (nextP.truceUntil || null)
+    ) {
+      return true;
+    }
+  } else if ( Boolean(prevP) !== Boolean(nextP) ) {
+    return true;
+  }
+
+  // Revisar si algún parche de nave incluye cambios de estado de HUD (nivel, energía/daño, mejora, salto cuántico)
+  // más allá del simple desplazamiento cinemático (x, y, vx, vy, angle, targetX, targetY)
+  if (Array.isArray(params.changedShipPatches)) {
+    for (let i = 0; i < params.changedShipPatches.length; i++) {
+      const p = params.changedShipPatches[i];
+      if (!p) continue;
+      if (
+        p.level !== undefined ||
+        p.energy !== undefined ||
+        p.upgradeCompletesAt !== undefined ||
+        p.jumpArrivesAt !== undefined ||
+        p.typeId !== undefined
+      ) {
+        return params.elapsedSinceLastReactSyncMs >= 160;
+      }
+    }
+  }
+
+  // Si solo cambiaron posiciones/ángulos de naves en movimiento, sincronizar el HUD React a cadencia ligera (650ms)
+  return params.elapsedSinceLastReactSyncMs >= 650;
+}
+
 
 
 
