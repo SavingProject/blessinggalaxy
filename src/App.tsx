@@ -85,6 +85,8 @@ import {
   ShipMovementStateBufferEntry,
   AdminPerformanceDiagnosticMetrics,
   normalizePerformanceDiagnosticMetrics,
+  coalesceAndDeduplicateCombatFXBatch,
+  isRealtimeCombatWebSocketAction,
 } from './game/rules';
 import {
   createInitialGalaxyWorld,
@@ -103,6 +105,7 @@ import {
   BlessGalaxyTitleLockup,
   BlockCoinIcon,
   EnergyCrystalIcon,
+  TradingCandlestickIcon,
   WblessTokenIcon,
 } from './components/GameIcons';
 import { CommandDrawerModal, DockTabId } from './components/CommandDrawerModal';
@@ -744,17 +747,27 @@ export default function App() {
         }
 
         const nowWall = Date.now();
+        const isWs2Active = Boolean(
+          typeof (d as any).websocket2Enabled === 'boolean'
+            ? (d as any).websocket2Enabled
+            : cur.websocket2Enabled
+        );
         let mergedCombatFX = cur.recentCombatFX;
         if (Array.isArray(d.recentCombatFX) && d.recentCombatFX.length > 0) {
           const kept = cur.recentCombatFX.filter((fx) => nowWall - fx.timestamp <= 2600);
           const existingFxIds = new Set(kept.map((fx) => fx.id));
-          for (let i = 0; i < d.recentCombatFX.length; i++) {
-            const nfx = d.recentCombatFX[i];
+          const incomingBatch = isWs2Active
+            ? coalesceAndDeduplicateCombatFXBatch(d.recentCombatFX, 96)
+            : d.recentCombatFX;
+          for (let i = 0; i < incomingBatch.length; i++) {
+            const nfx = incomingBatch[i];
             if (!existingFxIds.has(nfx.id)) {
               kept.push(nfx);
+              existingFxIds.add(nfx.id);
             }
           }
-          mergedCombatFX = kept;
+          mergedCombatFX =
+            isWs2Active && kept.length > 160 ? kept.slice(kept.length - 160) : kept;
         } else if (cur.recentCombatFX.length > 0) {
           const filtered = cur.recentCombatFX.filter((fx) => nowWall - fx.timestamp <= 2600);
           if (filtered.length !== cur.recentCombatFX.length) {
@@ -795,6 +808,10 @@ export default function App() {
             typeof (d as any).performanceMonitorEnabled === 'boolean'
               ? (d as any).performanceMonitorEnabled
               : cur.performanceMonitorEnabled,
+          websocket2Enabled:
+            typeof (d as any).websocket2Enabled === 'boolean'
+              ? (d as any).websocket2Enabled
+              : cur.websocket2Enabled,
           zoneActivationOverrides: d.zoneActivationOverrides ?? cur.zoneActivationOverrides,
           gameplayPricing: d.gameplayPricing ?? cur.gameplayPricing,
           clans: Array.isArray(d.clans) ? d.clans : cur.clans,
@@ -829,7 +846,9 @@ export default function App() {
           (typeof d.render2DModeEnabled === 'boolean' &&
             d.render2DModeEnabled !== Boolean(cur.render2DModeEnabled)) ||
           (typeof d.externalWalletEnabled === 'boolean' &&
-            d.externalWalletEnabled !== Boolean(cur.externalWalletEnabled));
+            d.externalWalletEnabled !== Boolean(cur.externalWalletEnabled)) ||
+          (typeof (d as any).websocket2Enabled === 'boolean' &&
+            (d as any).websocket2Enabled !== Boolean(cur.websocket2Enabled));
         // Separación estricta entre comunicación, simulación y renderizado React:
         // Si el paquete delta únicamente mueve coordenadas de naves, evitamos re-renderizar el árbol React.
         if (
@@ -1397,6 +1416,10 @@ export default function App() {
         let data: any = null;
         const activeWs = wsRef.current;
 
+        const isWs2RealtimeCombat = Boolean(
+          worldRef.current?.websocket2Enabled && isRealtimeCombatWebSocketAction(action)
+        );
+
         if (activeWs && activeWs.readyState === WebSocket.OPEN) {
           const requestId = `act-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
           const wsResult = await new Promise<{ ok: boolean; status: number; data: any } | null>(
@@ -1414,6 +1437,7 @@ export default function App() {
                     playerId: currentPlayerId,
                     action,
                     payload,
+                    ws2LightAck: isWs2RealtimeCombat,
                   })
                 );
               } catch {
@@ -1470,7 +1494,7 @@ export default function App() {
             );
           }
         }
-        if (data.world && Array.isArray(data.world.bases)) {
+        if (data.world && Array.isArray(data.world.bases) && !isWs2RealtimeCombat) {
           applyCoordinatedFullWorld(
             data.world,
             'http_action',
@@ -6044,22 +6068,17 @@ export default function App() {
                   </span>
                 </button>
 
-                {/* Botón Exchange (Swap WBLESS ⇄ Block en la red Blessing ID 797966) */}
+                {/* Botón Exchange con símbolo de trading con velas y texto Exchange únicamente */}
                 <button
                   type="button"
                   data-testid="menu-open-exchange-btn"
                   onClick={() => {
                     setIsTokenSwapOpen(true);
                   }}
-                  className="w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-[12px] font-extrabold leading-tight text-left transition-all cursor-pointer bg-gradient-to-b from-amber-300 via-amber-400 to-amber-600 hover:from-amber-200 hover:to-amber-500 text-slate-950 border-t-2 border-t-white border-x border-x-amber-300 border-b-[4px] border-b-amber-900 shadow-[0_4px_10px_rgba(0,0,0,0.45)]"
+                  className="w-full flex items-center justify-center gap-2 px-2.5 py-2 rounded-xl text-[12px] font-extrabold leading-tight text-center transition-all cursor-pointer bg-gradient-to-b from-amber-300 via-amber-400 to-amber-600 hover:from-amber-200 hover:to-amber-500 text-slate-950 border-t-2 border-t-white border-x border-x-amber-300 border-b-[4px] border-b-amber-900 shadow-[0_4px_10px_rgba(0,0,0,0.45)]"
                 >
-                  <span className="flex items-center gap-1.5 leading-snug">
-                    <WblessTokenIcon className="w-4 h-4 shrink-0" />
-                    <span>[E] {t.menuExchange}</span>
-                  </span>
-                  <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-slate-950 text-amber-300 shrink-0">
-                    SWAP
-                  </span>
+                  <TradingCandlestickIcon className="w-4 h-4 shrink-0" />
+                  <span>Exchange</span>
                 </button>
 
                 {/* Sección de Información del Juego accesible desde el menú */}

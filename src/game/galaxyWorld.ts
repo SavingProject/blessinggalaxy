@@ -699,6 +699,8 @@ export interface GalaxyWorldState {
   render2DModeEnabled?: boolean;
   // Pestaña y botón MONITOREO exclusivo del Admin en su dashboard (por defecto false)
   performanceMonitorEnabled?: boolean;
+  // Sección y botón Websocket2 en el Admin para combate fluido y sincronizado en tiempo real (por defecto false)
+  websocket2Enabled?: boolean;
 }
 
 const BASE_PREFIXES = [

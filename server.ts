@@ -364,6 +364,10 @@ import {
   DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
   DEFAULT_RENDER_2D_MODE_ENABLED,
   DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
+  DEFAULT_WEBSOCKET2_COMBAT_ENABLED,
+  coalesceAndDeduplicateCombatFXBatch,
+  getCombatCommunicationAuditReport,
+  isRealtimeCombatWebSocketAction,
   AdminPerformanceDiagnosticMetrics,
   createDefaultPerformanceDiagnosticMetrics,
   normalizePerformanceDiagnosticMetrics,
@@ -1399,6 +1403,10 @@ function migrateAndNormalizeWorld(parsed: GalaxyWorldState): GalaxyWorldState {
     typeof activeAdminCfg.performanceMonitorEnabled === 'boolean'
       ? activeAdminCfg.performanceMonitorEnabled
       : DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED;
+  parsed.websocket2Enabled =
+    typeof activeAdminCfg.websocket2Enabled === 'boolean'
+      ? activeAdminCfg.websocket2Enabled
+      : DEFAULT_WEBSOCKET2_COMBAT_ENABLED;
   parsed.clans = reconcileClansAndSyncAlliances({
     clans: Array.isArray(parsed.clans) ? parsed.clans : [],
     players: parsed.players,
@@ -1459,6 +1467,10 @@ function loadOrCreateWorld(): GalaxyWorldState {
         typeof activeCfg.performanceMonitorEnabled === 'boolean'
           ? activeCfg.performanceMonitorEnabled
           : DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED;
+      normalized.websocket2Enabled =
+        typeof activeCfg.websocket2Enabled === 'boolean'
+          ? activeCfg.websocket2Enabled
+          : DEFAULT_WEBSOCKET2_COMBAT_ENABLED;
       normalized.clans = reconcileClansAndSyncAlliances({
         clans: Array.isArray(normalized.clans) ? normalized.clans : [],
         players: normalized.players,
@@ -1502,6 +1514,10 @@ function loadOrCreateWorld(): GalaxyWorldState {
     typeof activeCfg.performanceMonitorEnabled === 'boolean'
       ? activeCfg.performanceMonitorEnabled
       : DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED;
+  fresh.websocket2Enabled =
+    typeof activeCfg.websocket2Enabled === 'boolean'
+      ? activeCfg.websocket2Enabled
+      : DEFAULT_WEBSOCKET2_COMBAT_ENABLED;
   fresh.clans = reconcileClansAndSyncAlliances({
     clans: Array.isArray(fresh.clans) ? fresh.clans : [],
     players: fresh.players,
@@ -1587,10 +1603,11 @@ function saveWorldToDisk(targetWorld: GalaxyWorldState): void {
   worldDirty = true;
   targetWorld.lastSavedAt = Date.now();
   if (pendingAsyncFlushTimer) return;
+  const flushDelayMs = targetWorld.websocket2Enabled ? 1800 : 350;
   pendingAsyncFlushTimer = setTimeout(() => {
     pendingAsyncFlushTimer = null;
     void flushWorldToDiskAsync(targetWorld);
-  }, 350);
+  }, flushDelayMs);
 }
 
 const world: GalaxyWorldState = loadOrCreateWorld();
@@ -2247,8 +2264,9 @@ function pushCombatFX(fx: Omit<CombatEventFX, 'id' | 'timestamp'>): void {
     id: `fx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     timestamp: Date.now(),
   });
-  if (world.recentCombatFX.length > 180) {
-    world.recentCombatFX.splice(0, world.recentCombatFX.length - 180);
+  const maxBuffer = world.websocket2Enabled ? 320 : 180;
+  if (world.recentCombatFX.length > maxBuffer) {
+    world.recentCombatFX.splice(0, world.recentCombatFX.length - maxBuffer);
   }
 }
 
@@ -2628,12 +2646,14 @@ function simulateWorldTick(dtSec: number): void {
     ) {
       saveWorldToDisk(world);
     }
-    // Slowly regenerate base hull when out of combat ONLY if the base is not destroyed
-    if (!b.isDestroyed && b.energy > 0 && b.energy < b.maxEnergy) {
+    const isBaseOwnerInAwayMode = isOwnerUnderAwayMode(b.ownerId, now);
+
+    // Slowly regenerate base hull when out of combat ONLY if the base is not destroyed and not in Away Mode hibernation
+    if (!b.isDestroyed && !isBaseOwnerInAwayMode && b.energy > 0 && b.energy < b.maxEnergy) {
       b.energy = Math.min(b.maxEnergy, b.energy + 6 * dtSec);
     }
     // Completar upgrade de nivel de la Base Estelar (2 horas) cuando se cumpla el temporizador
-    if (!b.isDestroyed && b.upgradeCompletesAt && now >= b.upgradeCompletesAt) {
+    if (!b.isDestroyed && !isBaseOwnerInAwayMode && b.upgradeCompletesAt && now >= b.upgradeCompletesAt) {
       b.level = Math.min(MAX_BASE_LEVEL, b.upgradeTargetLevel || b.level + 1);
       b.upgradeStartedAt = null;
       b.upgradeCompletesAt = null;
@@ -2656,7 +2676,7 @@ function simulateWorldTick(dtSec: number): void {
       else saveWorldToDisk(world);
     }
 
-    // Sincronizar y simular el Puente Cilíndrico de Nanobots Recolectores (sustituye a las antiguas naves recolectoras)
+    // Sincronizar y simular el Puente Cilíndrico de Nanobots Recolectores (en Modo Ausente solo el 50% de los nanobots siguen recolectando)
     if (b.ownerId && !b.isDestroyed && b.energy > 0) {
       if (!b.crystalBridge) {
         b.crystalBridge = createInitialCrystalBridgeForBase(b.level, now);
@@ -2671,6 +2691,7 @@ function simulateWorldTick(dtSec: number): void {
           dtSec,
           nowMs: now,
           crystalYieldMultiplier: world.crystalYieldMultiplier || 1,
+          isAwayModeActive: isBaseOwnerInAwayMode,
         });
         b.crystalBridge = bridgeTick.updatedBridge;
         if (bridgeTick.harvestedCrystals > 0) {
@@ -2684,6 +2705,11 @@ function simulateWorldTick(dtSec: number): void {
       }
     } else if (!b.ownerId) {
       b.crystalBridge = null;
+    }
+
+    // En Modo Ausente todo lo demás (defensas, colas de naves, super armas) queda 100% inactivo como si no existiera
+    if (isBaseOwnerInAwayMode) {
+      continue;
     }
 
     // Sync defense maxEnergy with Base level (+10% Vida per Base/Defense level increase) and process defense level upgrades (30s..120s)
@@ -4379,6 +4405,10 @@ function simulateWorldTick(dtSec: number): void {
   for (let si = 0; si < world.ships.length; si++) {
     const s = world.ships[si];
     if (s.energy <= 0) continue;
+    // En Modo Ausente las naves quedan 100% inactivas como si no existieran para no consumir CPU ni grilla espacial
+    if (!s.isTitanus && !s.isPirate && !s.isBlessCarrier && !s.isBless2Carrier && isOwnerUnderAwayMode(s.ownerId, now)) {
+      continue;
+    }
     currentTickActiveShips++;
     if (Math.abs(s.vx) > 2 || Math.abs(s.vy) > 2) {
       currentTickMovingShips++;
@@ -4464,6 +4494,11 @@ function simulateWorldTick(dtSec: number): void {
     if (ship.isBlessCarrier || ship.isBless2Carrier) {
       ship.energy = 999999;
       ship.maxEnergy = 999999;
+      continue;
+    }
+    if (!ship.isTitanus && !ship.isPirate && isOwnerUnderAwayMode(ship.ownerId, now)) {
+      ship.vx = 0;
+      ship.vy = 0;
       continue;
     }
     const shipZoneId = getShipZoneId(ship);
@@ -7109,7 +7144,8 @@ function simulateWorldTick(dtSec: number): void {
       s.isBlessCarrier ||
       s.isBless2Carrier ||
       s.blessProtectedTransit ||
-      SHIP_CATALOG[s.typeId].isHarvester
+      SHIP_CATALOG[s.typeId].isHarvester ||
+      (!s.isPirate && isOwnerUnderAwayMode(s.ownerId, now))
     ) {
       continue;
     }
@@ -7472,6 +7508,7 @@ function simulateWorldTick(dtSec: number): void {
   //   una de las super armas configuradas como permitidas hasta la cantidad de veces configurada.
   // ==========================================================================
   for (const base of world.bases) {
+    if (isOwnerUnderAwayMode(base.ownerId, now)) continue;
     const baseZoneId = getBaseZoneId(base);
     const isTitanusActiveInBaseZone = titanusActiveByZone.has(baseZoneId);
     // 1. Verificar activación automática al azar si no hay Super Arma activa y el modo automático está habilitado en Comando de Base Estelar
@@ -8612,6 +8649,10 @@ async function startServer() {
         typeof world.performanceMonitorEnabled === 'boolean'
           ? world.performanceMonitorEnabled
           : DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
+      websocket2Enabled:
+        typeof world.websocket2Enabled === 'boolean'
+          ? world.websocket2Enabled
+          : DEFAULT_WEBSOCKET2_COMBAT_ENABLED,
       clans: (world.clans || []).filter((c) => normalizeZoneId(c.zoneId, 1) === z),
       zoneSummaries: getCachedZoneSummaries(nowMs, false),
       universalRankings: getCachedUniversalRankings(nowMs, false),
@@ -8923,12 +8964,19 @@ async function startServer() {
           deltaCombatFX.push(fx);
         }
       }
-      if (broadcastedCombatFxIds.size > 800) {
+      if (broadcastedCombatFxIds.size > 1200) {
         const activeFxIds = new Set(world.recentCombatFX.map((fx) => fx.id));
         for (const id of broadcastedCombatFxIds) {
           if (!activeFxIds.has(id)) broadcastedCombatFxIds.delete(id);
         }
       }
+    }
+    if (world.websocket2Enabled && deltaCombatFX.length > 1) {
+      deltaCombatFX = coalesceAndDeduplicateCombatFXBatch(deltaCombatFX, {
+        maxShotsPerTick: 96,
+        cellSize: 120,
+        nowMs,
+      });
     }
 
     // Evaluar canales de interfaz secundarios cada 6 ticks (~5 Hz) o inmediatamente tras acciones de jugador
@@ -9048,6 +9096,10 @@ async function startServer() {
               typeof world.performanceMonitorEnabled === 'boolean'
                 ? world.performanceMonitorEnabled
                 : DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
+            websocket2Enabled:
+              typeof world.websocket2Enabled === 'boolean'
+                ? world.websocket2Enabled
+                : DEFAULT_WEBSOCKET2_COMBAT_ENABLED,
             zoneActivationOverrides: normalizeAdminZoneActivationOverrides(
               world.zoneActivationOverrides
             ),
@@ -9313,6 +9365,9 @@ async function startServer() {
         }
         if (msg.type === 'ws:action') {
           const requestId = typeof msg.requestId === 'string' ? msg.requestId : '';
+          const useWs2LightAck =
+            Boolean(msg.ws2LightAck) ||
+            (Boolean(world.websocket2Enabled) && isRealtimeCombatWebSocketAction(msg.action));
           let statusCode = 200;
           const syntheticReq = {
             body: {
@@ -9328,13 +9383,22 @@ async function startServer() {
             },
             json(data: unknown) {
               if (ws.readyState === WebSocket.OPEN) {
+                const isOk = statusCode >= 200 && statusCode < 300;
+                const payloadData =
+                  useWs2LightAck && isOk && data && typeof data === 'object'
+                    ? {
+                        ok: true,
+                        ws2RealtimeBatch: true,
+                        message: (data as { message?: string }).message,
+                      }
+                    : data;
                 ws.send(
                   JSON.stringify({
                     type: 'ws:action:result',
                     requestId,
                     status: statusCode,
-                    ok: statusCode >= 200 && statusCode < 300,
-                    data,
+                    ok: isOk,
+                    data: payloadData,
                   })
                 );
               }
@@ -10512,6 +10576,7 @@ async function startServer() {
         config: vault.config,
         gameWalletAddress: systemBlessingPoolWallet.address,
         publicBlockchainConfig: getPublicActiveBlockchainConfig(DATA_DIR),
+        combatCommunicationAudit: getCombatCommunicationAuditReport(),
       });
     } catch (err) {
       res.status(401).json({
@@ -10578,6 +10643,7 @@ async function startServer() {
         ramServerOnlyModeEnabled,
         render2DModeEnabled,
         performanceMonitorEnabled,
+        websocket2Enabled,
         zoneActivationOverrides,
         setZoneActivationOverride,
         gameplayPricing,
@@ -10621,6 +10687,8 @@ async function startServer() {
           typeof render2DModeEnabled === 'boolean' ? render2DModeEnabled : undefined,
         performanceMonitorEnabled:
           typeof performanceMonitorEnabled === 'boolean' ? performanceMonitorEnabled : undefined,
+        websocket2Enabled:
+          typeof websocket2Enabled === 'boolean' ? websocket2Enabled : undefined,
         zoneActivationOverrides:
           zoneActivationOverrides && typeof zoneActivationOverrides === 'object'
             ? zoneActivationOverrides
@@ -10688,6 +10756,12 @@ async function startServer() {
       const performanceMonitorChanged =
         Boolean(world.performanceMonitorEnabled) !== nextPerformanceMonitor;
       world.performanceMonitorEnabled = nextPerformanceMonitor;
+      const nextWebsocket2Enabled =
+        typeof updated.config?.websocket2Enabled === 'boolean'
+          ? updated.config.websocket2Enabled
+          : DEFAULT_WEBSOCKET2_COMBAT_ENABLED;
+      const websocket2Changed = Boolean(world.websocket2Enabled) !== nextWebsocket2Enabled;
+      world.websocket2Enabled = nextWebsocket2Enabled;
       world.zoneActivationOverrides = normalizeAdminZoneActivationOverrides(
         updated.config?.zoneActivationOverrides
       );
@@ -10710,6 +10784,7 @@ async function startServer() {
         ramServerOnlyChanged ||
         render2DModeChanged ||
         performanceMonitorChanged ||
+        websocket2Changed ||
         typeof zoneActivationOverrides !== 'undefined' ||
         typeof setZoneActivationOverride !== 'undefined' ||
         typeof gameplayPricing !== 'undefined'
@@ -10722,8 +10797,9 @@ async function startServer() {
         config: updated.config,
         gameWalletAddress: systemBlessingPoolWallet.address,
         publicBlockchainConfig: getPublicActiveBlockchainConfig(DATA_DIR),
+        combatCommunicationAudit: getCombatCommunicationAuditReport(),
         zoneSummaries: getCachedZoneSummaries(Date.now(), true),
-        message: 'Configuración de red blockchain, token, FPS de renderizado, sincronización delta WebSocket, modo memoria RAM + servidor oficial, wallet externa, zonas y precios guardada cifrada en disco.',
+        message: 'Configuración de red blockchain, token, FPS de renderizado, sincronización delta WebSocket, Websocket2 de combate, modo memoria RAM + servidor oficial, wallet externa, zonas y precios guardada cifrada en disco.',
       });
     } catch (err) {
       res.status(400).json({

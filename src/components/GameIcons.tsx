@@ -183,3 +183,27 @@ export const BlessGalaxyTitleLockup: React.FC = () => (
     </text>
   </svg>
 );
+
+/**
+ * Icono de Trading con Velas Japonesas (Candlestick Trading Chart Icon) para el botón de Exchange en el menú.
+ */
+export const TradingCandlestickIcon: React.FC<{ className?: string }> = ({
+  className = 'w-4 h-4',
+}) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    className={`inline-block shrink-0 select-none ${className}`}
+    aria-label="Exchange Trading Candlesticks"
+  >
+    {/* Vela 1 (bajista / ámbar) */}
+    <line x1="5" y1="4" x2="5" y2="20" stroke="#f59e0b" strokeWidth="1.8" strokeLinecap="round" />
+    <rect x="3.2" y="8" width="3.6" height="7" rx="0.9" fill="#fbbf24" stroke="#f59e0b" strokeWidth="1" />
+    {/* Vela 2 (alcista / esmeralda) */}
+    <line x1="12" y1="3" x2="12" y2="19" stroke="#10b981" strokeWidth="1.8" strokeLinecap="round" />
+    <rect x="10.2" y="6" width="3.6" height="8.5" rx="0.9" fill="#34d399" stroke="#10b981" strokeWidth="1" />
+    {/* Vela 3 (alcista alta / esmeralda brillante) */}
+    <line x1="19" y1="2" x2="19" y2="17" stroke="#10b981" strokeWidth="1.8" strokeLinecap="round" />
+    <rect x="17.2" y="4.5" width="3.6" height="8" rx="0.9" fill="#6ee7b7" stroke="#10b981" strokeWidth="1" />
+  </svg>
+);

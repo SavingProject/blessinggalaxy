@@ -1082,8 +1082,10 @@ export function draw25DStarBase(
   }
 
   // 8. Render 3D Attached Missile Launchers & Perimeter Defense Platforms (within 2x base coordinate space)
-  // Each defense weapon rotates its actual weapon assembly ("el arma que son o que tienen") to aim directly toward where it shoots!
-  for (const def of base.defenses) {
+  // En Modo Ausente (Hibernación de Recursos), todas las defensas quedan 100% inactivas como si no existieran para no consumir recursos.
+  const isBaseInAwayModeNow = !isDestroyed && isAwayModeDomeActive(base.awayModeUntil, Date.now());
+  const visibleDefenses = isBaseInAwayModeNow ? [] : base.defenses;
+  for (const def of visibleDefenses) {
     const defSpec = DEFENSE_CATALOG[def.typeId];
     const worldDist = Math.max(
       72,
@@ -7767,6 +7769,8 @@ export function draw25DCrystalNanobotBridge(
     ? Math.max(0.06, Math.min(1, rebuildElapsedMs / CRYSTAL_BRIDGE_REBUILD_EFFECT_DURATION_MS))
     : 1;
 
+  const isBaseInAwayMode =
+    !base.isDestroyed && base.energy > 0 && isAwayModeDomeActive(base.awayModeUntil, Date.now());
   const nanobots = isBridgeDestroyed
     ? []
     : getCrystalBridgeVisualNanobots({
@@ -7775,6 +7779,7 @@ export function draw25DCrystalNanobotBridge(
         crystalNodeRemaining: base.crystalNode.remaining,
         crystalNodeDepletedAt: base.crystalNode.depletedAt,
         nowMs,
+        isAwayModeActive: isBaseInAwayMode,
       });
 
   ctx.save();

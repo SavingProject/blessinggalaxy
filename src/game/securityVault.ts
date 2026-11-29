@@ -23,6 +23,7 @@ import {
   DEFAULT_RENDER_2D_MODE_ENABLED,
   DEFAULT_TEST_MODE_BOT_DIFFICULTY,
   DEFAULT_TEST_MODE_ENABLED,
+  DEFAULT_WEBSOCKET2_COMBAT_ENABLED,
   DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED,
   EMPTY_PLAYER_AUTO_DELETE_DAYS,
   ensureValidBaseCrystalNodePosition,
@@ -40,6 +41,7 @@ import {
   normalizePlayerMenuPreferences,
   normalizeTestModeBotDifficulty,
   reconcileClansAndSyncAlliances,
+  resolveExchangeNetworkAndTokenIcons,
   resolveUserExchangeSelection,
   syncCrystalBridgeWithBaseLevel,
   TestModeBotDifficulty,
@@ -2949,6 +2951,7 @@ export function updateAdminBlockchainDashboardConfig(params: {
   ramServerOnlyModeEnabled?: boolean;
   render2DModeEnabled?: boolean;
   performanceMonitorEnabled?: boolean;
+  websocket2Enabled?: boolean;
 }): {
   ok: boolean;
   config: AdminBlockchainDashboardConfig;
@@ -3523,6 +3526,12 @@ export function updateAdminBlockchainDashboardConfig(params: {
     currentConfig.performanceMonitorEnabled = DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED;
   }
 
+  if (typeof params.websocket2Enabled === 'boolean') {
+    currentConfig.websocket2Enabled = params.websocket2Enabled;
+  } else if (typeof currentConfig.websocket2Enabled !== 'boolean') {
+    currentConfig.websocket2Enabled = DEFAULT_WEBSOCKET2_COMBAT_ENABLED;
+  }
+
   const finalNormalized = normalizeAdminBlockchainConfig(currentConfig);
   finalNormalized.updatedAt = Date.now();
   const saved = saveEncryptedAdminVault(params.dataDir, {
@@ -3579,6 +3588,7 @@ export function getPublicActiveBlockchainConfig(
   ramServerOnlyModeEnabled: boolean;
   render2DModeEnabled: boolean;
   performanceMonitorEnabled: boolean;
+  websocket2Enabled: boolean;
   networks: AdminBlockchainNetworkItem[];
   tokens: AdminExchangeTokenItem[];
   enabledNetworks: AdminBlockchainNetworkItem[];
@@ -3613,8 +3623,13 @@ export function getPublicActiveBlockchainConfig(
     cfg.tokens[0];
 
   const useNative = activeTok ? Boolean(activeTok.isNativeCurrency) : Boolean(cfg.useNativeCurrencyOnly);
-  const netIcon = activeNet.iconUrl || DEFAULT_CHAIN_ICON_URLS[activeNet.chainId] || '';
-  const tokIcon = activeTok?.iconUrl || (useNative ? netIcon : '');
+  const resolvedIcons = resolveExchangeNetworkAndTokenIcons({
+    network: activeNet,
+    token: activeTok,
+    useNativeCurrencyOnly: useNative,
+  });
+  const netIcon = activeNet.iconUrl || resolvedIcons.networkIconUrl;
+  const tokIcon = activeTok?.iconUrl || (useNative ? netIcon : resolvedIcons.tokenIconUrl);
 
   return {
     activeNetworkId: activeNet.id,
@@ -3681,6 +3696,10 @@ export function getPublicActiveBlockchainConfig(
       typeof cfg.performanceMonitorEnabled === 'boolean'
         ? cfg.performanceMonitorEnabled
         : DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
+    websocket2Enabled:
+      typeof cfg.websocket2Enabled === 'boolean'
+        ? cfg.websocket2Enabled
+        : DEFAULT_WEBSOCKET2_COMBAT_ENABLED,
     networks: cfg.networks,
     tokens: cfg.tokens,
     enabledNetworks: catalog.enabledNetworks,

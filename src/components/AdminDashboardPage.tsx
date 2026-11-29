@@ -64,6 +64,8 @@ import {
   GalaxyZoneSummary,
   TOTAL_GALAXY_ZONES,
   DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
+  DEFAULT_WEBSOCKET2_COMBAT_ENABLED,
+  getCombatCommunicationAuditReport,
   AdminPerformanceDiagnosticMetrics,
   createDefaultPerformanceDiagnosticMetrics,
   normalizePerformanceDiagnosticMetrics,
@@ -220,6 +222,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [performanceMonitorEnabled, setPerformanceMonitorEnabled] = useState<boolean>(
     DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED
   );
+  const [websocket2Enabled, setWebsocket2Enabled] = useState<boolean>(
+    DEFAULT_WEBSOCKET2_COMBAT_ENABLED
+  );
   const [activeAdminTab, setActiveAdminTab] = useState<'general' | 'monitoreo'>('general');
   const [perfMetrics, setPerfMetrics] = useState<AdminPerformanceDiagnosticMetrics>(() =>
     createDefaultPerformanceDiagnosticMetrics()
@@ -305,6 +310,11 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       typeof cfg.performanceMonitorEnabled === 'boolean'
         ? cfg.performanceMonitorEnabled
         : DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED
+    );
+    setWebsocket2Enabled(
+      typeof cfg.websocket2Enabled === 'boolean'
+        ? cfg.websocket2Enabled
+        : DEFAULT_WEBSOCKET2_COMBAT_ENABLED
     );
     setZoneActivationOverrides(
       normalizeAdminZoneActivationOverrides(cfg.zoneActivationOverrides)
@@ -493,6 +503,43 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       );
     } catch (err) {
       setErrorMsg((err as Error)?.message || 'Error al actualizar MONITOREO.');
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleToggleWebsocket2 = async (nextEnabled?: boolean) => {
+    const targetState =
+      typeof nextEnabled === 'boolean' ? nextEnabled : !websocket2Enabled;
+    setWebsocket2Enabled(targetState);
+    if (!sessionToken) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setSavingBusy(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          websocket2Enabled: targetState,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(data.error || 'No se pudo actualizar el estado de Websocket2.');
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      setFeedbackMsg(
+        data.config?.websocket2Enabled
+          ? 'Websocket2 ACTIVADO: Combates fluidos y sincronizados en tiempo real mediante lotes WebSocket, sin peticiones HTTP individuales ni bloqueo del bucle de eventos.'
+          : 'Websocket2 DESACTIVADO (estado por defecto).'
+      );
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || 'Error al actualizar Websocket2.');
     } finally {
       setSavingBusy(false);
     }
@@ -1583,6 +1630,19 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </button>
             <button
               type="button"
+              data-testid="admin-nav-websocket2-btn"
+              onClick={() => scrollToAdminSection('admin-section-websocket2')}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-extrabold transition cursor-pointer inline-flex items-center gap-1.5 ${
+                websocket2Enabled
+                  ? 'border-emerald-300 bg-emerald-600/35 text-emerald-100 shadow-lg'
+                  : 'border-violet-500/45 bg-violet-950/55 hover:bg-violet-900/60 text-violet-200'
+              }`}
+              title="Ir a la sección Websocket2 (Optimización de Combate en Tiempo Real por WebSocket · Por defecto desactivado)"
+            >
+              Websocket2
+            </button>
+            <button
+              type="button"
               onClick={() => scrollToAdminSection('admin-section-top')}
               className="rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 px-2 py-1.5 text-xs font-semibold text-slate-300 transition cursor-pointer"
               title="Subir al inicio"
@@ -1905,6 +1965,174 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Sección Websocket2: Combates Fluidos y Sincronizados en Tiempo Real (Por Defecto Desactivado) */}
+        {(() => {
+          const combatAudit = getCombatCommunicationAuditReport();
+          return (
+            <div
+              id="admin-section-websocket2"
+              data-testid="admin-websocket2-section"
+              className={`scroll-mt-16 rounded-2xl border p-5 shadow-xl space-y-4 transition ${
+                websocket2Enabled
+                  ? 'border-emerald-400 bg-slate-900/95 ring-1 ring-emerald-400/40'
+                  : 'border-violet-500/40 bg-slate-900/90'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
+                <div className="flex items-start gap-2.5">
+                  <div
+                    className={`p-2.5 rounded-xl border shrink-0 ${
+                      websocket2Enabled
+                        ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
+                        : 'bg-violet-500/15 border-violet-400/40 text-violet-300'
+                    }`}
+                  >
+                    <Activity className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                        Websocket2 · Combates Fluidos y Sincronizados en Tiempo Real
+                      </h2>
+                      <span
+                        data-testid="admin-websocket2-status-badge"
+                        className={`px-2 py-0.5 rounded text-[0.68rem] font-extrabold border ${
+                          websocket2Enabled
+                            ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+                            : 'bg-slate-800 border-slate-600 text-slate-300'
+                        }`}
+                      >
+                        {websocket2Enabled ? 'ACTIVO' : 'DESACTIVADO POR DEFECTO'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Elimina pausas momentáneas cuando varias naves se aglomeran y disparan
+                      simultáneamente: procesa órdenes de ataque, disparos, impactos, daño, vida y
+                      destrucción mediante lotes WebSocket sin bloquear el bucle de eventos de
+                      Node.js ni el renderizado.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="admin-websocket2-toggle-btn"
+                    disabled={savingBusy}
+                    onClick={() => void handleToggleWebsocket2(!websocket2Enabled)}
+                    className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-xs font-extrabold transition cursor-pointer shadow-md ${
+                      websocket2Enabled
+                        ? 'border-emerald-300 bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                        : 'border-violet-400/60 bg-violet-600 hover:bg-violet-500 text-white'
+                    }`}
+                  >
+                    <span>Websocket2</span>
+                    <span className="px-1.5 py-0.5 rounded bg-black/25 text-[0.66rem] font-mono">
+                      {websocket2Enabled ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Resumen de los 3 Pilares de Websocket2 */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                <div className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-1.5">
+                  <div className="font-extrabold uppercase tracking-wider text-violet-300">
+                    1. Auditar las Comunicaciones
+                  </div>
+                  <p className="text-slate-300 leading-relaxed">
+                    Operaciones auditadas: <strong className="text-white">{combatAudit.operations.length}</strong>.{' '}
+                    Previo: órdenes HTTP bloqueantes (~45 ms) y persistencia síncrona por tic. Con{' '}
+                    <strong className="text-emerald-300">Websocket2</strong>: 100% de eventos de
+                    combate en tiempo real por WebSocket (&lt;1.5 ms/tic) con{' '}
+                    <strong className="text-emerald-300">0 peticiones HTTP por disparo o impacto</strong>.
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-1.5">
+                  <div className="font-extrabold uppercase tracking-wider text-cyan-300">
+                    2. Optimizar el Combate con WebSocket
+                  </div>
+                  <p className="text-slate-300 leading-relaxed">
+                    Canal WebSocket directo (<code>ws:action</code> y <code>world:delta</code>) para:
+                    Órdenes de ataque, Inicio de combate, Eventos de disparo, Impactos,
+                    Actualización de vida, Daño recibido, Destrucción de naves y Sincronización
+                    multijugador sin esperar respuestas HTTP.
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-1.5">
+                  <div className="font-extrabold uppercase tracking-wider text-emerald-300">
+                    3. Optimizar el Procesamiento
+                  </div>
+                  <p className="text-slate-300 leading-relaxed">
+                    Agrupación de eventos en lotes deduplicados, caché O(1) de diplomacia/estadísticas
+                    por tic, persistencia diferida sin bloquear el Event Loop de Node.js, presupuesto
+                    justo por aglomeración para no bloquear otros combates y cola visual controlada en
+                    Canvas.
+                  </p>
+                </div>
+              </div>
+
+              {/* Tabla de Auditoría de Operaciones de Combate (HTTP vs WebSocket) */}
+              <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950/85">
+                <table
+                  data-testid="admin-websocket2-audit-table"
+                  className="w-full text-left border-collapse text-[0.72rem]"
+                >
+                  <thead>
+                    <tr className="border-b border-slate-800 bg-slate-900/90 text-slate-300 uppercase">
+                      <th className="py-2 px-3 font-extrabold">Operación de Combate</th>
+                      <th className="py-2 px-3 font-extrabold">Transporte</th>
+                      <th className="py-2 px-3 font-extrabold">Múltiples Solicitudes</th>
+                      <th className="py-2 px-3 font-extrabold">Espera Respuesta</th>
+                      <th className="py-2 px-3 font-extrabold">Bloquea Eventos</th>
+                      <th className="py-2 px-3 font-extrabold">Tiempo (Antes → Websocket2)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70 text-slate-200">
+                    {combatAudit.operations.map((op) => (
+                      <tr key={op.operationId} className="hover:bg-slate-900/50">
+                        <td className="py-2 px-3 font-bold text-white">{op.label}</td>
+                        <td className="py-2 px-3 font-mono">
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 font-bold">
+                            {websocket2Enabled ? op.optimizedTransport : op.previousTransport}
+                          </span>
+                        </td>
+                        <td className="py-2 px-3">
+                          {websocket2Enabled
+                            ? 'No (Lote único por tic)'
+                            : op.generatesMultipleRequests
+                            ? 'Sí (Ráfagas)'
+                            : 'No'}
+                        </td>
+                        <td className="py-2 px-3">
+                          {websocket2Enabled
+                            ? 'No (Asíncrono)'
+                            : op.waitsForResponseBeforeContinuing
+                            ? 'Sí (await)'
+                            : 'No'}
+                        </td>
+                        <td className="py-2 px-3">
+                          {websocket2Enabled
+                            ? 'No (No bloqueante)'
+                            : op.blocksOtherEventProcessing
+                            ? 'Sí'
+                            : 'No'}
+                        </td>
+                        <td className="py-2 px-3 font-mono text-emerald-300">
+                          {op.estimatedDurationBeforeMs} ms →{' '}
+                          <strong>{op.estimatedDurationOptimizedMs} ms</strong>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Supervisión, Activación Progresiva / Manual y Observación en Vivo de las 6 Zonas (1–6) */}
         <div

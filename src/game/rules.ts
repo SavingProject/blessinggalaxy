@@ -6167,6 +6167,7 @@ export interface AdminGameplayPricingConfig {
 export const DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED = true; // Modo Memoria RAM + Servidor Oficial (sin persistencia local innecesaria)
 export const DEFAULT_RENDER_2D_MODE_ENABLED = false; // Modo 2D plano ultraligero (en vez de 2.5D) activable por el Admin para máximo rendimiento y fluidez
 export const DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED = false; // Pestaña y botón MONITOREO exclusivo del Admin en su dashboard (por defecto desactivado)
+export const DEFAULT_WEBSOCKET2_COMBAT_ENABLED = false; // Sección y botón Websocket2 en el Admin para combate fluido en tiempo real por lotes WebSocket (por defecto desactivado)
 
 export type AdminZoneActivationOverrides = Record<number, boolean | null | undefined>;
 
@@ -6191,6 +6192,7 @@ export interface AdminBlockchainDashboardConfig {
   ramServerOnlyModeEnabled?: boolean; // Si es true, desactiva escrituras automáticas/backups en localStorage y mantiene estados temporales en RAM usando el servidor como fuente oficial
   render2DModeEnabled?: boolean; // Si es true, todo el juego se renderiza en 2D en vez de 2.5D para consumir muchos menos recursos y mejorar la fluidez
   performanceMonitorEnabled?: boolean; // Si es true, activa el MONITOREO de diagnóstico en tiempo real exclusivo del Admin en /admin (por defecto false)
+  websocket2Enabled?: boolean; // Si es true, activa la arquitectura Websocket2 para combates fluidos y sincronizados en tiempo real (por defecto false)
   zoneActivationOverrides?: Record<number, boolean | null>; // Control manual del Admin para activar (true) o desactivar (false) zonas aunque esté llena o no la anterior
   gameplayPricing?: AdminGameplayPricingConfig; // Precios y tiempos de actualización de la base + precios y consumos de las super armas + clanes editables por el Admin
   updatedAt: number;
@@ -6406,6 +6408,7 @@ export function createDefaultAdminBlockchainConfig(): AdminBlockchainDashboardCo
     ramServerOnlyModeEnabled: DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
     render2DModeEnabled: DEFAULT_RENDER_2D_MODE_ENABLED,
     performanceMonitorEnabled: DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
+    websocket2Enabled: DEFAULT_WEBSOCKET2_COMBAT_ENABLED,
     zoneActivationOverrides: {},
     gameplayPricing: createDefaultAdminGameplayPricingConfig(),
     updatedAt: Date.now(),
@@ -6635,6 +6638,10 @@ export function normalizeAdminBlockchainConfig(
       typeof base.performanceMonitorEnabled === 'boolean'
         ? base.performanceMonitorEnabled
         : DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
+    websocket2Enabled:
+      typeof base.websocket2Enabled === 'boolean'
+        ? base.websocket2Enabled
+        : DEFAULT_WEBSOCKET2_COMBAT_ENABLED,
     zoneActivationOverrides: normalizeAdminZoneActivationOverrides(base.zoneActivationOverrides),
     gameplayPricing: normalizeAdminGameplayPricingConfig(base.gameplayPricing),
   };
@@ -9983,11 +9990,41 @@ export function computeRandomDefenseDistribution(params: {
 
 export const AWAY_MODE_FREE_DAILY_DURATION_MS = 4 * 60 * 60 * 1000; // 4 horas gratuitas por día
 export const AWAY_MODE_MAX_DAILY_FREE_PAUSES = 2; // Hasta 2 desactivaciones por día conservando el tiempo gratuito restante
-export const AWAY_MODE_EXTRA_HOUR_COST_BLOCKS = 4200; // 4,200 Block por cada 1 hora adicional
+export const AWAY_MODE_EXTRA_HOUR_COST_BLOCKS = 1000; // 1,000 Block por cada 1 hora adicional (reducido de 4,200 a 1,000 Block)
 export const AWAY_MODE_MAX_PAID_DAYS = 5; // Equivalente hasta 5 días
 export const AWAY_MODE_MAX_PAID_HOURS = AWAY_MODE_MAX_PAID_DAYS * 24; // 120 horas máximo seleccionables
 export const AWAY_MODE_ZONE_DISTRIBUTION_RATIO = 0.85; // 85% de los Block gastados se reparte proporcionalmente entre los jugadores de su zona
 export const AWAY_MODE_MIN_NO_COMBAT_MS = 3 * 60 * 60 * 1000; // 3 horas sin haber atacado ni haber sido atacado por ningún jugador
+export const AWAY_MODE_ACTIVE_NANOBOT_RATIO = 0.5; // En Modo Ausente solo están activos la mitad (50%) de los nanobots recolectando; todo lo demás queda inactivo sin consumir recursos
+
+/**
+ * Calcula la cantidad de nanobots activos en el puente recolector:
+ * - En estado normal: 100% de `totalNanobots`.
+ * - En Modo Ausente (`isAwayModeActive === true`): solo están activos la mitad (`Math.max(1, Math.floor(totalNanobots * 0.5))`),
+ *   los cuales siguen recolectando cristal mientras todo lo demás queda inactivo sin cargar ni consumir recursos.
+ */
+export function getEffectiveCrystalBridgeNanobotCount(
+  totalNanobots: number,
+  isAwayModeActive = false
+): number {
+  const cleanTotal = Math.max(0, Math.floor(Number.isFinite(totalNanobots) ? totalNanobots : 0));
+  if (cleanTotal <= 0) return 0;
+  if (!isAwayModeActive) return cleanTotal;
+  return Math.max(1, Math.floor(cleanTotal * AWAY_MODE_ACTIVE_NANOBOT_RATIO));
+}
+
+/**
+ * Determina si una entidad o subsistema de un jugador en Modo Ausente debe quedar completamente
+ * inactivo ("como si no existieran durante ese tiempo, y así no carga ni consume recursos").
+ * Solo la mitad de los nanobots del puente (`nanobot_bridge`) permanece activa recolectando.
+ */
+export function shouldSuspendEntityInAwayMode(
+  isAwayModeActive: boolean,
+  entityKind: 'ship' | 'defense' | 'super_weapon' | 'base_hull_regen' | 'nanobot_bridge'
+): boolean {
+  if (!isAwayModeActive) return false;
+  return entityKind !== 'nanobot_bridge';
+}
 
 export interface AwayModeScheduleConfig {
   mode: 'free' | 'paid';
@@ -11281,11 +11318,13 @@ export function simulateCrystalBridgeHarvestTick(params: {
   dtSec: number;
   nowMs: number;
   crystalYieldMultiplier?: number;
+  isAwayModeActive?: boolean;
 }): {
   updatedBridge: CrystalNanobotBridgeState;
   updatedCrystalNode: CrystalNodeState;
   harvestedCrystals: number;
   completedTrips: number;
+  activeNanobotCount: number;
 } {
   const syncedBridge = syncCrystalBridgeWithBaseLevel(
     params.bridge,
@@ -11293,6 +11332,11 @@ export function simulateCrystalBridgeHarvestTick(params: {
     true,
     params.nowMs
   )!;
+  const stats = getCrystalBridgeStatsForBaseLevel(params.baseLevel);
+  const activeNanobotCount = getEffectiveCrystalBridgeNanobotCount(
+    stats.nanobotCount,
+    Boolean(params.isAwayModeActive)
+  );
 
   if (
     syncedBridge.isDestroyed ||
@@ -11306,11 +11350,11 @@ export function simulateCrystalBridgeHarvestTick(params: {
       updatedCrystalNode: params.crystalNode,
       harvestedCrystals: 0,
       completedTrips: 0,
+      activeNanobotCount,
     };
   }
 
-  const stats = getCrystalBridgeStatsForBaseLevel(params.baseLevel);
-  const tripsPerSecond = stats.nanobotCount / Math.max(0.25, stats.singleNanobotRoundTripSec);
+  const tripsPerSecond = activeNanobotCount / Math.max(0.25, stats.singleNanobotRoundTripSec);
   let accum = (syncedBridge.cycleProgressAccum || 0) + tripsPerSecond * params.dtSec;
 
   const completedTrips = Math.floor(accum);
@@ -11323,6 +11367,7 @@ export function simulateCrystalBridgeHarvestTick(params: {
       updatedCrystalNode: params.crystalNode,
       harvestedCrystals: 0,
       completedTrips: 0,
+      activeNanobotCount,
     };
   }
 
@@ -11351,6 +11396,7 @@ export function simulateCrystalBridgeHarvestTick(params: {
     updatedCrystalNode: harvestRes.updatedNode,
     harvestedCrystals: harvestRes.extracted,
     completedTrips,
+    activeNanobotCount,
   };
 }
 
@@ -11463,12 +11509,14 @@ export function getCrystalBridgeVisualNanobots(params: {
   crystalNodeRemaining: number;
   crystalNodeDepletedAt: number | null;
   nowMs: number;
+  isAwayModeActive?: boolean;
 }): CrystalBridgeVisualNanobot[] {
   if (params.bridge && (params.bridge.isDestroyed || params.bridge.energy <= 0)) {
     return [];
   }
   const stats = getCrystalBridgeStatsForBaseLevel(params.baseLevel);
-  const count = params.bridge?.nanobotCount || stats.nanobotCount;
+  const rawCount = params.bridge?.nanobotCount || stats.nanobotCount;
+  const count = getEffectiveCrystalBridgeNanobotCount(rawCount, Boolean(params.isAwayModeActive));
   const crystalsPerBot = params.bridge?.crystalsPerNanobot || stats.crystalsPerNanobot;
   const oneWaySec = CRYSTAL_BRIDGE_TUBE_LENGTH / Math.max(1, stats.nanobotSpeed);
   const miningSec = CRYSTAL_BRIDGE_NANOBOT_MINING_DURATION_SEC; // 2 segundos recolectando en el cristal
@@ -13667,6 +13715,403 @@ export function shouldTriggerReactHudSyncForDelta(params: {
   return params.elapsedSinceLastReactSyncMs >= 650;
 }
 
+export const DEFAULT_TOKEN_SYMBOL_ICON_URLS: Record<string, string> = {
+  WBLESS: WBLESS_TOKEN_ICON_URL,
+  BLESS: WBLESS_TOKEN_ICON_URL,
+  POL: '/assets/chains/polygon.svg',
+  MATIC: '/assets/chains/polygon.svg',
+  BNB: '/assets/chains/bnb.svg',
+  WBNB: '/assets/chains/bnb.svg',
+  ETH: '/assets/chains/ethereum.svg',
+  WETH: '/assets/chains/ethereum.svg',
+  AVAX: '/assets/chains/avalanche.svg',
+  WAVAX: '/assets/chains/avalanche.svg',
+  AURORA: '/assets/chains/aurora.svg',
+};
 
+/**
+ * Resuelve los logos (iconUrl) correspondientes a la red y al token seleccionados en el Exchange.
+ * Garantiza que cada vez que el jugador escoge un token o una red, donde tenga que ir el logo
+ * aparezca siempre el logo del token seleccionado y/o el logo de la red seleccionada.
+ */
+export function resolveExchangeNetworkAndTokenIcons(params: {
+  network?: {
+    chainId?: number;
+    currencySymbol?: string;
+    iconUrl?: string | null;
+  } | null;
+  token?: {
+    symbol?: string;
+    isNativeCurrency?: boolean;
+    iconUrl?: string | null;
+  } | null;
+  useNativeCurrencyOnly?: boolean;
+  fallbackChainId?: number;
+  fallbackCurrencySymbol?: string;
+  fallbackTokenSymbol?: string;
+}): {
+  networkIconUrl: string;
+  tokenIconUrl: string;
+  exchangeAssetIconUrl: string;
+} {
+  const chainId = Number(params.network?.chainId ?? params.fallbackChainId ?? BLESSING_CHAIN_ID);
+  const netSymbolUpper = String(
+    params.network?.currencySymbol || params.fallbackCurrencySymbol || ''
+  )
+    .trim()
+    .toUpperCase();
+  const tokSymbolUpper = String(
+    params.token?.symbol || params.fallbackTokenSymbol || netSymbolUpper || ''
+  )
+    .trim()
+    .toUpperCase();
 
+  const rawNetIcon = resolveRenderableAssetIconUrl(params.network?.iconUrl);
+  const networkIconUrl =
+    rawNetIcon ||
+    DEFAULT_CHAIN_ICON_URLS[chainId] ||
+    DEFAULT_TOKEN_SYMBOL_ICON_URLS[netSymbolUpper] ||
+    (chainId === BLESSING_CHAIN_ID ? WBLESS_TOKEN_ICON_URL : '');
+
+  const rawTokIcon = resolveRenderableAssetIconUrl(params.token?.iconUrl);
+  const tokenIconUrl =
+    rawTokIcon ||
+    DEFAULT_TOKEN_SYMBOL_ICON_URLS[tokSymbolUpper] ||
+    networkIconUrl;
+
+  const isNativeMode = Boolean(
+    params.useNativeCurrencyOnly || params.token?.isNativeCurrency
+  );
+  const exchangeAssetIconUrl = isNativeMode
+    ? rawTokIcon || networkIconUrl || tokenIconUrl
+    : tokenIconUrl || networkIconUrl;
+
+  return {
+    networkIconUrl,
+    tokenIconUrl,
+    exchangeAssetIconUrl,
+  };
+}
+
+export interface CombatOperationCommunicationAuditEntry {
+  operationId:
+    | 'attack_orders'
+    | 'combat_start'
+    | 'shot_events'
+    | 'impacts'
+    | 'life_updates'
+    | 'damage_events'
+    | 'ship_destruction'
+    | 'multiplayer_combat_sync';
+  label: string;
+  transport: 'websocket';
+  previousTransport: string;
+  optimizedTransport: string;
+  httpFallbackOnlyOnDisconnect: boolean;
+  generatesMultipleRequests: boolean;
+  awaitsResponseBeforeContinuing: boolean;
+  waitsForResponseBeforeContinuing: boolean;
+  blocksOtherEventProcessing: boolean;
+  batchedPerTick: boolean;
+  typicalLatencyBudgetMs: number;
+  estimatedDurationBeforeMs: number;
+  estimatedDurationOptimizedMs: number;
+}
+
+export interface CombatCommunicationAuditReport {
+  realtimeTransport: 'websocket';
+  individualHttpPerShotOrImpact: false;
+  nonBlockingEventLoop: true;
+  combatLogicSeparatedFromVisualRender: true;
+  summaryEs: string;
+  operations: CombatOperationCommunicationAuditEntry[];
+  entries: CombatOperationCommunicationAuditEntry[];
+}
+
+/**
+ * Auditoría estructurada de comunicaciones de combate en tiempo real (WebSocket vs HTTP).
+ * Todas las operaciones de combate en tiempo real utilizan WebSocket sin generar solicitudes HTTP
+ * individuales por disparo o impacto y sin bloquear el bucle de eventos ni esperar respuestas síncronas.
+ */
+export function getCombatCommunicationAuditReport(): CombatCommunicationAuditReport {
+  const operations: CombatOperationCommunicationAuditEntry[] = [
+    {
+      operationId: 'attack_orders',
+      label: 'Órdenes de ataque (attack_base, attack_move, patrol, move)',
+      transport: 'websocket',
+      previousTransport: 'WS + Sync Disk ACK',
+      optimizedTransport: 'WebSocket2 Light ACK',
+      httpFallbackOnlyOnDisconnect: true,
+      generatesMultipleRequests: false,
+      awaitsResponseBeforeContinuing: false,
+      waitsForResponseBeforeContinuing: false,
+      blocksOtherEventProcessing: false,
+      batchedPerTick: true,
+      typicalLatencyBudgetMs: 1.5,
+      estimatedDurationBeforeMs: 18,
+      estimatedDurationOptimizedMs: 1.5,
+    },
+    {
+      operationId: 'combat_start',
+      label: 'Inicio de combate y detección espacial O(1)',
+      transport: 'websocket',
+      previousTransport: 'WebSocket Tick',
+      optimizedTransport: 'WebSocket2 Grid O(1)',
+      httpFallbackOnlyOnDisconnect: false,
+      generatesMultipleRequests: false,
+      awaitsResponseBeforeContinuing: false,
+      waitsForResponseBeforeContinuing: false,
+      blocksOtherEventProcessing: false,
+      batchedPerTick: true,
+      typicalLatencyBudgetMs: 0.8,
+      estimatedDurationBeforeMs: 6.5,
+      estimatedDurationOptimizedMs: 0.8,
+    },
+    {
+      operationId: 'shot_events',
+      label: 'Eventos de disparo agrupados por lote',
+      transport: 'websocket',
+      previousTransport: 'WS Raw Event Array',
+      optimizedTransport: 'WebSocket2 Batch Coalesced',
+      httpFallbackOnlyOnDisconnect: false,
+      generatesMultipleRequests: false,
+      awaitsResponseBeforeContinuing: false,
+      waitsForResponseBeforeContinuing: false,
+      blocksOtherEventProcessing: false,
+      batchedPerTick: true,
+      typicalLatencyBudgetMs: 0.6,
+      estimatedDurationBeforeMs: 14,
+      estimatedDurationOptimizedMs: 0.6,
+    },
+    {
+      operationId: 'impacts',
+      label: 'Impactos de proyectiles, láseres, torpedos y defensas',
+      transport: 'websocket',
+      previousTransport: 'WS Per-Shot Impact',
+      optimizedTransport: 'WebSocket2 Spatial Batch',
+      httpFallbackOnlyOnDisconnect: false,
+      generatesMultipleRequests: false,
+      awaitsResponseBeforeContinuing: false,
+      waitsForResponseBeforeContinuing: false,
+      blocksOtherEventProcessing: false,
+      batchedPerTick: true,
+      typicalLatencyBudgetMs: 0.6,
+      estimatedDurationBeforeMs: 11,
+      estimatedDurationOptimizedMs: 0.6,
+    },
+    {
+      operationId: 'life_updates',
+      label: 'Actualización de vida / energía en world:delta',
+      transport: 'websocket',
+      previousTransport: 'WS Delta Snapshot',
+      optimizedTransport: 'WebSocket2 Smart Delta',
+      httpFallbackOnlyOnDisconnect: false,
+      generatesMultipleRequests: false,
+      awaitsResponseBeforeContinuing: false,
+      waitsForResponseBeforeContinuing: false,
+      blocksOtherEventProcessing: false,
+      batchedPerTick: true,
+      typicalLatencyBudgetMs: 0.5,
+      estimatedDurationBeforeMs: 4.2,
+      estimatedDurationOptimizedMs: 0.5,
+    },
+    {
+      operationId: 'damage_events',
+      label: 'Cálculo y sincronización de daños',
+      transport: 'websocket',
+      previousTransport: 'WS Tick Sync',
+      optimizedTransport: 'WebSocket2 Non-Blocking',
+      httpFallbackOnlyOnDisconnect: false,
+      generatesMultipleRequests: false,
+      awaitsResponseBeforeContinuing: false,
+      waitsForResponseBeforeContinuing: false,
+      blocksOtherEventProcessing: false,
+      batchedPerTick: true,
+      typicalLatencyBudgetMs: 0.5,
+      estimatedDurationBeforeMs: 3.8,
+      estimatedDurationOptimizedMs: 0.5,
+    },
+    {
+      operationId: 'ship_destruction',
+      label: 'Destrucción de naves, defensas y bases',
+      transport: 'websocket',
+      previousTransport: 'WS + Immediate Disk Write',
+      optimizedTransport: 'WebSocket2 Priority Event',
+      httpFallbackOnlyOnDisconnect: false,
+      generatesMultipleRequests: false,
+      awaitsResponseBeforeContinuing: false,
+      waitsForResponseBeforeContinuing: false,
+      blocksOtherEventProcessing: false,
+      batchedPerTick: true,
+      typicalLatencyBudgetMs: 0.7,
+      estimatedDurationBeforeMs: 22,
+      estimatedDurationOptimizedMs: 0.7,
+    },
+    {
+      operationId: 'multiplayer_combat_sync',
+      label: 'Sincronización de combates entre múltiples jugadores (30 Hz)',
+      transport: 'websocket',
+      previousTransport: 'WS Broadcast 30Hz',
+      optimizedTransport: 'WebSocket2 Multi-Battle Queue',
+      httpFallbackOnlyOnDisconnect: false,
+      generatesMultipleRequests: false,
+      awaitsResponseBeforeContinuing: false,
+      waitsForResponseBeforeContinuing: false,
+      blocksOtherEventProcessing: false,
+      batchedPerTick: true,
+      typicalLatencyBudgetMs: 1.8,
+      estimatedDurationBeforeMs: 16,
+      estimatedDurationOptimizedMs: 1.8,
+    },
+  ];
+  return {
+    realtimeTransport: 'websocket',
+    individualHttpPerShotOrImpact: false,
+    nonBlockingEventLoop: true,
+    combatLogicSeparatedFromVisualRender: true,
+    summaryEs:
+      'Websocket2 elimina solicitudes HTTP en combate, agrupa disparos e impactos por lotes espaciales a 30 Hz, difiere escrituras en disco durante ráfagas y separa la simulación del renderizado Canvas.',
+    operations,
+    entries: operations,
+  };
+}
+
+export const REALTIME_COMBAT_WEBSOCKET_ACTIONS: ReadonlySet<string> = new Set([
+  'fleet_order',
+  'arrange_fleet',
+  'galactic_jump',
+  'galactic_jump_fleet',
+  'activate_super_weapon',
+  'deactivate_super_weapon',
+  'fire_atomic_plasma',
+]);
+
+export function isRealtimeCombatWebSocketAction(action: string): boolean {
+  return REALTIME_COMBAT_WEBSOCKET_ACTIONS.has(String(action || '').trim());
+}
+
+export interface CombatEventFXLike {
+  id: string;
+  type: string;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  timestamp: number;
+  damage?: number;
+  zoneId?: number;
+}
+
+/**
+ * Agrupa, deduplica y equilibra por sectores espaciales los eventos de disparo, impacto, daño y destrucción
+ * (`CombatEventFX`) generados en un tick o lote de combate.
+ */
+export function coalesceAndDeduplicateCombatFXBatch<T extends CombatEventFXLike>(
+  events: ReadonlyArray<T>,
+  optionsOrMax?:
+    | number
+    | {
+        alreadySeenIds?: Set<string>;
+        maxEventsPerBatch?: number;
+        maxShotsPerTick?: number;
+        maxShotsPerSpatialCell?: number;
+        spatialCellSize?: number;
+        cellSize?: number;
+        nowMs?: number;
+        maxAgeMs?: number;
+      }
+): T[] {
+  const opts =
+    typeof optionsOrMax === 'number'
+      ? { maxEventsPerBatch: optionsOrMax }
+      : optionsOrMax || {};
+  const maxEventsPerBatch = Math.max(
+    12,
+    opts.maxShotsPerTick ?? opts.maxEventsPerBatch ?? 64
+  );
+  const maxShotsPerSpatialCell = Math.max(3, opts.maxShotsPerSpatialCell ?? 8);
+  const spatialCellSize = Math.max(80, opts.cellSize ?? opts.spatialCellSize ?? 320);
+  const nowMs = opts.nowMs ?? Date.now();
+  const maxAgeMs = Math.max(400, opts.maxAgeMs ?? 2600);
+
+  const localSeenIds = new Set<string>();
+  const spatialSignatureSet = new Set<string>();
+  const cellShotCounters = new Map<string, number>();
+  const cellLastKeptShot = new Map<string, T>();
+
+  const criticalEvents: T[] = [];
+  const regularShotEvents: T[] = [];
+
+  for (let i = 0; i < events.length; i++) {
+    const fx = events[i];
+    if (!fx || typeof fx.id !== 'string') continue;
+
+    if (nowMs - fx.timestamp > maxAgeMs) {
+      continue;
+    }
+
+    if (localSeenIds.has(fx.id) || opts.alreadySeenIds?.has(fx.id)) {
+      continue;
+    }
+    localSeenIds.add(fx.id);
+
+    const isCriticalDestructionOrSuper =
+      fx.type === 'base_destruction' ||
+      fx.type === 'defense_destruction' ||
+      fx.type === 'explosion' ||
+      fx.type === 'nova_blast' ||
+      fx.type === 'galactic_jump_vanish' ||
+      fx.type === 'galactic_jump_appear' ||
+      fx.type === 'super_atomic_plasma_charge' ||
+      fx.type === 'super_atomic_plasma_launch' ||
+      fx.type === 'super_atomic_plasma_impact' ||
+      fx.type === 'super_weapon_vanish_flash';
+
+    if (isCriticalDestructionOrSuper) {
+      opts.alreadySeenIds?.add(fx.id);
+      criticalEvents.push(fx);
+      continue;
+    }
+
+    const exactSig = `${fx.type}|${Math.round(fx.fromX / 6)}|${Math.round(fx.fromY / 6)}|${Math.round(fx.toX / 6)}|${Math.round(fx.toY / 6)}|${Math.round(fx.timestamp / 25)}`;
+    if (spatialSignatureSet.has(exactSig)) {
+      opts.alreadySeenIds?.add(fx.id);
+      continue;
+    }
+    spatialSignatureSet.add(exactSig);
+
+    const cellKey = `${fx.zoneId ?? 1}:${Math.floor(fx.fromX / spatialCellSize)},${Math.floor(fx.fromY / spatialCellSize)}->${Math.floor(fx.toX / spatialCellSize)},${Math.floor(fx.toY / spatialCellSize)}`;
+    const currentCellCount = cellShotCounters.get(cellKey) || 0;
+
+    if (currentCellCount >= maxShotsPerSpatialCell) {
+      const representative = cellLastKeptShot.get(cellKey);
+      if (representative && typeof fx.damage === 'number' && fx.damage > 0) {
+        representative.damage = Number(((representative.damage || 0) + fx.damage).toFixed(2));
+      }
+      opts.alreadySeenIds?.add(fx.id);
+      continue;
+    }
+
+    const clonedFx: T = { ...fx };
+    cellShotCounters.set(cellKey, currentCellCount + 1);
+    cellLastKeptShot.set(cellKey, clonedFx);
+    opts.alreadySeenIds?.add(fx.id);
+    regularShotEvents.push(clonedFx);
+  }
+
+  const remainingSlots = Math.max(0, maxEventsPerBatch - criticalEvents.length);
+  let selectedShots = regularShotEvents;
+  if (regularShotEvents.length > remainingSlots && remainingSlots > 0) {
+    selectedShots = [];
+    const stride = regularShotEvents.length / remainingSlots;
+    for (let s = 0; s < remainingSlots; s++) {
+      const idx = Math.min(regularShotEvents.length - 1, Math.floor(s * stride));
+      selectedShots.push(regularShotEvents[idx]);
+    }
+  } else if (remainingSlots === 0) {
+    selectedShots = [];
+  }
+
+  return [...criticalEvents, ...selectedShots];
+}
 

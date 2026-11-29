@@ -5407,10 +5407,10 @@ import {
   calculateAwayModePaidCostAndDistribution,
 } from './rules';
 
-test('Away Mode (Modo Ausente): 4h daily free dome, up to 2 same-day pauses retaining remaining time, 4200 Block/h up to 5 days (120h), 85% proportional zone Block distribution, and 3-hour no-combat validation', () => {
+test('Away Mode (Modo Ausente): 4h daily free dome, up to 2 same-day pauses retaining remaining time, 1000 Block/h up to 5 days (120h), 85% proportional zone Block distribution, and 3-hour no-combat validation', () => {
   assert.equal(AWAY_MODE_FREE_DAILY_DURATION_MS, 4 * 60 * 60 * 1000);
   assert.equal(AWAY_MODE_MAX_DAILY_FREE_PAUSES, 2);
-  assert.equal(AWAY_MODE_EXTRA_HOUR_COST_BLOCKS, 4_200);
+  assert.equal(AWAY_MODE_EXTRA_HOUR_COST_BLOCKS, 1_000);
   assert.equal(AWAY_MODE_MAX_PAID_DAYS, 5);
   assert.equal(AWAY_MODE_MAX_PAID_HOURS, 120);
   assert.equal(AWAY_MODE_ZONE_DISTRIBUTION_RATIO, 0.85);
@@ -5499,7 +5499,7 @@ test('Away Mode (Modo Ausente): 4h daily free dome, up to 2 same-day pauses reta
   assert.equal(nextDayQuota.awayModeFreeRemainingMs, 4 * 3600 * 1000);
   assert.equal(nextDayQuota.awayModeFreePausesUsedToday, 0);
 
-  // 6. Paid extra hours: 4,200 Block per hour up to 120 hours (5 days), 85% distributed proportionally to zone players' Block balance
+  // 6. Paid extra hours: 1,000 Block per hour up to 120 hours (5 days), 85% distributed proportionally to zone players' Block balance
   const paidCalc = calculateAwayModePaidCostAndDistribution({
     payerPlayerId: 'p-payer',
     hours: 10,
@@ -5510,15 +5510,15 @@ test('Away Mode (Modo Ausente): 4h daily free dome, up to 2 same-day pauses reta
     ],
   });
   assert.equal(paidCalc.hours, 10);
-  assert.equal(paidCalc.totalCostBlocks, 42_000); // 10 * 4200
-  assert.equal(paidCalc.distributedPoolBlocks, 35_700); // 85% of 42000
+  assert.equal(paidCalc.totalCostBlocks, 10_000); // 10 * 1000
+  assert.equal(paidCalc.distributedPoolBlocks, 8_500); // 85% of 10000
   assert.equal(paidCalc.recipients.length, 2); // Only active zone players excluding payer
   const richRec = paidCalc.recipients.find((r) => r.playerId === 'p-rich')!;
   const midRec = paidCalc.recipients.find((r) => r.playerId === 'p-mid')!;
   // Rich has 30,000 (75%) and Mid has 10,000 (25%) of 40,000 total zone blocks
   assert.equal(richRec.receivedBlocks > midRec.receivedBlocks, true);
-  assert.equal(richRec.receivedBlocks, Math.round(35_700 * 0.75));
-  assert.equal(richRec.receivedBlocks + midRec.receivedBlocks, 35_700);
+  assert.equal(richRec.receivedBlocks, Math.round(8_500 * 0.75));
+  assert.equal(richRec.receivedBlocks + midRec.receivedBlocks, 8_500);
 
   // Hours exceeding maximum 120h (5 days) are rejected
   const maxPaidCalc = calculateAwayModePaidCostAndDistribution({
@@ -5535,7 +5535,7 @@ test('Away Mode (Modo Ausente): 4h daily free dome, up to 2 same-day pauses reta
   });
   assert.equal(exactMaxPaidCalc.valid, true);
   assert.equal(exactMaxPaidCalc.hours, 120);
-  assert.equal(exactMaxPaidCalc.totalCostBlocks, 120 * 4_200);
+  assert.equal(exactMaxPaidCalc.totalCostBlocks, 120 * 1_000);
 
   // 7. 3-hour no-combat requirement check
   const noCombatFresh = getAwayModeNoCombatStatus(null, now);
@@ -6874,5 +6874,210 @@ test('Ship movement performance optimization & Admin MONITOREO: WebSocket-indepe
     true
   );
 });
+
+import {
+  AWAY_MODE_ACTIVE_NANOBOT_RATIO,
+  getEffectiveCrystalBridgeNanobotCount,
+  shouldSuspendEntityInAwayMode,
+  resolveExchangeNetworkAndTokenIcons,
+  DEFAULT_WEBSOCKET2_COMBAT_ENABLED,
+  getCombatCommunicationAuditReport,
+  isRealtimeCombatWebSocketAction,
+  coalesceAndDeduplicateCombatFXBatch,
+} from './rules';
+
+test('Away Mode Resource Hibernation: 50% active nanobots continue harvesting while ships, defenses, and super weapons remain 100% inactive', () => {
+  assert.equal(AWAY_MODE_ACTIVE_NANOBOT_RATIO, 0.5);
+  assert.equal(AWAY_MODE_EXTRA_HOUR_COST_BLOCKS, 1000);
+
+  // Level 1 base has 2 nanobots -> 1 active in Away Mode; Level 12 base has 13 nanobots -> 6 active in Away Mode
+  assert.equal(getEffectiveCrystalBridgeNanobotCount(2, false), 2);
+  assert.equal(getEffectiveCrystalBridgeNanobotCount(2, true), 1);
+  assert.equal(getEffectiveCrystalBridgeNanobotCount(10, true), 5);
+  assert.equal(getEffectiveCrystalBridgeNanobotCount(13, true), 6);
+
+  // Visual nanobots in the crystal bridge also reduce to 50% in Away Mode
+  const normalBots = getCrystalBridgeVisualNanobots({
+    baseLevel: 7,
+    crystalNodeRemaining: 5000,
+    crystalNodeDepletedAt: null,
+    nowMs: 10000,
+    isAwayModeActive: false,
+  });
+  const awayBots = getCrystalBridgeVisualNanobots({
+    baseLevel: 7,
+    crystalNodeRemaining: 5000,
+    crystalNodeDepletedAt: null,
+    nowMs: 10000,
+    isAwayModeActive: true,
+  });
+  assert.equal(normalBots.length, 8);
+  assert.equal(awayBots.length, 4);
+
+  // Harvest tick in Away Mode harvests at 50% rate while keeping nanobots active
+  const bridgeNormal = createInitialCrystalBridgeForBase(5, 1000); // 6 nanobots
+  const bridgeAway = createInitialCrystalBridgeForBase(5, 1000);
+  const nodeNormal = {
+    id: 'cn-1',
+    baseId: 'base-1',
+    x: 1200,
+    y: 1000,
+    capacity: 50000,
+    maxCapacity: 50000,
+    remaining: 50000,
+    depletedAt: null,
+  };
+  const nodeAway = {
+    id: 'cn-1',
+    baseId: 'base-1',
+    x: 1200,
+    y: 1000,
+    capacity: 50000,
+    maxCapacity: 50000,
+    remaining: 50000,
+    depletedAt: null,
+  };
+
+  const tickNormal = simulateCrystalBridgeHarvestTick({
+    bridge: bridgeNormal,
+    baseLevel: 5,
+    crystalNode: nodeNormal,
+    dtSec: 30,
+    nowMs: 31000,
+    isAwayModeActive: false,
+  });
+  const tickAway = simulateCrystalBridgeHarvestTick({
+    bridge: bridgeAway,
+    baseLevel: 5,
+    crystalNode: nodeAway,
+    dtSec: 30,
+    nowMs: 31000,
+    isAwayModeActive: true,
+  });
+  assert.ok(tickAway.harvestedCrystals > 0);
+  assert.ok(
+    Math.abs(tickAway.harvestedCrystals - tickNormal.harvestedCrystals * 0.5) <= 25,
+    `Expected Away Mode harvest (${tickAway.harvestedCrystals}) to be ~50% of normal harvest (${tickNormal.harvestedCrystals})`
+  );
+
+  // Everything else (ships, defenses, super weapons) is suspended in Away Mode
+  assert.equal(shouldSuspendEntityInAwayMode(true, 'nanobot_bridge'), false);
+  assert.equal(shouldSuspendEntityInAwayMode(true, 'ship'), true);
+  assert.equal(shouldSuspendEntityInAwayMode(true, 'defense'), true);
+  assert.equal(shouldSuspendEntityInAwayMode(true, 'super_weapon'), true);
+  assert.equal(shouldSuspendEntityInAwayMode(false, 'ship'), false);
+});
+
+test('Exchange Network & Token Selection + Logo Resolution: assumes chosen network and token with automatic fallback logos', () => {
+  const defaultCfg = normalizeAdminBlockchainConfig(createDefaultAdminBlockchainConfig());
+  defaultCfg.networks.push({
+    id: 'net-polygon',
+    chainId: 137,
+    chainIdHex: '0x89',
+    networkName: 'Polygon Mainnet',
+    rpcUrl: 'https://polygon-rpc.com',
+    currencySymbol: 'POL',
+    currencyDecimals: 18,
+    blockExplorerUrl: 'https://polygonscan.com',
+    iconUrl: '',
+    enabledForUsers: true,
+  });
+  defaultCfg.tokens = defaultCfg.tokens || [];
+  defaultCfg.tokens.push({
+    id: 'tok-usdt-polygon',
+    networkId: 'net-polygon',
+    name: 'Tether USD',
+    symbol: 'USDT',
+    contractAddress: '0xc2132D05D31c914a87C6611C10748AEb04B58e8F',
+    decimals: 6,
+    iconUrl: '',
+    isNativeCurrency: false,
+    blocksPerToken: 1000,
+    tokensPerBlock: 0.001,
+    minBlockToTokenSwap: 1000,
+    minTokenToBlockSwap: 1,
+    enabledForUsers: true,
+  });
+
+  // Choosing the token automatically assumes its network and resolves both logos
+  const sel = resolveUserExchangeSelection({
+    config: defaultCfg,
+    requestedTokenId: 'tok-usdt-polygon',
+  });
+  assert.equal(sel.allowed, true);
+  assert.equal(sel.network?.id, 'net-polygon');
+  assert.equal(sel.token?.id, 'tok-usdt-polygon');
+
+  const icons = resolveExchangeNetworkAndTokenIcons({
+    network: sel.network,
+    token: sel.token,
+  });
+  assert.ok(icons.networkIconUrl.length > 0, 'Network logo must resolve for Polygon (chainId 137)');
+  assert.ok(icons.tokenIconUrl.length > 0, 'Token logo must resolve for USDT symbol');
+});
+
+test('Websocket2 Admin Combat Optimization: defaults to disabled, audits HTTP vs WebSocket combat communications, and batches/deduplicates simultaneous shots', () => {
+  assert.equal(DEFAULT_WEBSOCKET2_COMBAT_ENABLED, false);
+  const cfg = normalizeAdminBlockchainConfig(createDefaultAdminBlockchainConfig());
+  assert.equal(cfg.websocket2Enabled, false);
+
+  const enabledCfg = normalizeAdminBlockchainConfig({
+    ...cfg,
+    websocket2Enabled: true,
+  });
+  assert.equal(enabledCfg.websocket2Enabled, true);
+
+  // 1. Audit report covers HTTP vs WebSocket combat operations
+  const audit = getCombatCommunicationAuditReport();
+  assert.ok(audit.entries.length >= 6);
+  assert.ok(audit.summaryEs.includes('Websocket2'));
+
+  // 2. Real-time combat actions are identified for non-blocking WebSocket dispatch
+  assert.equal(isRealtimeCombatWebSocketAction('fleet_order'), true);
+  assert.equal(isRealtimeCombatWebSocketAction('fire_atomic_plasma'), true);
+  assert.equal(isRealtimeCombatWebSocketAction('galactic_jump'), true);
+  assert.equal(isRealtimeCombatWebSocketAction('update_account_credentials'), false);
+
+  // 3. Coalescing a large cluster of 220 simultaneous shots preserves all critical events and bounds redundant overlapping shots
+  const rawEvents = [
+    {
+      id: 'fx-exp-1',
+      type: 'explosion',
+      fromX: 5000,
+      fromY: 5000,
+      toX: 5000,
+      toY: 5000,
+      color: '#ef4444',
+      damage: 45,
+      evaded: false,
+      timestamp: 1000,
+      zoneId: 1,
+    },
+  ];
+  for (let i = 0; i < 220; i++) {
+    rawEvents.push({
+      id: `fx-shot-${i}`,
+      type: 'laser',
+      fromX: 4800 + (i % 4) * 10,
+      fromY: 4800 + (i % 4) * 10,
+      toX: 5000 + (i % 3) * 15,
+      toY: 5000 + (i % 3) * 15,
+      color: '#38bdf8',
+      damage: 12,
+      evaded: false,
+      timestamp: 1000,
+      zoneId: 1,
+    });
+  }
+  const coalesced = coalesceAndDeduplicateCombatFXBatch(rawEvents, {
+    maxShotsPerTick: 64,
+    cellSize: 120,
+    nowMs: 1000,
+  });
+  assert.ok(coalesced.some((e) => e.id === 'fx-exp-1'), 'Destruction/explosion events are always preserved');
+  assert.ok(coalesced.length <= 65, `Expected coalesced batch <= 65 events, got ${coalesced.length}`);
+});
+
+
 
 

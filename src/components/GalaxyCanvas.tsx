@@ -25,6 +25,7 @@ import {
   getTitanusSuperRaySpeedAtElapsedMs,
   getZoneBounds,
   GraphicsQualityLevel,
+  isAwayModeDomeActive,
   isFullMapWarAllySignalVisible,
   isShipInGalacticJumpTransit,
   MAX_PATROL_DISTANCE,
@@ -1202,17 +1203,29 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         const moveStartPerfMs = performance.now();
         const combatSpeedMult = world.combatSpeedMultiplier || 1;
         const baseByIdLookup = new Map<string, StarBaseInstance>();
+        const awayModeOwnerIds = new Set<string>();
+        const serverWallNowMs = Date.now();
         for (let bi = 0; bi < world.bases.length; bi++) {
-          baseByIdLookup.set(world.bases[bi].id, world.bases[bi]);
+          const bObj = world.bases[bi];
+          baseByIdLookup.set(bObj.id, bObj);
+          if (
+            bObj.ownerId &&
+            !bObj.isDestroyed &&
+            bObj.energy > 0 &&
+            isAwayModeDomeActive(bObj.awayModeUntil, serverWallNowMs)
+          ) {
+            awayModeOwnerIds.add(bObj.ownerId);
+          }
         }
 
         let activeShipsCount = 0;
         let movingShipsCount = 0;
-        const serverWallNowMs = Date.now();
 
         for (let si = 0; si < world.ships.length; si++) {
           const ship = world.ships[si];
           if (ship.energy <= 0) continue;
+          // En Modo Ausente las naves quedan 100% inactivas como si no existieran para no consumir recursos
+          if (ship.ownerId && awayModeOwnerIds.has(ship.ownerId)) continue;
           activeShipsCount++;
 
           const serverSpd = Math.hypot(ship.vx, ship.vy);
@@ -1317,6 +1330,17 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
           movingShipsCount;
 
         // Process newly arrived Combat FX into +30% enhanced particles & distance-attenuated context-specific sounds
+        // Con Websocket2 activo, aplicamos cola controlada de efectos por frame para que combates masivos no pausen el hilo de renderizado
+        const ws2CombatActive = Boolean(world.websocket2Enabled);
+        let ws2NewShotSoundsThisFrame = 0;
+        let ws2NewExplosionSoundsThisFrame = 0;
+        let ws2ParticleBurstsThisFrame = 0;
+        const ws2MaxShotSoundsPerFrame = ws2CombatActive ? 6 : 999;
+        const ws2MaxExplosionSoundsPerFrame = ws2CombatActive ? 4 : 999;
+        const ws2MaxParticleBurstsPerFrame = ws2CombatActive ? 28 : 999;
+        const ws2ParticleScale =
+          ws2CombatActive && world.recentCombatFX.length > 36 ? 0.55 : 1;
+
         for (const fx of world.recentCombatFX) {
           if (!fxClientStartMap.has(fx.id)) {
             fxClientStartMap.set(fx.id, nowMs);
@@ -1350,17 +1374,32 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
                 fx.type === 'defense_destruction' ||
                 fx.type === 'nova_blast'
               ) {
-                spawnParticles(
-                  fx.toX,
-                  fx.toY,
-                  fx.type === 'nova_blast' ? 50 : fx.type === 'defense_destruction' ? 26 : 36,
-                  fx.color,
-                  182,
-                  6.2
-                );
-                spawnParticles(fx.toX, fx.toY, 16, '#fde047', 142, 4.4);
+                if (ws2ParticleBurstsThisFrame < ws2MaxParticleBurstsPerFrame) {
+                  ws2ParticleBurstsThisFrame++;
+                  const baseExpCount =
+                    fx.type === 'nova_blast' ? 50 : fx.type === 'defense_destruction' ? 26 : 36;
+                  spawnParticles(
+                    fx.toX,
+                    fx.toY,
+                    Math.max(8, Math.round(baseExpCount * ws2ParticleScale)),
+                    fx.color,
+                    182,
+                    6.2
+                  );
+                  spawnParticles(
+                    fx.toX,
+                    fx.toY,
+                    Math.max(5, Math.round(16 * ws2ParticleScale)),
+                    '#fde047',
+                    142,
+                    4.4
+                  );
+                }
                 // Sin tembloreo (screen shake) cuando destruyen una nave o alguna defensa
-                if (curState === 'playing') {
+                if (
+                  curState === 'playing' &&
+                  ws2NewExplosionSoundsThisFrame < ws2MaxExplosionSoundsPerFrame
+                ) {
                   const spatial = soundEngine.computeSpatialParams(
                     fx.toX,
                     fx.toY,
@@ -1371,6 +1410,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
                     2775
                   );
                   if (spatial.gain > 0) {
+                    ws2NewExplosionSoundsThisFrame++;
                     if (fx.type === 'defense_destruction') {
                       soundEngine.playContextExplosion('defense_turret', spatial);
                     } else if (
@@ -1414,7 +1454,10 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
                     fx.type === 'titanus_green_plasma' ? 4.4 : 3.2
                   );
                 }
-                if (curState === 'playing') {
+                if (
+                  curState === 'playing' &&
+                  ws2NewShotSoundsThisFrame < ws2MaxShotSoundsPerFrame
+                ) {
                   const isAtomicPlasmaFx =
                     fx.type === 'super_atomic_plasma_charge' ||
                     fx.type === 'super_atomic_plasma_launch' ||
@@ -1438,6 +1481,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
                     isAtomicPlasmaFx ? 36000 : isTitanusShot || isSuperWeaponFx ? 3650 : 2070
                   );
                   if (spatial.gain > 0) {
+                    ws2NewShotSoundsThisFrame++;
                     soundEngine.playWeaponShot(fx.type, spatial, fx.shipTypeId);
                   }
                 }
@@ -1479,11 +1523,22 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
                 fx.type === 'titanus_solar_plasma' ||
                 fx.type === 'titanus_mini_laser';
               const distToCam = Math.hypot(fx.toX - cam.x, fx.toY - cam.y);
-              if (distToCam < viewHalfW * 1.35 && elapsedOnClient <= WEAPON_SHOT_FLIGHT_DURATION_MS + 180) {
+              if (
+                distToCam < viewHalfW * 1.35 &&
+                elapsedOnClient <= WEAPON_SHOT_FLIGHT_DURATION_MS + 180 &&
+                ws2ParticleBurstsThisFrame < ws2MaxParticleBurstsPerFrame
+              ) {
+                ws2ParticleBurstsThisFrame++;
                 spawnParticles(
                   fx.toX,
                   fx.toY,
-                  isTitanusImpact ? (fx.type === 'titanus_green_plasma' ? 24 : 18) : 12,
+                  Math.max(
+                    4,
+                    Math.round(
+                      (isTitanusImpact ? (fx.type === 'titanus_green_plasma' ? 24 : 18) : 12) *
+                        ws2ParticleScale
+                    )
+                  ),
                   hitBase ? '#ff2a4d' : fx.color,
                   isTitanusImpact ? 155 : 115,
                   isTitanusImpact ? 4.5 : 3.6
@@ -1491,7 +1546,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
                 spawnParticles(
                   fx.toX,
                   fx.toY,
-                  isTitanusImpact ? 12 : 6,
+                  Math.max(3, Math.round((isTitanusImpact ? 12 : 6) * ws2ParticleScale)),
                   hitBase ? '#fda4af' : fx.secondaryColor || '#fef08a',
                   isTitanusImpact ? 125 : 92,
                   isTitanusImpact ? 3.2 : 2.5
@@ -1500,7 +1555,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
             }
           }
         }
-        if (seenFxIds.size > 500) {
+        if (seenFxIds.size > 1400) {
           seenFxIds.clear();
           fxImpactSpawnedIds.clear();
           fxClientStartMap.clear();
@@ -1843,6 +1898,10 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
             if (typeof ship.zoneId === 'number' && ship.zoneId !== activeZoneId) {
               continue;
             }
+            // En Modo Ausente las naves quedan 100% inactivas como si no existieran
+            if (ship.ownerId && awayModeOwnerIds.has(ship.ownerId)) {
+              continue;
+            }
             // Tracking del Salto Galáctico (3s desaparecida + efecto de desaparición en origen + efecto de aparición en destino)
             const sJumpStart = typeof ship.jumpStartedAt === 'number' ? ship.jumpStartedAt : 0;
             const sAppearUntil =
@@ -2021,8 +2080,10 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
               );
               // Lógica de animación de 3 segundos de aparición de las Super Armas (combinación de rayos, destellos y plasma)
               // y efecto visual de disipación cuando termina el minuto de uso
+              const isThisBaseInAwayMode =
+                !b.isDestroyed && b.energy > 0 && isAwayModeDomeActive(b.awayModeUntil, serverNowForJump);
               let swTrack = superWeaponClientAnimState.get(b.id);
-              if (b.activeSuperWeapon && !b.isDestroyed) {
+              if (!isThisBaseInAwayMode && b.activeSuperWeapon && !b.isDestroyed) {
                 const liveSw = b.activeSuperWeapon;
                 if (!swTrack || swTrack.sw.id !== liveSw.id || swTrack.sw.activatedAt !== liveSw.activatedAt) {
                   swTrack = {
@@ -2045,7 +2106,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
                 swTrack.sw = { ...swTrack.sw, phase: 'vanishing' };
               }
 
-              if (swTrack && !b.isDestroyed) {
+              if (!isThisBaseInAwayMode && swTrack && !b.isDestroyed) {
                 const trackedSw = swTrack.sw;
                 const swSpec = SUPER_WEAPON_CATALOG[trackedSw.typeId];
                 const mountDist = 152;

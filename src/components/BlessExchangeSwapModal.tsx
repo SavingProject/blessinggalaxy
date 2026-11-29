@@ -30,10 +30,11 @@ import {
   getExchangeWalletModeButtonStates,
   isValidBlessingRpcUrl,
   isValidEvmAddress,
+  resolveExchangeNetworkAndTokenIcons,
   resolveRenderableAssetIconUrl,
 } from '../game/rules';
 import { GAME_TRANSLATIONS, GameLanguage } from '../game/i18n';
-import { BlockCoinIcon, WblessTokenIcon } from './GameIcons';
+import { BlockCoinIcon } from './GameIcons';
 import { DynamicAssetIcon } from './DynamicAssetIcon';
 
 interface EthereumProvider {
@@ -138,9 +139,22 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
     DEFAULT_MIN_TOKEN_TO_BLOCK_SWAP
   );
   const activeExchangeAssetSymbol = useNativeCurrencyOnly ? activeCurrencySymbol : activeTokenSymbol;
-  const activeExchangeAssetIconUrl = useNativeCurrencyOnly
-    ? activeTokenIconUrl || activeNetworkIconUrl
-    : activeTokenIconUrl || (activeTokenSymbol === WBLESS_TOKEN_SYMBOL ? WBLESS_TOKEN_ICON_URL : '');
+  const resolvedActiveIcons = resolveExchangeNetworkAndTokenIcons({
+    network: {
+      chainId: activeChainId,
+      currencySymbol: activeCurrencySymbol,
+      iconUrl: activeNetworkIconUrl,
+    },
+    token: {
+      symbol: activeTokenSymbol,
+      isNativeCurrency: useNativeCurrencyOnly,
+      iconUrl: activeTokenIconUrl,
+    },
+    useNativeCurrencyOnly,
+  });
+  const activeExchangeAssetIconUrl = resolvedActiveIcons.exchangeAssetIconUrl;
+  const resolvedNetworkLogoUrl = resolvedActiveIcons.networkIconUrl;
+  const resolvedTokenLogoUrl = resolvedActiveIcons.tokenIconUrl;
   const activeExchangeAssetLabel = useNativeCurrencyOnly
     ? activeCurrencySymbol
     : activeTokenName && activeTokenName.toUpperCase() !== activeTokenSymbol.toUpperCase()
@@ -151,6 +165,12 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
     (tok) => !selectedNetworkId || tok.networkId === selectedNetworkId
   );
 
+  // Lista completa de tokens existentes priorizando los de la red seleccionada, permitiendo elegir cualquier token existente y asumir su red automáticamente
+  const selectableTokensCatalog = [
+    ...tokensForSelectedNetwork,
+    ...enabledTokens.filter((tok) => selectedNetworkId && tok.networkId !== selectedNetworkId),
+  ];
+
   const applyNetworkAndTokenSelection = useCallback(
     (net: AdminBlockchainNetworkItem, tok: AdminExchangeTokenItem, preserveRpcIfSameNet = false) => {
       const sameNet = selectedNetworkIdRef.current === net.id;
@@ -158,18 +178,33 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
       selectedTokenIdRef.current = tok.id;
       setSelectedNetworkId(net.id);
       setSelectedTokenId(tok.id);
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(
+            `bless_exchange_selected_pair_${playerId || 'guest'}`,
+            JSON.stringify({ networkId: net.id, tokenId: tok.id })
+          );
+        } catch {
+          // Ignorar error de localStorage
+        }
+      }
       setActiveNetworkName(net.networkName);
       setActiveChainId(net.chainId);
       setActiveChainIdHex(net.chainIdHex || '0x' + net.chainId.toString(16));
       setActiveCurrencySymbol(net.currencySymbol);
       setActiveCurrencyDecimals(net.currencyDecimals || 18);
       setActiveExplorerUrl(net.blockExplorerUrl || '');
-      setActiveNetworkIconUrl(net.iconUrl || '');
+      const isNative = Boolean(tok.isNativeCurrency);
+      const resolvedIcons = resolveExchangeNetworkAndTokenIcons({
+        network: net,
+        token: tok,
+        useNativeCurrencyOnly: isNative,
+      });
+      setActiveNetworkIconUrl(resolvedIcons.networkIconUrl);
       setSelectedNetworkDefaultRpcUrl(net.rpcUrl);
       if ((!preserveRpcIfSameNet || !sameNet) && isValidBlessingRpcUrl(net.rpcUrl)) {
         setCustomRpcUrl(net.rpcUrl);
       }
-      const isNative = Boolean(tok.isNativeCurrency);
       setUseNativeCurrencyOnly(isNative);
       if (isNative) {
         setWithdrawAsset('BLESS');
@@ -178,7 +213,7 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
       setActiveTokenName(tok.name || tok.symbol);
       setActiveTokenSymbol(tok.symbol);
       setActiveTokenDecimals(tok.decimals || 18);
-      setActiveTokenIconUrl(tok.iconUrl || (isNative ? net.iconUrl || '' : ''));
+      setActiveTokenIconUrl(resolvedIcons.tokenIconUrl);
       setBlocksPerToken(
         typeof tok.blocksPerToken === 'number' && tok.blocksPerToken > 0
           ? tok.blocksPerToken
@@ -200,7 +235,7 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
           : DEFAULT_MIN_TOKEN_TO_BLOCK_SWAP
       );
     },
-    []
+    [playerId]
   );
 
   const persistDefaultWalletModeLocally = useCallback(
@@ -507,13 +542,38 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
           setHasEnabledExchangeOptions(hasOpts);
 
           if (srvEnabledNetworks.length > 0 && srvEnabledTokens.length > 0) {
-            const preferredNetId = selectedNetworkIdRef.current || data.activeNetworkId;
+            let savedNetId = '';
+            let savedTokId = '';
+            if (typeof window !== 'undefined') {
+              try {
+                const rawPair = window.localStorage.getItem(
+                  `bless_exchange_selected_pair_${playerId || 'guest'}`
+                );
+                if (rawPair) {
+                  const parsedPair = JSON.parse(rawPair) as {
+                    networkId?: string;
+                    tokenId?: string;
+                  };
+                  if (typeof parsedPair?.networkId === 'string') savedNetId = parsedPair.networkId;
+                  if (typeof parsedPair?.tokenId === 'string') savedTokId = parsedPair.tokenId;
+                }
+              } catch {
+                // Ignorar error de lectura localStorage
+              }
+            }
+            const preferredNetId =
+              selectedNetworkIdRef.current || savedNetId || data.activeNetworkId;
+            const preferredTokId =
+              selectedTokenIdRef.current || savedTokId || data.activeTokenId;
+            const directChosenTok = srvEnabledTokens.find((t) => t.id === preferredTokId);
             const resolvedNet =
               srvEnabledNetworks.find((n) => n.id === preferredNetId) ||
+              (directChosenTok
+                ? srvEnabledNetworks.find((n) => n.id === directChosenTok.networkId)
+                : undefined) ||
               srvEnabledNetworks.find((n) => n.id === data.activeNetworkId) ||
               srvEnabledNetworks[0];
             const netTokens = srvEnabledTokens.filter((t) => t.networkId === resolvedNet.id);
-            const preferredTokId = selectedTokenIdRef.current || data.activeTokenId;
             const resolvedTok =
               netTokens.find((t) => t.id === preferredTokId) ||
               netTokens.find((t) => t.id === data.activeTokenId) ||
@@ -2296,22 +2356,18 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
         <header className="flex items-center justify-between gap-3 px-5 py-4 bg-gradient-to-b from-[#172a57] to-[#0d1836] border-b-[3px] border-b-[#040814]">
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-2xl bg-[#071026] border border-sky-400/50 border-b-[3px] border-b-slate-950 flex items-center justify-center p-1 shadow-inner">
-              {resolveRenderableAssetIconUrl(activeExchangeAssetIconUrl) ? (
-                <DynamicAssetIcon
-                  iconUrl={activeExchangeAssetIconUrl}
-                  symbol={activeExchangeAssetSymbol}
-                  alt={activeExchangeAssetLabel}
-                  className="w-9 h-9"
-                  testId="exchange-header-token-icon"
-                />
-              ) : (
-                <WblessTokenIcon className="w-9 h-9" />
-              )}
+              <DynamicAssetIcon
+                iconUrl={activeExchangeAssetIconUrl}
+                symbol={activeExchangeAssetSymbol}
+                alt={activeExchangeAssetLabel}
+                className="w-9 h-9"
+                testId="exchange-header-token-icon"
+              />
             </div>
             <div>
               <div className="text-[10px] font-extrabold uppercase tracking-widest text-sky-300 flex items-center gap-1.5">
                 <DynamicAssetIcon
-                  iconUrl={activeNetworkIconUrl}
+                  iconUrl={resolvedNetworkLogoUrl}
                   symbol={activeCurrencySymbol}
                   alt={activeNetworkName}
                   className="w-4 h-4"
@@ -2375,63 +2431,153 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
             </div>
 
             {hasEnabledExchangeOptions ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-300 mb-1">
-                    {lang === 'en' ? 'Blockchain Network (EVM)' : 'Red Blockchain (EVM)'}
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <DynamicAssetIcon
-                      iconUrl={activeNetworkIconUrl}
-                      symbol={activeCurrencySymbol}
-                      alt={activeNetworkName}
-                      className="w-7 h-7"
-                      testId="exchange-selected-network-icon"
-                    />
-                    <select
-                      data-testid="exchange-network-select"
-                      value={selectedNetworkId}
-                      onChange={(e) => handleSelectExchangeNetwork(e.target.value)}
-                      className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#040a18] border border-sky-400/45 text-xs font-bold text-white focus:outline-none focus:border-sky-300 cursor-pointer"
-                    >
-                      {enabledNetworks.map((net) => (
-                        <option key={net.id} value={net.id}>
-                          {net.networkName} (ID {net.chainId} · {net.currencySymbol})
-                        </option>
-                      ))}
-                    </select>
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-300 mb-1">
+                      {lang === 'en' ? 'Blockchain Network (EVM)' : 'Red Blockchain (EVM)'}
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <DynamicAssetIcon
+                        iconUrl={resolvedNetworkLogoUrl}
+                        symbol={activeCurrencySymbol}
+                        alt={activeNetworkName}
+                        className="w-7 h-7"
+                        testId="exchange-selected-network-icon"
+                      />
+                      <select
+                        data-testid="exchange-network-select"
+                        value={selectedNetworkId}
+                        onChange={(e) => handleSelectExchangeNetwork(e.target.value)}
+                        className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#040a18] border border-sky-400/45 text-xs font-bold text-white focus:outline-none focus:border-sky-300 cursor-pointer"
+                      >
+                        {enabledNetworks.map((net) => (
+                          <option key={net.id} value={net.id}>
+                            {net.networkName} (ID {net.chainId} · {net.currencySymbol})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-300 mb-1">
+                      {lang === 'en' ? 'Token to Exchange with Block' : 'Token a Intercambiar por Block'}
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <DynamicAssetIcon
+                        iconUrl={activeExchangeAssetIconUrl}
+                        symbol={activeExchangeAssetSymbol}
+                        alt={activeExchangeAssetLabel}
+                        className="w-7 h-7"
+                        testId="exchange-selected-token-icon"
+                      />
+                      <select
+                        data-testid="exchange-token-select"
+                        value={selectedTokenId}
+                        onChange={(e) => handleSelectExchangeToken(e.target.value)}
+                        className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#040a18] border border-amber-400/45 text-xs font-bold text-amber-200 focus:outline-none focus:border-amber-300 cursor-pointer"
+                      >
+                        {selectableTokensCatalog.map((tok) => {
+                          const parentNet = enabledNetworks.find((n) => n.id === tok.networkId);
+                          return (
+                            <option key={tok.id} value={tok.id}>
+                              {tok.symbol} — {tok.name}
+                              {parentNet ? ` · ${parentNet.networkName}` : ''}
+                              {tok.isNativeCurrency
+                                ? lang === 'en'
+                                  ? ' (Native)'
+                                  : ' (Nativa)'
+                                : ''}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </div>
                   </div>
                 </div>
 
-                <div>
-                  <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-300 mb-1">
-                    {lang === 'en' ? 'Token to Exchange with Block' : 'Token a Intercambiar por Block'}
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <DynamicAssetIcon
-                      iconUrl={activeExchangeAssetIconUrl}
-                      symbol={activeExchangeAssetSymbol}
-                      alt={activeExchangeAssetLabel}
-                      className="w-7 h-7"
-                      testId="exchange-selected-token-icon"
-                    />
-                    <select
-                      data-testid="exchange-token-select"
-                      value={selectedTokenId}
-                      onChange={(e) => handleSelectExchangeToken(e.target.value)}
-                      className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#040a18] border border-amber-400/45 text-xs font-bold text-amber-200 focus:outline-none focus:border-amber-300 cursor-pointer"
-                    >
-                      {tokensForSelectedNetwork.map((tok) => (
-                        <option key={tok.id} value={tok.id}>
-                          {tok.symbol} — {tok.name}
-                          {tok.isNativeCurrency
-                            ? lang === 'en'
-                              ? ' (Native)'
-                              : ' (Nativa)'
-                            : ''}
-                        </option>
-                      ))}
-                    </select>
+                {/* Tarjetas / Botones Visuales con el Logo de Cada Red y Cada Token Existente */}
+                <div className="space-y-2 pt-1.5 border-t border-indigo-400/20">
+                  <div
+                    data-testid="exchange-network-logo-pills"
+                    className="flex flex-wrap items-center gap-1.5"
+                  >
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-300 mr-1">
+                      {lang === 'en' ? 'Networks:' : 'Redes:'}
+                    </span>
+                    {enabledNetworks.map((net) => {
+                      const isNetSelected = net.id === selectedNetworkId;
+                      const netIcons = resolveExchangeNetworkAndTokenIcons({
+                        network: net,
+                        useNativeCurrencyOnly: true,
+                      });
+                      return (
+                        <button
+                          key={net.id}
+                          type="button"
+                          data-testid={`exchange-network-pill-${net.id}`}
+                          onClick={() => handleSelectExchangeNetwork(net.id)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition-all cursor-pointer ${
+                            isNetSelected
+                              ? 'bg-sky-500/25 border-sky-300 text-white shadow-[0_0_12px_rgba(56,189,248,0.35)]'
+                              : 'bg-[#050b1a] border-slate-700/80 text-slate-300 hover:border-sky-400/60 hover:text-white'
+                          }`}
+                        >
+                          <DynamicAssetIcon
+                            iconUrl={netIcons.networkIconUrl}
+                            symbol={net.currencySymbol}
+                            alt={net.networkName}
+                            className="w-4 h-4"
+                          />
+                          <span>{net.networkName}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div
+                    data-testid="exchange-token-logo-pills"
+                    className="flex flex-wrap items-center gap-1.5"
+                  >
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-300 mr-1">
+                      {lang === 'en' ? 'Tokens:' : 'Tokens:'}
+                    </span>
+                    {enabledTokens.map((tok) => {
+                      const isTokSelected = tok.id === selectedTokenId;
+                      const parentNet = enabledNetworks.find((n) => n.id === tok.networkId);
+                      const tokIcons = resolveExchangeNetworkAndTokenIcons({
+                        network: parentNet,
+                        token: tok,
+                        useNativeCurrencyOnly: Boolean(tok.isNativeCurrency),
+                      });
+                      return (
+                        <button
+                          key={tok.id}
+                          type="button"
+                          data-testid={`exchange-token-pill-${tok.id}`}
+                          onClick={() => handleSelectExchangeToken(tok.id)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition-all cursor-pointer ${
+                            isTokSelected
+                              ? 'bg-amber-500/25 border-amber-300 text-amber-100 shadow-[0_0_12px_rgba(251,191,36,0.35)]'
+                              : 'bg-[#050b1a] border-slate-700/80 text-slate-300 hover:border-amber-400/60 hover:text-amber-200'
+                          }`}
+                        >
+                          <DynamicAssetIcon
+                            iconUrl={tokIcons.tokenIconUrl}
+                            symbol={tok.symbol}
+                            alt={tok.name}
+                            className="w-4 h-4"
+                          />
+                          <span>{tok.symbol}</span>
+                          {parentNet && (
+                            <span className="text-[9px] text-slate-400 font-semibold">
+                              ({parentNet.networkName})
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -2562,14 +2708,19 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
                 className="p-2.5 rounded-xl bg-[#050b19] border border-sky-500/35 flex flex-wrap items-center justify-between gap-2 text-xs"
               >
                 <div className="flex flex-wrap items-center gap-3 font-mono-num">
-                  <span className="text-slate-300">
-                    {activeCurrencySymbol}:{' '}
+                  <span className="text-slate-300 flex items-center gap-1">
+                    <DynamicAssetIcon
+                      iconUrl={resolvedNetworkLogoUrl}
+                      symbol={activeCurrencySymbol}
+                      className="w-3.5 h-3.5"
+                    />
+                    <span>{activeCurrencySymbol}:</span>
                     <strong className="text-white">{nativeBlessBalance}</strong>
                   </span>
                   {!useNativeCurrencyOnly && (
                     <span className="text-slate-300 flex items-center gap-1">
                       <DynamicAssetIcon
-                        iconUrl={activeTokenIconUrl}
+                        iconUrl={resolvedTokenLogoUrl}
                         symbol={activeTokenSymbol}
                         className="w-3.5 h-3.5"
                       />
@@ -2702,14 +2853,21 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
                     }`}
                   >
                     <div className="flex items-center justify-between text-[10px]">
-                      <span className="text-slate-300 font-bold">
-                        {useNativeCurrencyOnly
-                          ? lang === 'en'
-                            ? `Native Currency (${activeCurrencySymbol} · Exchange & Fee)`
-                            : `Moneda Nativa (${activeCurrencySymbol} · Exchange y Fee)`
-                          : lang === 'en'
-                          ? `Native (${activeCurrencySymbol} · Network Fee)`
-                          : `Moneda Nativa (${activeCurrencySymbol} · Fee Red)`}
+                      <span className="text-slate-300 font-bold flex items-center gap-1">
+                        <DynamicAssetIcon
+                          iconUrl={resolvedNetworkLogoUrl}
+                          symbol={activeCurrencySymbol}
+                          className="w-3.5 h-3.5"
+                        />
+                        <span>
+                          {useNativeCurrencyOnly
+                            ? lang === 'en'
+                              ? `Native Currency (${activeCurrencySymbol} · Exchange & Fee)`
+                              : `Moneda Nativa (${activeCurrencySymbol} · Exchange y Fee)`
+                            : lang === 'en'
+                            ? `Native (${activeCurrencySymbol} · Network Fee)`
+                            : `Moneda Nativa (${activeCurrencySymbol} · Fee Red)`}
+                        </span>
                       </span>
                       <span
                         className={`font-extrabold ${
@@ -2741,7 +2899,11 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
                     >
                       <div className="flex items-center justify-between text-[10px]">
                         <span className="text-slate-300 font-bold flex items-center gap-1">
-                          <WblessTokenIcon className="w-3.5 h-3.5" />
+                          <DynamicAssetIcon
+                            iconUrl={resolvedTokenLogoUrl}
+                            symbol={activeTokenSymbol}
+                            className="w-3.5 h-3.5"
+                          />
                           <span>
                             {lang === 'en'
                               ? `Token (${activeTokenSymbol} · Exchange)`
@@ -2821,15 +2983,22 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
                         type="button"
                         data-testid="ingame-withdraw-asset-bless-btn"
                         onClick={() => setWithdrawAsset('BLESS')}
-                        className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold border cursor-pointer transition-all ${
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold border flex items-center gap-1 cursor-pointer transition-all ${
                           effectiveWithdrawAsset === 'BLESS'
                             ? 'bg-emerald-500 text-slate-950 border-emerald-200 shadow'
                             : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
                         }`}
                       >
-                        {lang === 'en'
-                          ? `Native ${activeCurrencySymbol}`
-                          : `Moneda Nativa (${activeCurrencySymbol})`}
+                        <DynamicAssetIcon
+                          iconUrl={resolvedNetworkLogoUrl}
+                          symbol={activeCurrencySymbol}
+                          className="w-3.5 h-3.5"
+                        />
+                        <span>
+                          {lang === 'en'
+                            ? `Native ${activeCurrencySymbol}`
+                            : `Moneda Nativa (${activeCurrencySymbol})`}
+                        </span>
                       </button>
                       {!useNativeCurrencyOnly && (
                         <button
@@ -2842,7 +3011,11 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
                               : 'bg-slate-900 text-slate-300 border-slate-700 hover:text-white'
                           }`}
                         >
-                          <WblessTokenIcon className="w-3.5 h-3.5" />
+                          <DynamicAssetIcon
+                            iconUrl={resolvedTokenLogoUrl}
+                            symbol={activeTokenSymbol}
+                            className="w-3.5 h-3.5"
+                          />
                           <span>
                             {lang === 'en'
                               ? `Token ${activeTokenSymbol}`
@@ -3311,7 +3484,7 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
             <div className="flex items-center justify-between gap-2">
               <div className="font-sans font-extrabold uppercase tracking-wider text-sky-300 text-[10px] flex items-center gap-1.5">
                 <DynamicAssetIcon
-                  iconUrl={activeNetworkIconUrl}
+                  iconUrl={resolvedNetworkLogoUrl}
                   symbol={activeCurrencySymbol}
                   className="w-4 h-4"
                 />
@@ -3323,8 +3496,13 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-              <div>
-                <span className="text-slate-400">Network:</span>{' '}
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-400">Network:</span>
+                <DynamicAssetIcon
+                  iconUrl={resolvedNetworkLogoUrl}
+                  symbol={activeCurrencySymbol}
+                  className="w-3.5 h-3.5"
+                />
                 <strong className="text-white">{activeNetworkName}</strong>
               </div>
               <div>
@@ -3355,8 +3533,13 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
                   placeholder="http://192.168.100.42:3000/api/rpc/aurora/797966"
                 />
               </div>
-              <div>
-                <span className="text-slate-400">Currency:</span>{' '}
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-400">Currency:</span>
+                <DynamicAssetIcon
+                  iconUrl={resolvedNetworkLogoUrl}
+                  symbol={activeCurrencySymbol}
+                  className="w-3.5 h-3.5"
+                />
                 <strong className="text-white">{activeCurrencySymbol}</strong>
               </div>
               <div className="truncate">
@@ -3366,6 +3549,11 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
               {useNativeCurrencyOnly ? (
                 <div className="sm:col-span-2 truncate flex items-center gap-1.5">
                   <span className="text-slate-400">Mode:</span>{' '}
+                  <DynamicAssetIcon
+                    iconUrl={resolvedNetworkLogoUrl}
+                    symbol={activeCurrencySymbol}
+                    className="w-3.5 h-3.5"
+                  />
                   <strong className="text-emerald-300">
                     {lang === 'en'
                       ? `Native Currency Only (${activeCurrencySymbol} — No Token Required)`
@@ -3376,7 +3564,7 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
                 <div className="sm:col-span-2 truncate flex items-center gap-1.5">
                   <span className="text-slate-400">{activeTokenSymbol} Contract:</span>{' '}
                   <DynamicAssetIcon
-                    iconUrl={activeTokenIconUrl}
+                    iconUrl={resolvedTokenLogoUrl}
                     symbol={activeTokenSymbol}
                     className="w-3.5 h-3.5"
                   />

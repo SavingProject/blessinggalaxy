@@ -84,6 +84,7 @@ import {
   AWAY_MODE_MAX_PAID_HOURS,
   AWAY_MODE_ZONE_DISTRIBUTION_RATIO,
   AWAY_MODE_MIN_NO_COMBAT_MS,
+  getEffectiveCrystalBridgeNanobotCount,
   isAwayModeDomeActive,
   getAwayModeRemainingTime,
   syncPlayerDailyAwayModeQuota,
@@ -8590,6 +8591,61 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                         </button>
                       )}
                     </div>
+
+                    {/* Configuración de Modo Ausente: 50% Nanobots Activos Recolectando + Todo lo Demás Inactivo (0 Consumo de Recursos) */}
+                    {(() => {
+                      const bridgeStats = getCrystalBridgeStatsForBaseLevel(myBase?.level || 1);
+                      const totalNanobots =
+                        myBase?.crystalBridge && !myBase.crystalBridge.isDestroyed
+                          ? myBase.crystalBridge.nanobotCount || bridgeStats.nanobotCount
+                          : bridgeStats.nanobotCount;
+                      const halfActiveNanobots = getEffectiveCrystalBridgeNanobotCount(
+                        totalNanobots,
+                        true
+                      );
+                      return (
+                        <div
+                          data-testid="away-mode-resource-hibernation-config"
+                          className="mt-3 p-3 rounded-xl bg-slate-950/85 border border-teal-400/35 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs"
+                        >
+                          <div className="flex items-start gap-2.5">
+                            <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 font-mono-num font-extrabold text-[11px] shrink-0">
+                              50% NANOBOTS
+                            </span>
+                            <div className="space-y-0.5">
+                              <div className="font-extrabold text-emerald-200">
+                                {lang === 'en'
+                                  ? `Half of Nanobots Active Harvesting (${halfActiveNanobots} of ${totalNanobots} Nanobots)`
+                                  : `Mitad de Nanobots Activos Recolectando (${halfActiveNanobots} de ${totalNanobots} Nanobots)`}
+                              </div>
+                              <p className="text-[11px] text-slate-300 leading-snug">
+                                {lang === 'en'
+                                  ? 'During Away Mode, only half of your crystal bridge nanobots remain active so they continue harvesting crystals automatically.'
+                                  : 'En el Modo Ausente solo están activos la mitad de los nanobots de tu puente y continúan recolectando cristal automáticamente.'}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-start gap-2.5">
+                            <span className="px-2 py-0.5 rounded bg-sky-500/20 border border-sky-400/50 text-sky-300 font-mono-num font-extrabold text-[11px] shrink-0">
+                              0 RECURSOS
+                            </span>
+                            <div className="space-y-0.5">
+                              <div className="font-extrabold text-sky-200">
+                                {lang === 'en'
+                                  ? 'Everything Else 100% Inactive (Zero Resource Consumption)'
+                                  : 'Todo lo Demás Queda Inactivo (0 Carga ni Consumo de Recursos)'}
+                              </div>
+                              <p className="text-[11px] text-slate-300 leading-snug">
+                                {lang === 'en'
+                                  ? 'All your ships, defenses, and other systems enter total hibernation as if they did not exist during that time, so they do not load or consume resources.'
+                                  : 'Todas tus naves, defensas y demás sistemas quedan inactivos como si no existieran durante ese tiempo, y así no cargan ni consumen recursos.'}
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {!myBase || myBase.isDestroyed || myBase.energy <= 0 ? (
