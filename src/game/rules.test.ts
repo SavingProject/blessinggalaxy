@@ -284,6 +284,31 @@ import {
   getScreenAdaptedFullZoneZoom,
   getEffectiveViewportRenderZoom,
   normalizePlayerMenuPreferences,
+  BASE_AUTO_HULL_REGEN_PER_SEC,
+  DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED,
+  resolveMobileTabletAdaptiveState,
+  MIN_MENU_SECTION_FONT_SIZE,
+  MAX_MENU_SECTION_FONT_SIZE,
+  DEFAULT_MENU_SECTION_FONT_SIZE,
+  clampMenuSectionFontSize,
+  ANTI_ATOMIC_SHIELD_COST_BLOCKS,
+  ANTI_ATOMIC_SHIELD_COST_CRYSTALS,
+  ANTI_ATOMIC_SHIELD_MAX_USES,
+  ANTI_ATOMIC_SHIELD_DAMAGE_REDUCTION_RATIO,
+  calculateAntiAtomicShieldReducedDamage,
+  canPlayerPurchaseAntiAtomicShield,
+  shouldAutoActivateAntiAtomicShieldOnAtomicPlasmaFire,
+  DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED,
+  DEFAULT_ARREGLO_DISPAROS_ENABLED,
+  DEFAULT_MAX_WARSHIPS_AT_LEVEL_20,
+  DEFAULT_MAX_MARKET_OVER_CAPACITY_WARSHIPS,
+  setGlobalAdminShipCapacityLimits,
+  getGlobalAdminShipCapacityLimits,
+  getWebsocket3MultithreadArchitectureSpec,
+  classifyAndDeduplicateWorker1Packet,
+  stepWorker2VisualSimulationAndProjectiles,
+  computeStaggeredAttackCooldownTimestamp,
+  processArregloDisparosFluidCombatBatch,
 } from './rules';
 import { DEFAULT_GAME_LANGUAGE, GAME_TRANSLATIONS } from './i18n';
 import {
@@ -322,7 +347,7 @@ test('galaxy constants match specification (180 bases across 6 zones, 0 initial 
   assert.equal(world.bases.length, 180);
   assert.equal(INITIAL_PLAYER_BLOCKS, 0);
   assert.equal(MAX_CRYSTAL_CAPACITY, 5000);
-  assert.equal(CRYSTAL_REGEN_DURATION_MS, 300_000);
+  assert.equal(CRYSTAL_REGEN_DURATION_MS, 1_200_000);
   assert.equal(HARVESTER_MINING_DURATION_MS, 7000);
   assert.equal(HARVESTER_DEPOSIT_DURATION_MS, 2000);
   assert.equal(HARVESTER_BASE_DOCK_DISTANCE, 152);
@@ -553,8 +578,8 @@ test('crystal node starts at 5000, depletes on harvest, blocks harvesting for 5 
   assert.equal(step3.extracted, 0);
   assert.equal(step3.updatedNode.remaining, 0);
 
-  const at5Min = t0 + 1000 + 300_000;
-  const restored = updateCrystalNodeState(step2.updatedNode, at5Min);
+  const at20Min = t0 + 1000 + 1_200_000;
+  const restored = updateCrystalNodeState(step2.updatedNode, at20Min);
   assert.equal(restored.remaining, 5000);
   assert.equal(restored.depletedAt, null);
 });
@@ -920,10 +945,10 @@ test('alliance proposal requires recipient acceptance before alliance is execute
   );
 });
 
-test('pirate ships specification: 10 distinct ships (+3 added), 10m staggered initial spawn, 6h respawn, levels 1..10 (+15% life and weapon power per level without speed increase, cycle 1->2->...->10->1 on escape, reset to 1 on destruction)', () => {
-  assert.equal(PIRATE_MAX_COUNT, 10);
-  assert.equal(PIRATE_SHIP_NAMES.length, 10);
-  assert.equal(new Set(PIRATE_SHIP_NAMES).size, 10);
+test('pirate ships specification: 15 distinct ships (+5 added), 10m staggered initial spawn, 6h respawn, levels 1..10 (+15% life and weapon power per level without speed increase, cycle 1->2->...->10->1 on escape, reset to 1 on destruction)', () => {
+  assert.equal(PIRATE_MAX_COUNT, 15);
+  assert.equal(PIRATE_SHIP_NAMES.length, 15);
+  assert.equal(new Set(PIRATE_SHIP_NAMES).size, 15);
   assert.equal(PIRATE_MIN_LEVEL, 1);
   assert.equal(PIRATE_MAX_LEVEL, 10);
   assert.equal(PIRATE_LEVEL_STAT_BONUS_PER_LEVEL, 0.15);
@@ -946,7 +971,7 @@ test('pirate ships specification: 10 distinct ships (+3 added), 10m staggered in
 
   const t0 = 1_000_000;
   const schedule = createInitialPirateSchedule(t0);
-  assert.equal(schedule.length, 10);
+  assert.equal(schedule.length, 15);
   for (const slot of schedule) {
     assert.equal(slot.nextSpawnLevel, 1);
   }
@@ -1890,28 +1915,28 @@ test('Crystal Mine expansion at Base Level 10 (10,000 Crystal, 2x visual, +30% r
   assert.equal(LEVEL_10_CRYSTAL_REGEN_INCREASE_RATIO, 0.30);
   assert.equal(LEVEL_20_CRYSTAL_REGEN_INCREASE_RATIO, 0.20);
 
-  // Base Levels 1..9 -> 5000 capacity, 1 visual cluster, 300,000 ms (5 min) recovery
+  // Base Levels 1..9 -> 5000 capacity, 1 visual cluster, 1,200,000 ms (20 min) recovery
   const specsLv1 = getCrystalMineSpecsForBaseLevel(1);
   assert.equal(specsLv1.maxCapacity, 5000);
   assert.equal(specsLv1.visualClusterCount, 1);
-  assert.equal(specsLv1.regenDurationMs, 300_000);
+  assert.equal(specsLv1.regenDurationMs, 1_200_000);
 
   const specsLv9 = getCrystalMineSpecsForBaseLevel(9);
   assert.equal(specsLv9.maxCapacity, 5000);
   assert.equal(specsLv9.visualClusterCount, 1);
-  assert.equal(specsLv9.regenDurationMs, 300_000);
+  assert.equal(specsLv9.regenDurationMs, 1_200_000);
 
-  // Base Levels 10..19 -> 10,000 capacity, 2 visual clusters, +30% recovery time (390,000 ms)
+  // Base Levels 10..19 -> 10,000 capacity, 2 visual clusters, +30% recovery time (1,560,000 ms)
   const specsLv10 = getCrystalMineSpecsForBaseLevel(10);
   assert.equal(specsLv10.maxCapacity, 10000);
   assert.equal(specsLv10.visualClusterCount, 2);
-  assert.equal(specsLv10.regenDurationMs, 390_000);
+  assert.equal(specsLv10.regenDurationMs, 1_560_000);
 
-  // Base Level 20 -> 15,000 capacity, 3 visual clusters, +20% additional recovery time (468,000 ms)
+  // Base Level 20 -> 15,000 capacity, 3 visual clusters, +20% additional recovery time (1,872,000 ms)
   const specsLv20 = getCrystalMineSpecsForBaseLevel(20);
   assert.equal(specsLv20.maxCapacity, 15000);
   assert.equal(specsLv20.visualClusterCount, 3);
-  assert.equal(specsLv20.regenDurationMs, 468_000);
+  assert.equal(specsLv20.regenDurationMs, 1_872_000);
 
   // Upgrading base from Lv 9 -> Lv 10 adds +5,000 crystals and sets maxCapacity = 10,000
   let node: CrystalNodeState = {
@@ -1921,30 +1946,30 @@ test('Crystal Mine expansion at Base Level 10 (10,000 Crystal, 2x visual, +30% r
     y: 1000,
     remaining: 4200,
     maxCapacity: 5000,
-    regenDurationMs: 300_000,
+    regenDurationMs: 1_200_000,
     depletedAt: null,
   };
   node = syncCrystalNodeForBaseLevel(node, 10);
   assert.equal(node.maxCapacity, 10000);
   assert.equal(node.remaining, 9200);
-  assert.equal(node.regenDurationMs, 390_000);
+  assert.equal(node.regenDurationMs, 1_560_000);
 
   // Upgrading base to Lv 20 adds +5,000 crystals and sets maxCapacity = 15,000
   node = syncCrystalNodeForBaseLevel(node, 20);
   assert.equal(node.maxCapacity, 15000);
   assert.equal(node.remaining, 14200);
-  assert.equal(node.regenDurationMs, 468_000);
+  assert.equal(node.regenDurationMs, 1_872_000);
 
-  // Depletion and regeneration at Level 20 takes 468,000 ms and restores 15,000 crystals
+  // Depletion and regeneration at Level 20 takes 1,872,000 ms and restores 15,000 crystals
   const depletedRes = harvestFromCrystalNode(node, 20000, 1000, 20);
   assert.equal(depletedRes.updatedNode.remaining, 0);
   assert.equal(depletedRes.updatedNode.depletedAt, 1000);
 
-  const midCheck = updateCrystalNodeState(depletedRes.updatedNode, 1000 + 390_000, 20);
+  const midCheck = updateCrystalNodeState(depletedRes.updatedNode, 1000 + 1_560_000, 20);
   assert.equal(midCheck.remaining, 0);
   assert.equal(midCheck.depletedAt, 1000);
 
-  const fullCheck = updateCrystalNodeState(depletedRes.updatedNode, 1000 + 468_000, 20);
+  const fullCheck = updateCrystalNodeState(depletedRes.updatedNode, 1000 + 1_872_000, 20);
   assert.equal(fullCheck.remaining, 15000);
   assert.equal(fullCheck.depletedAt, null);
 });
@@ -4084,7 +4109,7 @@ test('Base Super Weapons specification: 4 weapons, Base Level 5+ required, max 5
   assert.equal(SUPER_WEAPON_EMERGENCE_DURATION_MS, 3_000);
   assert.equal(SUPER_WEAPON_ACTIVE_DURATION_MS, 120_000); // 2 minutes active duration
   assert.equal(SUPER_WEAPON_RANGE_BONUS_RATIO, 0.10);
-  assert.equal(ALL_SUPER_WEAPON_TYPE_IDS.length, 5);
+  assert.equal(ALL_SUPER_WEAPON_TYPE_IDS.length, 6);
 
   // Cooldown helper validation
   assert.equal(getSuperWeaponCooldownRemainingMs(null, 50_000), 0);
@@ -5990,7 +6015,7 @@ test('Crystal Nanobot Bridge replaces harvester ships: closed semi-transparent c
     bridge,
     baseIsDestroyed: false,
     playerBlocks: 20,
-    playerCrystals: 80,
+    playerCrystals: 100,
   });
   assert.equal(insufficientRebuild.allowed, false);
 
@@ -5998,11 +6023,11 @@ test('Crystal Nanobot Bridge replaces harvester ships: closed semi-transparent c
     bridge,
     baseIsDestroyed: false,
     playerBlocks: 30,
-    playerCrystals: 80,
+    playerCrystals: 100,
   });
   assert.equal(validRebuild.allowed, true);
   assert.equal(validRebuild.costBlocks, 30);
-  assert.equal(validRebuild.costCrystals, 80);
+  assert.equal(validRebuild.costCrystals, 100);
 
   // 6. Salto Galáctico (Salto G): requires Base Level 5+, consumes 200 Crystal on use, quantity purchase in Super Weapons, 3s teleport, max 35 ships (random 35 if >35 selected)
   assert.equal(GALACTIC_JUMP_MAX_SHIPS, 35);
@@ -6298,12 +6323,12 @@ test('Alianzas y Clanes system: min Base Lv 5, 50000B+50000C permit (admin edita
   assert.equal(MAX_CLANS_PER_ZONE, 6);
   assert.equal(MAX_PLAYERS_PER_CLAN, 5);
   assert.equal(DEFAULT_CLAN_PERMIT_COST_BLOCKS, 50_000);
-  assert.equal(DEFAULT_CLAN_PERMIT_COST_CRYSTALS, 50_000);
+  assert.equal(DEFAULT_CLAN_PERMIT_COST_CRYSTALS, 62_500);
   assert.equal(DEFAULT_CLAN_JOIN_COST_BLOCKS, 14_000);
   assert.equal(CLAN_BASE_RESTORE_SHARE_RATIO, 0.50);
   assert.equal(DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED, true);
 
-  // 1. Permit purchase & clan creation requires Base Level >= 5 and 50,000 Block + 50,000 Crystal (editable by Admin)
+  // 1. Permit purchase & clan creation requires Base Level >= 5 and 50,000 Block + 62,500 Crystal (+25%, editable by Admin)
   assert.equal(
     canPurchaseClanPermit({
       hasBase: true,
@@ -6311,7 +6336,7 @@ test('Alianzas y Clanes system: min Base Lv 5, 50000B+50000C permit (admin edita
       alreadyHasPermit: false,
       alreadyInClan: false,
       playerBlocks: 60_000,
-      playerCrystals: 60_000,
+      playerCrystals: 70_000,
     }).allowed,
     false
   );
@@ -6322,7 +6347,7 @@ test('Alianzas y Clanes system: min Base Lv 5, 50000B+50000C permit (admin edita
       alreadyHasPermit: false,
       alreadyInClan: false,
       playerBlocks: 49_999,
-      playerCrystals: 50_000,
+      playerCrystals: 62_500,
     }).allowed,
     false
   );
@@ -6332,11 +6357,11 @@ test('Alianzas y Clanes system: min Base Lv 5, 50000B+50000C permit (admin edita
     alreadyHasPermit: false,
     alreadyInClan: false,
     playerBlocks: 50_000,
-    playerCrystals: 50_000,
+    playerCrystals: 62_500,
   });
   assert.equal(permitOk.allowed, true);
   assert.equal(permitOk.costBlocks, 50_000);
-  assert.equal(permitOk.costCrystals, 50_000);
+  assert.equal(permitOk.costCrystals, 62_500);
 
   // Max 6 clans per zone
   assert.equal(
@@ -7078,6 +7103,735 @@ test('Websocket2 Admin Combat Optimization: defaults to disabled, audits HTTP vs
   assert.ok(coalesced.length <= 65, `Expected coalesced batch <= 65 events, got ${coalesced.length}`);
 });
 
+import {
+  ATOMIC_PLASMA_COST_BLOCKS,
+  BLESS2_CLAN_RANKING_REWARDS_BY_PLACE,
+  buildZoneClanRankings,
+  calculateBless2ClanRewardDispatches,
+  CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS,
+  distributeClanBless2RewardByMemberPosition,
+  getBless2ClanRewardForRankPlace,
+  getClanDestroyedUnitsRankBonusPoints,
+  getPlayerAtomicPlasmaAvailability,
+  recordClanMemberBattlePointsGain,
+} from './rules';
+
+test('Crystal Mine 20-minute recovery, +25% Crystal cost on all Crystal purchases, Atomic Plasma 50,000 Block cost, and per-player independent Atomic Plasma cooldown on use', () => {
+  // 1. Crystal Mine recovery time is 20 minutes (1,200,000 ms)
+  assert.equal(CRYSTAL_REGEN_DURATION_MS, 20 * 60 * 1000);
+  assert.equal(getCrystalMineSpecsForBaseLevel(1).regenDurationMs, 1_200_000);
+  assert.equal(getCrystalMineSpecsForBaseLevel(10).regenDurationMs, 1_560_000);
+  assert.equal(getCrystalMineSpecsForBaseLevel(20).regenDurationMs, 1_872_000);
+
+  // 2. +25% Crystal cost on all items where Crystal is spent to purchase (Block costs unchanged)
+  assert.equal(SHIP_CATALOG.recolector.buildCrystals, 100);
+  assert.equal(SHIP_CATALOG.interceptor.buildCrystals, 150);
+  assert.equal(SHIP_CATALOG.solar_fighter.buildCrystals, 213);
+  assert.equal(SHIP_CATALOG.emerald_frigate.buildCrystals, 300);
+  assert.equal(SHIP_CATALOG.nebula_destroyer.buildCrystals, 425);
+  assert.equal(SHIP_CATALOG.cruser.buildCrystals, 625);
+
+  assert.equal(DEFENSE_CATALOG.missile_launcher.buildCrystals, 125);
+  assert.equal(DEFENSE_CATALOG.kinetic_turret.buildCrystals, 94);
+  assert.equal(DEFENSE_CATALOG.plasma_cannon.buildCrystals, 225);
+  assert.equal(DEFENSE_CATALOG.ion_shield_tower.buildCrystals, 275);
+
+  assert.equal(SUPER_WEAPON_CATALOG.orbital_missile_launcher.costCrystals, 1125);
+  assert.equal(SUPER_WEAPON_CATALOG.freezing_tower.costCrystals, 1000);
+  assert.equal(SUPER_WEAPON_CATALOG.nano_repair_tower.costCrystals, 938);
+  assert.equal(SUPER_WEAPON_CATALOG.laser_destroyer.costCrystals, 1313);
+  assert.equal(GALACTIC_JUMP_UNIT_COST_CRYSTALS, 875);
+  assert.equal(CRYSTAL_BRIDGE_REBUILD_COST_CRYSTALS, 100);
+  assert.equal(DEFAULT_CLAN_PERMIT_COST_CRYSTALS, 62_500);
+
+  // 3. Atomic Plasma purchase cost is 50,000 Block (0 Crystal)
+  assert.equal(ATOMIC_PLASMA_COST_BLOCKS, 50_000);
+  assert.equal(SUPER_WEAPON_CATALOG.atomic_plasma.costBlocks, 50_000);
+  assert.equal(SUPER_WEAPON_CATALOG.atomic_plasma.costCrystals, 0);
+  assert.equal(getEffectiveSuperWeaponPricing('atomic_plasma', null).costBlocks, 50_000);
+
+  // 4. Per-player independent Atomic Plasma cooldown when used
+  const tUsePlayerA = 1_710_000_000_000;
+  // Player A just used Atomic Plasma at tUsePlayerA -> on cooldown for 5 days for Player A
+  const availPlayerADuring = getPlayerAtomicPlasmaAvailability({
+    lastAtomicPlasmaUsedAt: tUsePlayerA,
+    nowMs: tUsePlayerA + 2 * 24 * 60 * 60 * 1000,
+  });
+  assert.equal(availPlayerADuring.available, false);
+  assert.equal(availPlayerADuring.remainingCooldownMs, 3 * 24 * 60 * 60 * 1000);
+
+  // Player B has NOT used Atomic Plasma -> available immediately for Player B
+  const availPlayerBUnused = getPlayerAtomicPlasmaAvailability({
+    lastAtomicPlasmaUsedAt: null,
+    nowMs: tUsePlayerA + 2 * 24 * 60 * 60 * 1000,
+  });
+  assert.equal(availPlayerBUnused.available, true);
+  assert.equal(availPlayerBUnused.remainingCooldownMs, 0);
+  assert.equal(
+    canPurchaseSuperWeaponForBase({
+      baseLevel: 5,
+      currentStoredSuperWeaponsCount: 0,
+      typeId: 'atomic_plasma',
+      lastAtomicPlasmaUsedAt: null,
+      playerBlocks: 50_000,
+      playerCrystals: 0,
+      nowMs: tUsePlayerA + 2 * 24 * 60 * 60 * 1000,
+    }).allowed,
+    true
+  );
+
+  // Player C used Atomic Plasma earlier and their 5-day time has completed -> available for Player C
+  const tUsePlayerC = tUsePlayerA - ATOMIC_PLASMA_REPURCHASE_COOLDOWN_MS;
+  const availPlayerCCompleted = getPlayerAtomicPlasmaAvailability({
+    lastAtomicPlasmaUsedAt: tUsePlayerC,
+    nowMs: tUsePlayerA,
+  });
+  assert.equal(availPlayerCCompleted.available, true);
+  assert.equal(availPlayerCCompleted.remainingCooldownMs, 0);
+});
+
+test('Volver a Base button label, Zone Clan Ranking (post-formation battle points + Top 1-7 Destroyed Units 10..1 bonus points), and Bless 2 Top 3 Clan rewards (150/100/50 Block) equitable distribution by member position', () => {
+  // 1. Tactical button label changed from Girar to Volver a Base
+  assert.equal(GAME_TRANSLATIONS.es.orbitBtn, 'Volver a Base');
+  assert.equal(GAME_TRANSLATIONS.es.orbitOrderBtn, 'Volver a Base [G]');
+  assert.equal(GAME_TRANSLATIONS.en.orbitBtn, 'Return to Base');
+
+  // 2. Top 1..7 Destroyed Ships & Defenses bonus points table (1st = 10 pts down to 7th = 1 pt)
+  assert.deepEqual(CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS, [10, 8, 6, 5, 3, 2, 1]);
+  assert.equal(getClanDestroyedUnitsRankBonusPoints(1), 10);
+  assert.equal(getClanDestroyedUnitsRankBonusPoints(2), 8);
+  assert.equal(getClanDestroyedUnitsRankBonusPoints(3), 6);
+  assert.equal(getClanDestroyedUnitsRankBonusPoints(4), 5);
+  assert.equal(getClanDestroyedUnitsRankBonusPoints(5), 3);
+  assert.equal(getClanDestroyedUnitsRankBonusPoints(6), 2);
+  assert.equal(getClanDestroyedUnitsRankBonusPoints(7), 1);
+  assert.equal(getClanDestroyedUnitsRankBonusPoints(8), 0);
+
+  // 3. Bless 2 Top 3 Clan rewards table (1st = 150 Block, 2nd = 100 Block, 3rd = 50 Block)
+  assert.deepEqual(BLESS2_CLAN_RANKING_REWARDS_BY_PLACE, [150, 100, 50]);
+  assert.equal(getBless2ClanRewardForRankPlace(1), 150);
+  assert.equal(getBless2ClanRewardForRankPlace(2), 100);
+  assert.equal(getBless2ClanRewardForRankPlace(3), 50);
+  assert.equal(getBless2ClanRewardForRankPlace(4), 0);
+
+  // 4. Zone-scoped Clan Ranking calculation with post-formation battle points and Top 1-7 Destroyed Units bonus
+  const players = {
+    p1: {
+      id: 'p1',
+      username: 'AlphaOwner',
+      baseId: 'b1',
+      blocks: 1000,
+      crystals: 1000,
+      battleScore: 150, // had 100 before forming clan -> +50 post-clan
+      destroyedUnitsCount: 90, // #1 in Zone 1 destroyed_units -> +10 bonus pts
+      zoneId: 1,
+    },
+    p2: {
+      id: 'p2',
+      username: 'AlphaMember2',
+      baseId: 'b2',
+      blocks: 1000,
+      crystals: 1000,
+      battleScore: 60, // had 40 before joining -> +20 post-clan
+      destroyedUnitsCount: 70, // #3 in Zone 1 destroyed_units -> +6 bonus pts
+      zoneId: 1,
+    },
+    p3: {
+      id: 'p3',
+      username: 'AlphaMember3',
+      baseId: 'b3',
+      blocks: 1000,
+      crystals: 1000,
+      battleScore: 25, // had 20 before joining -> +5 post-clan
+      destroyedUnitsCount: 10, // #7 in Zone 1 destroyed_units -> +1 bonus pt
+      zoneId: 1,
+    },
+    p4: {
+      id: 'p4',
+      username: 'BravoOwner',
+      baseId: 'b4',
+      blocks: 1000,
+      crystals: 1000,
+      battleScore: 45, // had 5 before forming clan -> +40 post-clan
+      destroyedUnitsCount: 80, // #2 in Zone 1 destroyed_units -> +8 bonus pts
+      zoneId: 1,
+    },
+    p5: {
+      id: 'p5',
+      username: 'BravoMember2',
+      baseId: 'b5',
+      blocks: 1000,
+      crystals: 1000,
+      battleScore: 30, // had 20 before joining -> +10 post-clan
+      destroyedUnitsCount: 50, // #4 in Zone 1 destroyed_units -> +5 bonus pts
+      zoneId: 1,
+    },
+    p6: {
+      id: 'p6',
+      username: 'CharlieOwner',
+      baseId: 'b6',
+      blocks: 1000,
+      crystals: 1000,
+      battleScore: 22, // had 10 before forming clan -> +12 post-clan
+      destroyedUnitsCount: 40, // #5 in Zone 1 destroyed_units -> +3 bonus pts
+      zoneId: 1,
+    },
+    p7: {
+      id: 'p7',
+      username: 'DeltaOwner',
+      baseId: 'b7',
+      blocks: 1000,
+      crystals: 1000,
+      battleScore: 15, // had 10 before forming clan -> +5 post-clan
+      destroyedUnitsCount: 25, // #6 in Zone 1 destroyed_units -> +2 bonus pts
+      zoneId: 1,
+    },
+  };
+
+  const bases = [
+    { id: 'b1', name: 'Base 1', ownerId: 'p1', level: 6, zoneId: 1 },
+    { id: 'b2', name: 'Base 2', ownerId: 'p2', level: 5, zoneId: 1 },
+    { id: 'b3', name: 'Base 3', ownerId: 'p3', level: 5, zoneId: 1 },
+    { id: 'b4', name: 'Base 4', ownerId: 'p4', level: 6, zoneId: 1 },
+    { id: 'b5', name: 'Base 5', ownerId: 'p5', level: 5, zoneId: 1 },
+    { id: 'b6', name: 'Base 6', ownerId: 'p6', level: 5, zoneId: 1 },
+    { id: 'b7', name: 'Base 7', ownerId: 'p7', level: 5, zoneId: 1 },
+  ];
+
+  const clans: GalaxyClan[] = [
+    {
+      id: 'clan-alpha',
+      name: 'Alpha Guardians',
+      zoneId: 1,
+      ownerId: 'p1',
+      ownerName: 'AlphaOwner',
+      memberIds: ['p1', 'p2', 'p3'],
+      memberRestoreAuthorizations: { p1: true, p2: true, p3: true },
+      memberBaselineBattleScores: { p1: 100, p2: 40, p3: 20 },
+      memberEarnedBattlePoints: { p1: 50, p2: 20, p3: 5 },
+      accumulatedBattlePoints: 75,
+      pendingJoinRequestPlayerIds: [],
+      pendingInvitePlayerIds: [],
+      createdAt: 1000,
+      updatedAt: 1000,
+    },
+    {
+      id: 'clan-bravo',
+      name: 'Bravo Squadron',
+      zoneId: 1,
+      ownerId: 'p4',
+      ownerName: 'BravoOwner',
+      memberIds: ['p4', 'p5'],
+      memberRestoreAuthorizations: { p4: true, p5: true },
+      memberBaselineBattleScores: { p4: 5, p5: 20 },
+      memberEarnedBattlePoints: { p4: 40, p5: 10 },
+      accumulatedBattlePoints: 50,
+      pendingJoinRequestPlayerIds: [],
+      pendingInvitePlayerIds: [],
+      createdAt: 2000,
+      updatedAt: 2000,
+    },
+    {
+      id: 'clan-charlie',
+      name: 'Charlie Vanguards',
+      zoneId: 1,
+      ownerId: 'p6',
+      ownerName: 'CharlieOwner',
+      memberIds: ['p6'],
+      memberRestoreAuthorizations: { p6: true },
+      memberBaselineBattleScores: { p6: 10 },
+      memberEarnedBattlePoints: { p6: 12 },
+      accumulatedBattlePoints: 12,
+      pendingJoinRequestPlayerIds: [],
+      pendingInvitePlayerIds: [],
+      createdAt: 3000,
+      updatedAt: 3000,
+    },
+    {
+      id: 'clan-delta',
+      name: 'Delta Outriders',
+      zoneId: 1,
+      ownerId: 'p7',
+      ownerName: 'DeltaOwner',
+      memberIds: ['p7'],
+      memberRestoreAuthorizations: { p7: true },
+      memberBaselineBattleScores: { p7: 10 },
+      memberEarnedBattlePoints: { p7: 5 },
+      accumulatedBattlePoints: 5,
+      pendingJoinRequestPlayerIds: [],
+      pendingInvitePlayerIds: [],
+      createdAt: 4000,
+      updatedAt: 4000,
+    },
+  ];
+
+  const zone1ClanRankings = buildZoneClanRankings({
+    clans,
+    players,
+    bases,
+    ships: [],
+    zoneIdFilter: 1,
+  });
+
+  assert.equal(zone1ClanRankings.length, 4);
+
+  // 1st place: Alpha Guardians -> Post-clan Battle = 50 + 20 + 5 = 75; Destroyed Top 1-7 Bonus = 10 (#1) + 6 (#3) + 1 (#7) = 17; Total = 92
+  assert.equal(zone1ClanRankings[0].rank, 1);
+  assert.equal(zone1ClanRankings[0].clanId, 'clan-alpha');
+  assert.equal(zone1ClanRankings[0].postFormationBattlePointsSum, 75);
+  assert.equal(zone1ClanRankings[0].destroyedUnitsRankBonusSum, 17);
+  assert.equal(zone1ClanRankings[0].totalClanPoints, 92);
+  assert.equal(zone1ClanRankings[0].bless2PotentialClanRewardBlocks, 150);
+
+  // 2nd place: Bravo Squadron -> Post-clan Battle = 40 + 10 = 50; Destroyed Top 1-7 Bonus = 8 (#2) + 5 (#4) = 13; Total = 63
+  assert.equal(zone1ClanRankings[1].rank, 2);
+  assert.equal(zone1ClanRankings[1].clanId, 'clan-bravo');
+  assert.equal(zone1ClanRankings[1].postFormationBattlePointsSum, 50);
+  assert.equal(zone1ClanRankings[1].destroyedUnitsRankBonusSum, 13);
+  assert.equal(zone1ClanRankings[1].totalClanPoints, 63);
+  assert.equal(zone1ClanRankings[1].bless2PotentialClanRewardBlocks, 100);
+
+  // 3rd place: Charlie Vanguards -> Post-clan Battle = 12; Destroyed Top 1-7 Bonus = 3 (#5); Total = 15
+  assert.equal(zone1ClanRankings[2].rank, 3);
+  assert.equal(zone1ClanRankings[2].clanId, 'clan-charlie');
+  assert.equal(zone1ClanRankings[2].totalClanPoints, 15);
+  assert.equal(zone1ClanRankings[2].bless2PotentialClanRewardBlocks, 50);
+
+  // 4th place: Delta Outriders -> Total = 7 (outside Top 3 -> 0 Bless 2 clan reward)
+  assert.equal(zone1ClanRankings[3].rank, 4);
+  assert.equal(zone1ClanRankings[3].clanId, 'clan-delta');
+  assert.equal(zone1ClanRankings[3].totalClanPoints, 7);
+  assert.equal(zone1ClanRankings[3].bless2PotentialClanRewardBlocks, 0);
+
+  // 5. Bless 2 Clan Rewards Dispatch & Equitable Distribution by Member Position in the Clan (including Creator)
+  const bless2ClanDispatches = calculateBless2ClanRewardDispatches(zone1ClanRankings);
+  assert.equal(bless2ClanDispatches.clanAwards.length, 3);
+  assert.equal(bless2ClanDispatches.totalClanBlocksDistributed, 150 + 100 + 50);
+
+  // Clan #1 (150 Block among 3 members: positions #1, #2, #3 -> weights 3, 2, 1 -> 75, 50, 25 Block)
+  const alphaAward = bless2ClanDispatches.clanAwards[0];
+  assert.equal(alphaAward.clanRewardBlocks, 150);
+  assert.deepEqual(
+    alphaAward.memberPayouts.map((m) => ({
+      playerId: m.playerId,
+      positionInClan: m.positionInClan,
+      rewardBlocks: m.rewardBlocks,
+    })),
+    [
+      { playerId: 'p1', positionInClan: 1, rewardBlocks: 75 },
+      { playerId: 'p2', positionInClan: 2, rewardBlocks: 50 },
+      { playerId: 'p3', positionInClan: 3, rewardBlocks: 25 },
+    ]
+  );
+
+  // Clan #2 (100 Block among 2 members: positions #1, #2 -> weights 2, 1 -> 67, 33 Block)
+  const bravoAward = bless2ClanDispatches.clanAwards[1];
+  assert.equal(bravoAward.clanRewardBlocks, 100);
+  assert.deepEqual(
+    bravoAward.memberPayouts.map((m) => ({
+      playerId: m.playerId,
+      positionInClan: m.positionInClan,
+      rewardBlocks: m.rewardBlocks,
+    })),
+    [
+      { playerId: 'p4', positionInClan: 1, rewardBlocks: 67 },
+      { playerId: 'p5', positionInClan: 2, rewardBlocks: 33 },
+    ]
+  );
+
+  // Clan #3 (50 Block for 1 member [creator]: position #1 -> 50 Block)
+  const charlieAward = bless2ClanDispatches.clanAwards[2];
+  assert.equal(charlieAward.clanRewardBlocks, 50);
+  assert.deepEqual(
+    charlieAward.memberPayouts.map((m) => ({
+      playerId: m.playerId,
+      positionInClan: m.positionInClan,
+      rewardBlocks: m.rewardBlocks,
+    })),
+    [{ playerId: 'p6', positionInClan: 1, rewardBlocks: 50 }]
+  );
+
+  // Verify 5-member clan distribution of 150 Block -> 50, 40, 30, 20, 10 Block
+  const fiveMemberDistribution = distributeClanBless2RewardByMemberPosition({
+    clanRewardBlocks: 150,
+    orderedMembers: [
+      { playerId: 'm1', username: 'M1', positionInClan: 1, memberTotalPoints: 50 },
+      { playerId: 'm2', username: 'M2', positionInClan: 2, memberTotalPoints: 40 },
+      { playerId: 'm3', username: 'M3', positionInClan: 3, memberTotalPoints: 30 },
+      { playerId: 'm4', username: 'M4', positionInClan: 4, memberTotalPoints: 20 },
+      { playerId: 'm5', username: 'M5', positionInClan: 5, memberTotalPoints: 10 },
+    ],
+  });
+  assert.deepEqual(
+    fiveMemberDistribution.map((p) => p.rewardBlocks),
+    [50, 40, 30, 20, 10]
+  );
+
+  // Verify recordClanMemberBattlePointsGain increments post-clan battle points
+  const recorded = recordClanMemberBattlePointsGain({
+    clans,
+    playerId: 'p2',
+    awardedBattlePoints: 10,
+    nowMs: 5000,
+  });
+  assert.equal(recorded, true);
+  assert.equal(clans[0].memberEarnedBattlePoints?.p2, 30);
+  assert.equal(clans[0].accumulatedBattlePoints, 85);
+});
+
+test('mobile/tablet adaptive mode, zero automatic base life recovery, +5 pirate ships (15 total), menu section font size up to 17, and Escudo anti atomic super weapon', () => {
+  // 1. Admin Mobile/Tablet Adaptive Mode (disabled by default)
+  assert.equal(DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED, false);
+  const defaultCfg = createDefaultAdminBlockchainConfig();
+  assert.equal(defaultCfg.mobileAdaptiveModeEnabled, false);
+
+  const mobileOffState = resolveMobileTabletAdaptiveState({
+    adminMobileAdaptiveModeEnabled: false,
+    screenWidth: 390,
+    screenHeight: 844,
+    maxTouchPoints: 5,
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)',
+  });
+  assert.equal(mobileOffState.isMobileOrTabletDevice, true);
+  assert.equal(mobileOffState.deviceKind, 'phone');
+  assert.equal(mobileOffState.adaptiveLayoutActive, false);
+
+  const mobileOnState = resolveMobileTabletAdaptiveState({
+    adminMobileAdaptiveModeEnabled: true,
+    screenWidth: 390,
+    screenHeight: 844,
+    maxTouchPoints: 5,
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)',
+  });
+  assert.equal(mobileOnState.adaptiveLayoutActive, true);
+  assert.equal(mobileOnState.deviceKind, 'phone');
+
+  const tabletOnState = resolveMobileTabletAdaptiveState({
+    adminMobileAdaptiveModeEnabled: true,
+    screenWidth: 820,
+    screenHeight: 1180,
+    maxTouchPoints: 5,
+    userAgent: 'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)',
+  });
+  assert.equal(tabletOnState.adaptiveLayoutActive, true);
+  assert.equal(tabletOnState.deviceKind, 'tablet');
+
+  const desktopOnState = resolveMobileTabletAdaptiveState({
+    adminMobileAdaptiveModeEnabled: true,
+    screenWidth: 1920,
+    screenHeight: 1080,
+    maxTouchPoints: 0,
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+  });
+  assert.equal(desktopOnState.isMobileOrTabletDevice, false);
+  assert.equal(desktopOnState.adaptiveLayoutActive, false);
+
+  // 2. Automatic base life recovery removed
+  assert.equal(BASE_AUTO_HULL_REGEN_PER_SEC, 0);
+
+  // 3. 5 more pirate ships added (15 total)
+  assert.equal(PIRATE_MAX_COUNT, 15);
+  assert.equal(PIRATE_SHIP_NAMES.length, 15);
+
+  // 4. Menu section text size controls with limit up to 17
+  assert.equal(MIN_MENU_SECTION_FONT_SIZE, 11);
+  assert.equal(MAX_MENU_SECTION_FONT_SIZE, 17);
+  assert.equal(DEFAULT_MENU_SECTION_FONT_SIZE, 13);
+  assert.equal(clampMenuSectionFontSize(8), 11);
+  assert.equal(clampMenuSectionFontSize(15), 15);
+  assert.equal(clampMenuSectionFontSize(17), 17);
+  assert.equal(clampMenuSectionFontSize(22), 17);
+
+  const normalizedPrefs = normalizePlayerMenuPreferences(undefined, {
+    menuFontSize: 20,
+    menuSectionFontSizes: {
+      base: 16,
+      super_weapons: 19,
+      hangar: 9,
+    },
+  });
+  assert.equal(normalizedPrefs.menuFontSize, 17);
+  assert.equal(normalizedPrefs.menuSectionFontSizes?.base, 16);
+  assert.equal(normalizedPrefs.menuSectionFontSizes?.super_weapons, 17);
+  assert.equal(normalizedPrefs.menuSectionFontSizes?.hangar, 11);
+
+  // 5. Escudo anti atomic super weapon: 25,000 Block, 0 Crystal, up to 3 activations per purchase, cannot repurchase until all 3 uses are finished, -40% Atomic Plasma damage, auto-activates on Atomic Plasma launch when auto super weapons is active
+  const shieldSpec = SUPER_WEAPON_CATALOG.anti_atomic_shield;
+  assert.ok(shieldSpec);
+  assert.equal(shieldSpec.name, 'Escudo anti atomic');
+  assert.equal(ANTI_ATOMIC_SHIELD_COST_BLOCKS, 25_000);
+  assert.equal(ANTI_ATOMIC_SHIELD_COST_CRYSTALS, 0);
+  assert.equal(ANTI_ATOMIC_SHIELD_MAX_USES, 3);
+  assert.equal(ANTI_ATOMIC_SHIELD_DAMAGE_REDUCTION_RATIO, 0.40);
+  assert.equal(shieldSpec.costBlocks, 25_000);
+  assert.equal(shieldSpec.costCrystals, 0);
+
+  // -40% damage reduction on Atomic Plasma impact and dome ticks
+  assert.equal(calculateAntiAtomicShieldReducedDamage(4000, false), 4000);
+  assert.equal(calculateAntiAtomicShieldReducedDamage(4000, true), 2400);
+  assert.equal(calculateAntiAtomicShieldReducedDamage(700, true), 420);
+  assert.equal(calculateAntiAtomicShieldReducedDamage(400, true), 240);
+
+  // Cannot buy another Escudo anti atomic while any of the 3 uses remain or while currently active
+  const canBuyInitial = canPurchaseSuperWeaponForBase({
+    baseLevel: 5,
+    currentStoredSuperWeaponsCount: 0,
+    typeId: 'anti_atomic_shield',
+    storedSuperWeapons: [],
+    activeAntiAtomicShield: null,
+  });
+  assert.equal(canBuyInitial.allowed, true);
+
+  const blockedWhileUsesRemain = canPurchaseSuperWeaponForBase({
+    baseLevel: 5,
+    currentStoredSuperWeaponsCount: 1,
+    typeId: 'anti_atomic_shield',
+    storedSuperWeapons: [{ typeId: 'anti_atomic_shield', remainingUses: 2 }],
+    activeAntiAtomicShield: null,
+  });
+  assert.equal(blockedWhileUsesRemain.allowed, false);
+
+  const blockedWhileActiveOnBase = canPlayerPurchaseAntiAtomicShield({
+    storedSuperWeapons: [],
+    activeAntiAtomicShield: { remainingUses: 0, expiresAt: 50_000 },
+    nowMs: 10_000,
+  });
+  assert.equal(blockedWhileActiveOnBase.allowed, false);
+
+  const allowedAfter3UsesFinished = canPurchaseSuperWeaponForBase({
+    baseLevel: 5,
+    currentStoredSuperWeaponsCount: 0,
+    typeId: 'anti_atomic_shield',
+    storedSuperWeapons: [{ typeId: 'anti_atomic_shield', remainingUses: 0 }],
+    activeAntiAtomicShield: null,
+  });
+  assert.equal(allowedAfter3UsesFinished.allowed, true);
+
+  // Auto-activation when Atomic Plasma is fired and base has autoSuperWeaponConfig.enabled
+  const autoCheck = shouldAutoActivateAntiAtomicShieldOnAtomicPlasmaFire({
+    isBaseDestroyed: false,
+    autoSuperWeaponConfig: { enabled: true },
+    isShieldAlreadyActive: false,
+    storedSuperWeapons: [
+      { id: 'sw-1', typeId: 'orbital_missile_launcher', remainingUses: 3 },
+      { id: 'sw-shield', typeId: 'anti_atomic_shield', remainingUses: 3 },
+    ],
+  });
+  assert.equal(autoCheck.shouldActivate, true);
+  assert.equal(autoCheck.shieldWeaponId, 'sw-shield');
+});
+
+test('admin websocket3 multi-thread Web Worker architecture, arreglo disparos battle fluidity fix, and configurable max ships at Level 20 + market over-capacity limit', () => {
+  // 1. websocket3 and arreglo disparos default to disabled (false)
+  assert.equal(DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED, false);
+  assert.equal(DEFAULT_ARREGLO_DISPAROS_ENABLED, false);
+  const defaultCfg = createDefaultAdminBlockchainConfig();
+  assert.equal(defaultCfg.websocket3Enabled, false);
+  assert.equal(defaultCfg.arregloDisparosEnabled, false);
+
+  // 2. Websocket3 Multi-Thread Architecture specification (Main Thread + Worker 1 + Worker 2 + Worker 3 OffscreenCanvas)
+  const ws3Spec = getWebsocket3MultithreadArchitectureSpec();
+  assert.equal(ws3Spec.enabledByDefault, false);
+  assert.equal(ws3Spec.totalWorkers, 3);
+  assert.equal(ws3Spec.authoritativeCombatOnServer, true);
+  assert.equal(ws3Spec.supportsOffscreenCanvasWhenAvailable, true);
+  assert.equal(ws3Spec.mainThread.offloadsMainThread, false);
+  assert.equal(ws3Spec.worker1Communications.offloadsMainThread, true);
+  assert.equal(ws3Spec.worker2Simulation.offloadsMainThread, true);
+  assert.equal(ws3Spec.worker3Rendering.offloadsMainThread, true);
+  assert.equal(ws3Spec.worker3Rendering.supportsOffscreenCanvas, true);
+
+  // Worker 1 packet classification and deduplication
+  const seenSeqs = new Set<string>();
+  const pkt1 = classifyAndDeduplicateWorker1Packet(
+    {
+      type: 'world:delta',
+      tick: 120,
+      ships: [{ id: 's1' }, { id: 's2' }],
+      recentCombatFX: [{ id: 'fx-1' }],
+    },
+    seenSeqs
+  );
+  assert.equal(pkt1.isDuplicate, false);
+  assert.equal(pkt1.packetType, 'world_delta');
+  assert.equal(pkt1.shipCount, 2);
+  assert.equal(pkt1.combatFxCount, 1);
+  assert.ok(pkt1.classifiedCategories.includes('combat_fx'));
+  assert.ok(pkt1.classifiedCategories.includes('ship_kinematics'));
+
+  const pkt1Dup = classifyAndDeduplicateWorker1Packet(
+    {
+      type: 'world:delta',
+      tick: 120,
+      ships: [{ id: 's1' }, { id: 's2' }],
+      recentCombatFX: [{ id: 'fx-1' }],
+    },
+    seenSeqs
+  );
+  assert.equal(pkt1Dup.isDuplicate, true);
+
+  // Worker 2 visual simulation, interpolation, projectile processing, and spatial grid organization
+  const nowMs = 50_000;
+  const simOut = stepWorker2VisualSimulationAndProjectiles({
+    ships: [
+      {
+        id: 'ship-a',
+        ownerId: 'p1',
+        x: 100,
+        y: 100,
+        targetX: 200,
+        targetY: 100,
+        angle: 0,
+        speed: 100,
+        energy: 300,
+        maxEnergy: 300,
+        isMoving: true,
+      },
+    ],
+    combatFx: [
+      {
+        id: 'shot-1',
+        type: 'laser',
+        fromX: 100,
+        fromY: 100,
+        toX: 300,
+        toY: 100,
+        timestamp: nowMs - 170, // 50% of 340ms flight
+        damage: 25,
+      },
+      {
+        id: 'shot-2',
+        type: 'torpedo',
+        fromX: 100,
+        fromY: 100,
+        toX: 300,
+        toY: 100,
+        timestamp: nowMs - 400, // Impacting (>340ms)
+        damage: 45,
+      },
+    ],
+    dtSec: 0.05,
+    nowMs,
+  });
+  assert.equal(simOut.interpolatedShips.length, 1);
+  assert.ok(simOut.interpolatedShips[0].x > 100);
+  assert.equal(simOut.activeProjectiles.length, 2);
+  assert.equal(simOut.activeProjectiles[0].isImpacting, false);
+  assert.equal(simOut.activeProjectiles[0].currentX, 200);
+  assert.equal(simOut.activeProjectiles[1].isImpacting, true);
+  assert.equal(simOut.visualImpactCount, 1);
+  assert.equal(simOut.spatialBuckets.size, 1);
+
+  // 3. Arreglo Disparos: deterministic staggered attack cooldown & zero-drop fluid combat shot batching
+  const tA = computeStaggeredAttackCooldownTimestamp('ship-alpha-1', 10_000, 180);
+  const tB = computeStaggeredAttackCooldownTimestamp('ship-beta-2', 10_000, 180);
+  assert.ok(tA <= 10_000 && tA > 10_000 - 180);
+  assert.ok(tB <= 10_000 && tB > 10_000 - 180);
+  assert.notEqual(tA, tB);
+
+  const manyShots = Array.from({ length: 45 }, (_, idx) => ({
+    id: `fx-burst-${idx}`,
+    type: 'laser',
+    fromX: 1000 + (idx % 3),
+    fromY: 1000 + (idx % 3),
+    toX: 1200,
+    toY: 1200,
+    timestamp: 20_000,
+    damage: 20,
+  }));
+  const fluidShots = processArregloDisparosFluidCombatBatch(manyShots, {
+    nowMs: 20_100,
+  });
+  // Unlike spatial coalescing, Arreglo Disparos preserves every distinct real shot ID without dropping close-proximity salvoes
+  assert.equal(fluidShots.length, 45);
+
+  // 4. Admin configurable max ships at Level 20 and extra market over-capacity ships
+  assert.equal(DEFAULT_MAX_WARSHIPS_AT_LEVEL_20, 105);
+  assert.equal(DEFAULT_MAX_MARKET_OVER_CAPACITY_WARSHIPS, 50);
+
+  try {
+    // Update global limits as saved by the Admin in /admin
+    const updatedPricing = normalizeAdminGameplayPricingConfig({
+      shipCapacityLimits: {
+        maxWarshipsAtLevel20: 180,
+        maxMarketOverCapacityWarships: 75,
+      },
+    });
+    assert.equal(updatedPricing.shipCapacityLimits?.maxWarshipsAtLevel20, 180);
+    assert.equal(updatedPricing.shipCapacityLimits?.maxMarketOverCapacityWarships, 75);
+
+    setGlobalAdminShipCapacityLimits(updatedPricing.shipCapacityLimits);
+    assert.deepEqual(getGlobalAdminShipCapacityLimits(), {
+      maxWarshipsAtLevel20: 180,
+      maxMarketOverCapacityWarships: 75,
+    });
+
+    const lv20Custom = getBaseCapacities(20);
+    assert.equal(lv20Custom.maxShips, 180);
+
+    const marketCheckAllowed = canAcquireUnitWithOverCapacityLimit({
+      kind: 'ship',
+      shipTypeId: 'interceptor',
+      baseLevel: 20,
+      currentWarships: 254, // 180 + 75 = 255 max allowed
+    });
+    assert.equal(marketCheckAllowed.allowed, true);
+    assert.equal(marketCheckAllowed.baseCapacity, 180);
+    assert.equal(marketCheckAllowed.overCapacityBonus, 75);
+    assert.equal(marketCheckAllowed.maxAllowedTotal, 255);
+
+    const marketCheckBlocked = canAcquireUnitWithOverCapacityLimit({
+      kind: 'ship',
+      shipTypeId: 'interceptor',
+      baseLevel: 20,
+      currentWarships: 255,
+    });
+    assert.equal(marketCheckBlocked.allowed, false);
+
+    // Persistence in encrypted admin vault
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'admin-ws3-limits-test-'));
+    try {
+      const auth = setupOrAuthenticateSingleAdmin({
+        dataDir: tmpDir,
+        username: 'admin',
+        password: 'TestAdminPassword123!',
+      });
+      assert.equal(auth.authenticated, true);
+      const savedRes = updateAdminBlockchainDashboardConfig({
+        dataDir: tmpDir,
+        sessionToken: auth.sessionToken!,
+        websocket3Enabled: true,
+        arregloDisparosEnabled: true,
+        gameplayPricing: updatedPricing,
+      });
+      assert.equal(savedRes.ok, true);
+      assert.equal(savedRes.config.websocket3Enabled, true);
+      assert.equal(savedRes.config.arregloDisparosEnabled, true);
+      assert.equal(
+        savedRes.config.gameplayPricing?.shipCapacityLimits?.maxWarshipsAtLevel20,
+        180
+      );
+      assert.equal(
+        savedRes.config.gameplayPricing?.shipCapacityLimits?.maxMarketOverCapacityWarships,
+        75
+      );
+
+      const pubCfg = getPublicActiveBlockchainConfig(tmpDir);
+      assert.equal(pubCfg.websocket3Enabled, true);
+      assert.equal(pubCfg.arregloDisparosEnabled, true);
+      assert.equal(pubCfg.gameplayPricing.shipCapacityLimits?.maxWarshipsAtLevel20, 180);
+      assert.equal(pubCfg.gameplayPricing.shipCapacityLimits?.maxMarketOverCapacityWarships, 75);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  } finally {
+    // Restore default limits for any subsequent tests
+    setGlobalAdminShipCapacityLimits({
+      maxWarshipsAtLevel20: DEFAULT_MAX_WARSHIPS_AT_LEVEL_20,
+      maxMarketOverCapacityWarships: DEFAULT_MAX_MARKET_OVER_CAPACITY_WARSHIPS,
+    });
+  }
+});
 
 
 

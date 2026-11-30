@@ -65,10 +65,17 @@ import {
   TOTAL_GALAXY_ZONES,
   DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
   DEFAULT_WEBSOCKET2_COMBAT_ENABLED,
+  DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED,
+  DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED,
+  DEFAULT_ARREGLO_DISPAROS_ENABLED,
+  DEFAULT_MAX_WARSHIPS_AT_LEVEL_20,
+  DEFAULT_MAX_MARKET_OVER_CAPACITY_WARSHIPS,
   getCombatCommunicationAuditReport,
+  getWebsocket3MultithreadArchitectureSpec,
   AdminPerformanceDiagnosticMetrics,
   createDefaultPerformanceDiagnosticMetrics,
   normalizePerformanceDiagnosticMetrics,
+  setGlobalAdminShipCapacityLimits,
 } from '../game/rules';
 import { DynamicAssetIcon } from './DynamicAssetIcon';
 
@@ -225,6 +232,15 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [websocket2Enabled, setWebsocket2Enabled] = useState<boolean>(
     DEFAULT_WEBSOCKET2_COMBAT_ENABLED
   );
+  const [mobileAdaptiveModeEnabled, setMobileAdaptiveModeEnabled] = useState<boolean>(
+    DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED
+  );
+  const [websocket3Enabled, setWebsocket3Enabled] = useState<boolean>(
+    DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED
+  );
+  const [arregloDisparosEnabled, setArregloDisparosEnabled] = useState<boolean>(
+    DEFAULT_ARREGLO_DISPAROS_ENABLED
+  );
   const [activeAdminTab, setActiveAdminTab] = useState<'general' | 'monitoreo'>('general');
   const [perfMetrics, setPerfMetrics] = useState<AdminPerformanceDiagnosticMetrics>(() =>
     createDefaultPerformanceDiagnosticMetrics()
@@ -316,10 +332,27 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         ? cfg.websocket2Enabled
         : DEFAULT_WEBSOCKET2_COMBAT_ENABLED
     );
+    setMobileAdaptiveModeEnabled(
+      typeof cfg.mobileAdaptiveModeEnabled === 'boolean'
+        ? cfg.mobileAdaptiveModeEnabled
+        : DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED
+    );
+    setWebsocket3Enabled(
+      typeof cfg.websocket3Enabled === 'boolean'
+        ? cfg.websocket3Enabled
+        : DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED
+    );
+    setArregloDisparosEnabled(
+      typeof cfg.arregloDisparosEnabled === 'boolean'
+        ? cfg.arregloDisparosEnabled
+        : DEFAULT_ARREGLO_DISPAROS_ENABLED
+    );
     setZoneActivationOverrides(
       normalizeAdminZoneActivationOverrides(cfg.zoneActivationOverrides)
     );
-    setGameplayPricing(normalizeAdminGameplayPricingConfig(cfg.gameplayPricing));
+    const normalizedGameplay = normalizeAdminGameplayPricingConfig(cfg.gameplayPricing);
+    setGameplayPricing(normalizedGameplay);
+    setGlobalAdminShipCapacityLimits(normalizedGameplay.shipCapacityLimits);
     setTokenList(cfg.tokens);
 
     const netMap: Record<string, boolean> = {};
@@ -540,6 +573,80 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       );
     } catch (err) {
       setErrorMsg((err as Error)?.message || 'Error al actualizar Websocket2.');
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleToggleWebsocket3 = async (nextEnabled?: boolean) => {
+    const targetState =
+      typeof nextEnabled === 'boolean' ? nextEnabled : !websocket3Enabled;
+    setWebsocket3Enabled(targetState);
+    if (!sessionToken) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setSavingBusy(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          websocket3Enabled: targetState,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(data.error || 'No se pudo actualizar el estado de websocket3.');
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      setFeedbackMsg(
+        data.config?.websocket3Enabled
+          ? 'websocket3 ACTIVADO: Arquitectura Multihilo con Web Workers en ejecución (Hilo Principal UI/Cámara + Worker 1 Comunicaciones + Worker 2 Simulación/Movimiento + Worker 3 Renderizado OffscreenCanvas).'
+          : 'websocket3 DESHABILITADO (estado por defecto).'
+      );
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || 'Error al actualizar websocket3.');
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleToggleArregloDisparos = async (nextEnabled?: boolean) => {
+    const targetState =
+      typeof nextEnabled === 'boolean' ? nextEnabled : !arregloDisparosEnabled;
+    setArregloDisparosEnabled(targetState);
+    if (!sessionToken) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setSavingBusy(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          arregloDisparosEnabled: targetState,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(data.error || 'No se pudo actualizar el estado de arreglo disparos.');
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      setFeedbackMsg(
+        data.config?.arregloDisparosEnabled
+          ? 'arreglo disparos ACTIVADO: Fluidez real en las batallas solucionada para que los disparos y lo que sucede no tengan pausas y se muestren exactamente según lo que está sucediendo.'
+          : 'arreglo disparos INACTIVO (estado por defecto).'
+      );
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || 'Error al actualizar arreglo disparos.');
     } finally {
       setSavingBusy(false);
     }
@@ -1605,6 +1712,59 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </button>
             <button
               type="button"
+              data-testid="admin-mobile-adaptive-quick-toggle-btn"
+              disabled={savingBusy}
+              onClick={async () => {
+                const nextMobile = !mobileAdaptiveModeEnabled;
+                setMobileAdaptiveModeEnabled(nextMobile);
+                if (!sessionToken) return;
+                setFeedbackMsg(null);
+                setErrorMsg(null);
+                setSavingBusy(true);
+                try {
+                  const res = await fetch('/api/admin/config', {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${sessionToken}`,
+                    },
+                    body: JSON.stringify({
+                      mobileAdaptiveModeEnabled: nextMobile,
+                    }),
+                  });
+                  const data = await res.json();
+                  if (!res.ok || !data.ok) {
+                    setErrorMsg(
+                      data.error || 'No se pudo actualizar la Adaptación a Celular / Tablet.'
+                    );
+                    return;
+                  }
+                  syncLocalEditorsFromConfig(data.config, adminUsername);
+                  setFeedbackMsg(
+                    data.config?.mobileAdaptiveModeEnabled
+                      ? 'Adaptación a Pantallas de Celular / Tablet ACTIVADA. El juego se adaptará automáticamente cuando un jugador ingrese desde celular, tablet o dispositivo semejante.'
+                      : 'Adaptación a Pantallas de Celular / Tablet DESACTIVADA (por defecto).'
+                  );
+                } catch (err) {
+                  setErrorMsg(
+                    (err as Error)?.message ||
+                      'Error al actualizar la Adaptación a Celular / Tablet.'
+                  );
+                } finally {
+                  setSavingBusy(false);
+                }
+              }}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+                mobileAdaptiveModeEnabled
+                  ? 'border-emerald-400 bg-emerald-600/35 text-emerald-100 shadow-lg'
+                  : 'border-sky-500/40 bg-sky-950/40 hover:bg-sky-900/50 text-sky-200'
+              }`}
+              title="Activar o desactivar la adaptación del juego a pantallas de celular, tablet o semejantes (por defecto desactivada)"
+            >
+              Celular / Tablet {mobileAdaptiveModeEnabled ? '(ON)' : '(OFF)'}
+            </button>
+            <button
+              type="button"
               data-testid="admin-nav-test-mode-btn"
               onClick={() => scrollToAdminSection('admin-section-test-mode')}
               className="rounded-lg border border-emerald-500/40 bg-emerald-950/40 hover:bg-emerald-900/50 px-2.5 py-1.5 text-xs font-semibold text-emerald-200 transition cursor-pointer"
@@ -1640,6 +1800,49 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               title="Ir a la sección Websocket2 (Optimización de Combate en Tiempo Real por WebSocket · Por defecto desactivado)"
             >
               Websocket2
+            </button>
+            <button
+              type="button"
+              data-testid="admin-nav-websocket3-btn"
+              disabled={savingBusy}
+              onClick={() => {
+                void handleToggleWebsocket3(!websocket3Enabled);
+                scrollToAdminSection('admin-section-websocket3');
+              }}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-extrabold transition cursor-pointer inline-flex items-center gap-1.5 ${
+                websocket3Enabled
+                  ? 'border-emerald-300 bg-emerald-600/35 text-emerald-100 shadow-lg'
+                  : 'border-indigo-500/45 bg-indigo-950/55 hover:bg-indigo-900/60 text-indigo-200'
+              }`}
+              title="Activar o desactivar websocket3 (Arquitectura Multihilo con Web Workers · Por defecto deshabilitado)"
+            >
+              websocket3 {websocket3Enabled ? '(ON)' : '(OFF)'}
+            </button>
+            <button
+              type="button"
+              data-testid="admin-nav-arreglo-disparos-btn"
+              disabled={savingBusy}
+              onClick={() => {
+                void handleToggleArregloDisparos(!arregloDisparosEnabled);
+                scrollToAdminSection('admin-section-arreglo-disparos');
+              }}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-extrabold transition cursor-pointer inline-flex items-center gap-1.5 ${
+                arregloDisparosEnabled
+                  ? 'border-emerald-300 bg-emerald-600/35 text-emerald-100 shadow-lg'
+                  : 'border-amber-500/45 bg-amber-950/55 hover:bg-amber-900/60 text-amber-200'
+              }`}
+              title="Activar o desactivar arreglo disparos (Fluidez real en las batallas para que los disparos se muestren sin pausas · Por defecto inactivo)"
+            >
+              arreglo disparos {arregloDisparosEnabled ? '(ON)' : '(OFF)'}
+            </button>
+            <button
+              type="button"
+              data-testid="admin-nav-ship-capacity-limits-btn"
+              onClick={() => scrollToAdminSection('admin-section-ship-capacity-limits')}
+              className="rounded-lg border border-cyan-500/45 bg-cyan-950/55 hover:bg-cyan-900/60 px-3 py-1.5 text-xs font-extrabold text-cyan-200 transition cursor-pointer"
+              title="Ir a editar la cantidad máxima de naves al Nivel 20 y la cantidad de más que puede comprar en el mercado"
+            >
+              Límite Naves Nv.20
             </button>
             <button
               type="button"
@@ -2133,6 +2336,190 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </div>
           );
         })()}
+
+        {/* Sección websocket3: Arquitectura Multihilo con Web Workers (Por Defecto Deshabilitado) */}
+        {(() => {
+          const ws3Spec = getWebsocket3MultithreadArchitectureSpec();
+          return (
+            <div
+              id="admin-section-websocket3"
+              data-testid="admin-websocket3-section"
+              className={`scroll-mt-16 rounded-2xl border p-5 shadow-xl space-y-4 transition ${
+                websocket3Enabled
+                  ? 'border-emerald-400 bg-slate-900/95 ring-1 ring-emerald-400/40'
+                  : 'border-indigo-500/40 bg-slate-900/90'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
+                <div className="flex items-start gap-2.5">
+                  <div
+                    className={`p-2.5 rounded-xl border shrink-0 ${
+                      websocket3Enabled
+                        ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
+                        : 'bg-indigo-500/15 border-indigo-400/40 text-indigo-300'
+                    }`}
+                  >
+                    <Activity className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                        websocket3 · Arquitectura Multihilo con Web Workers
+                      </h2>
+                      <span
+                        data-testid="admin-websocket3-status-badge"
+                        className={`px-2 py-0.5 rounded text-[0.68rem] font-extrabold border ${
+                          websocket3Enabled
+                            ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+                            : 'bg-slate-800 border-slate-600 text-slate-300'
+                        }`}
+                      >
+                        {websocket3Enabled ? 'ACTIVO' : 'DESHABILITADO POR DEFECTO'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Distribuye el trabajo en tiempo real utilizando Web Workers para evitar
+                      sobrecargar el hilo principal durante batallas masivas con múltiples usuarios
+                      y flotas disparando simultáneamente.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="admin-websocket3-toggle-btn"
+                    disabled={savingBusy}
+                    onClick={() => void handleToggleWebsocket3(!websocket3Enabled)}
+                    className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-xs font-extrabold transition cursor-pointer shadow-md ${
+                      websocket3Enabled
+                        ? 'border-emerald-300 bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                        : 'border-indigo-400/60 bg-indigo-600 hover:bg-indigo-500 text-white'
+                    }`}
+                  >
+                    <span>websocket3</span>
+                    <span className="px-1.5 py-0.5 rounded bg-black/25 text-[0.66rem] font-mono">
+                      {websocket3Enabled ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <div className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-1.5">
+                  <div className="font-extrabold uppercase tracking-wider text-cyan-300">
+                    {ws3Spec.mainThread.nameEs}
+                  </div>
+                  <ul className="text-slate-300 space-y-1 list-disc list-inside text-[0.72rem]">
+                    {ws3Spec.mainThread.responsibilitiesEs.map((item, i) => (
+                      <li key={i}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-1.5">
+                  <div className="font-extrabold uppercase tracking-wider text-indigo-300">
+                    {ws3Spec.worker1Communications.nameEs}
+                  </div>
+                  <ul className="text-slate-300 space-y-1 list-disc list-inside text-[0.72rem]">
+                    {ws3Spec.worker1Communications.responsibilitiesEs.map((item, i) => (
+                      <li key={i}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-1.5">
+                  <div className="font-extrabold uppercase tracking-wider text-emerald-300">
+                    {ws3Spec.worker2Simulation.nameEs}
+                  </div>
+                  <ul className="text-slate-300 space-y-1 list-disc list-inside text-[0.72rem]">
+                    {ws3Spec.worker2Simulation.responsibilitiesEs.map((item, i) => (
+                      <li key={i}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-1.5">
+                  <div className="font-extrabold uppercase tracking-wider text-amber-300">
+                    {ws3Spec.worker3Rendering.nameEs}
+                  </div>
+                  <ul className="text-slate-300 space-y-1 list-disc list-inside text-[0.72rem]">
+                    {ws3Spec.worker3Rendering.responsibilitiesEs.map((item, i) => (
+                      <li key={i}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Sección arreglo disparos: Fluidez Real en las Batallas sin Pausas (Por Defecto Inactivo) */}
+        <div
+          id="admin-section-arreglo-disparos"
+          data-testid="admin-arreglo-disparos-section"
+          className={`scroll-mt-16 rounded-2xl border p-5 shadow-xl space-y-3 transition ${
+            arregloDisparosEnabled
+              ? 'border-emerald-400 bg-slate-900/95 ring-1 ring-emerald-400/40'
+              : 'border-amber-500/40 bg-slate-900/90'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div
+                className={`p-2.5 rounded-xl border shrink-0 ${
+                  arregloDisparosEnabled
+                    ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
+                    : 'bg-amber-500/15 border-amber-400/40 text-amber-300'
+                }`}
+              >
+                <Activity className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                    arreglo disparos · Fluidez Real en las Batallas sin Pausas
+                  </h2>
+                  <span
+                    data-testid="admin-arreglo-disparos-status-badge"
+                    className={`px-2 py-0.5 rounded text-[0.68rem] font-extrabold border ${
+                      arregloDisparosEnabled
+                        ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+                        : 'bg-slate-800 border-slate-600 text-slate-300'
+                    }`}
+                  >
+                    {arregloDisparosEnabled ? 'ACTIVO' : 'INACTIVO POR DEFECTO'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Soluciona exclusivamente la fluidez en las batallas cuando varios usuarios o
+                  naves combaten simultáneamente, desincronizando ráfagas simultáneas y manteniendo
+                  un buffer continuo de proyectiles en tiempo real para que los disparos y lo que
+                  sucede no tengan pausas y se muestren exactamente según lo que está sucediendo.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="admin-arreglo-disparos-toggle-btn"
+                disabled={savingBusy}
+                onClick={() => void handleToggleArregloDisparos(!arregloDisparosEnabled)}
+                className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-xs font-extrabold transition cursor-pointer shadow-md ${
+                  arregloDisparosEnabled
+                    ? 'border-emerald-300 bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                    : 'border-amber-400/60 bg-amber-600 hover:bg-amber-500 text-white'
+                }`}
+              >
+                <span>arreglo disparos</span>
+                <span className="px-1.5 py-0.5 rounded bg-black/25 text-[0.66rem] font-mono">
+                  {arregloDisparosEnabled ? 'ON' : 'OFF'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
 
         {/* Supervisión, Activación Progresiva / Manual y Observación en Vivo de las 6 Zonas (1–6) */}
         <div
@@ -4025,6 +4412,103 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               </button>
             </div>
           </div>
+
+          {/* Sub-bloque: Adaptación Automática a Pantallas de Celular, Tablet o Semejantes (por defecto desactivada) */}
+          <div
+            id="admin-section-mobile-adaptive"
+            data-testid="admin-mobile-adaptive-section"
+            className="mt-4 pt-4 border-t border-slate-800"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                    Adaptación a Pantallas de Celular, Tablet o Semejantes
+                  </h3>
+                  <span
+                    data-testid="admin-mobile-adaptive-status-badge"
+                    className={`rounded px-2 py-0.5 text-[0.68rem] font-extrabold border ${
+                      config?.mobileAdaptiveModeEnabled
+                        ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                        : 'bg-slate-800 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {config?.mobileAdaptiveModeEnabled
+                      ? 'ADAPTACIÓN MÓVIL / TABLET ACTIVA'
+                      : 'DESACTIVADA POR DEFECTO'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400 mt-1">
+                  Si esta función está activa (por defecto desactivada), cuando un jugador juega
+                  desde un <strong className="text-sky-300">celular, tablet o dispositivo semejante</strong>,
+                  el juego adapta automáticamente la interfaz, paneles táctiles, escala del HUD y
+                  controles gestuales en pantalla.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                data-testid="admin-mobile-adaptive-toggle-btn"
+                disabled={savingBusy}
+                onClick={async () => {
+                  const nextMobile = !mobileAdaptiveModeEnabled;
+                  setMobileAdaptiveModeEnabled(nextMobile);
+                  if (!sessionToken) return;
+                  setFeedbackMsg(null);
+                  setErrorMsg(null);
+                  setSavingBusy(true);
+                  try {
+                    const res = await fetch('/api/admin/config', {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${sessionToken}`,
+                      },
+                      body: JSON.stringify({
+                        mobileAdaptiveModeEnabled: nextMobile,
+                      }),
+                    });
+                    const data = await res.json();
+                    if (!res.ok || !data.ok) {
+                      setErrorMsg(
+                        data.error || 'No se pudo actualizar la Adaptación a Celular / Tablet.'
+                      );
+                      return;
+                    }
+                    syncLocalEditorsFromConfig(data.config, adminUsername);
+                    setFeedbackMsg(
+                      data.config?.mobileAdaptiveModeEnabled
+                        ? 'Adaptación a Pantallas de Celular / Tablet ACTIVADA.'
+                        : 'Adaptación a Pantallas de Celular / Tablet DESACTIVADA.'
+                    );
+                  } catch (err) {
+                    setErrorMsg(
+                      (err as Error)?.message ||
+                        'Error al actualizar la Adaptación a Celular / Tablet.'
+                    );
+                  } finally {
+                    setSavingBusy(false);
+                  }
+                }}
+                className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-extrabold border transition cursor-pointer shadow-lg ${
+                  mobileAdaptiveModeEnabled
+                    ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-300 text-white'
+                    : 'bg-slate-950 hover:bg-slate-800 border-sky-400/60 text-sky-200'
+                }`}
+              >
+                <span>Celular / Tablet</span>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                    mobileAdaptiveModeEnabled
+                      ? 'bg-emerald-950/70 text-emerald-200 border border-emerald-300/40'
+                      : 'bg-slate-800 text-slate-300 border border-slate-700'
+                  }`}
+                >
+                  {mobileAdaptiveModeEnabled ? 'ACTIVO' : 'DESACTIVADO'}
+                </span>
+              </button>
+            </div>
+          </div>
         </div>
 
         {/* SINCRONIZACIÓN DELTA DE NAVES POR WEBSOCKET (EXCLUSIVO ADMIN · ACTIVA POR DEFECTO) */}
@@ -4564,6 +5048,8 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                           ? 'Compra por unidad · Consumo por Salto'
                           : isAtomicPlasma
                           ? 'Cañón Nuclear · Consumo al Disparar'
+                          : swKey === 'anti_atomic_shield'
+                          ? 'Escudo Verde · 3 Activaciones (-40% Atomic)'
                           : 'Super Arma de Base'}
                       </span>
                     </div>
@@ -4902,6 +5388,165 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   }
                   className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-white"
                 />
+              </div>
+            </div>
+          </div>
+
+          {/* Sub-bloque D: Cantidad Máxima de Naves al Nivel 20 y Cantidad de Más en el Mercado */}
+          <div
+            id="admin-section-ship-capacity-limits"
+            data-testid="admin-ship-capacity-limits-section"
+            className="scroll-mt-16 rounded-xl border border-cyan-500/40 bg-slate-950/85 p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+              <div>
+                <div className="text-xs font-extrabold uppercase tracking-wider text-cyan-300">
+                  4. Límite de Naves al Nivel 20 y Cantidad de Más que Puede Comprar en el Mercado
+                </div>
+                <div className="text-[0.72rem] text-slate-400 mt-0.5">
+                  Edita y guarda la cantidad máxima de naves al Nivel 20 que puede tener un jugador
+                  (por defecto <strong className="text-white">{DEFAULT_MAX_WARSHIPS_AT_LEVEL_20}</strong>) y
+                  la cantidad de naves de más que puede comprar en el mercado por encima de su
+                  capacidad (por defecto{' '}
+                  <strong className="text-white">+{DEFAULT_MAX_MARKET_OVER_CAPACITY_WARSHIPS}</strong>).
+                </div>
+              </div>
+
+              <button
+                type="button"
+                data-testid="admin-save-ship-capacity-limits-btn"
+                disabled={savingBusy}
+                onClick={async () => {
+                  if (!sessionToken) return;
+                  setFeedbackMsg(null);
+                  setErrorMsg(null);
+                  setSavingBusy(true);
+                  try {
+                    const res = await fetch('/api/admin/config', {
+                      method: 'POST',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${sessionToken}`,
+                      },
+                      body: JSON.stringify({
+                        gameplayPricing,
+                      }),
+                    });
+                    const data = await res.json();
+                    if (!res.ok || !data.ok) {
+                      setErrorMsg(
+                        data.error || 'No se pudieron guardar los límites de capacidad de naves.'
+                      );
+                      return;
+                    }
+                    syncLocalEditorsFromConfig(data.config, adminUsername);
+                    const savedMaxLv20 =
+                      data.config?.gameplayPricing?.shipCapacityLimits?.maxWarshipsAtLevel20 ??
+                      gameplayPricing.shipCapacityLimits?.maxWarshipsAtLevel20 ??
+                      DEFAULT_MAX_WARSHIPS_AT_LEVEL_20;
+                    const savedOverCap =
+                      data.config?.gameplayPricing?.shipCapacityLimits
+                        ?.maxMarketOverCapacityWarships ??
+                      gameplayPricing.shipCapacityLimits?.maxMarketOverCapacityWarships ??
+                      DEFAULT_MAX_MARKET_OVER_CAPACITY_WARSHIPS;
+                    setFeedbackMsg(
+                      `Límites de naves guardados y aplicados en vivo: Máximo al Nivel 20 = ${savedMaxLv20} naves · Cantidad de más en el mercado = +${savedOverCap} naves (Total máximo en Nivel 20 = ${savedMaxLv20 + savedOverCap} naves).`
+                    );
+                  } catch (err) {
+                    setErrorMsg(
+                      (err as Error)?.message || 'Error al guardar los límites de capacidad de naves.'
+                    );
+                  } finally {
+                    setSavingBusy(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 px-4 py-2 text-xs font-extrabold text-slate-950 shadow-lg cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                Guardar Límites de Naves
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[0.72rem] font-semibold text-cyan-300 mb-1">
+                  Cantidad Máxima de Naves al Nivel 20 (Por defecto: {DEFAULT_MAX_WARSHIPS_AT_LEVEL_20})
+                </label>
+                <input
+                  type="number"
+                  min={10}
+                  max={5000}
+                  step={1}
+                  data-testid="admin-max-warships-level20-input"
+                  value={
+                    gameplayPricing.shipCapacityLimits?.maxWarshipsAtLevel20 ??
+                    DEFAULT_MAX_WARSHIPS_AT_LEVEL_20
+                  }
+                  onChange={(e) =>
+                    setGameplayPricing((prev) => ({
+                      ...prev,
+                      shipCapacityLimits: {
+                        maxWarshipsAtLevel20: Math.max(
+                          10,
+                          Math.min(5000, Math.floor(Number(e.target.value) || 10))
+                        ),
+                        maxMarketOverCapacityWarships:
+                          prev.shipCapacityLimits?.maxMarketOverCapacityWarships ??
+                          DEFAULT_MAX_MARKET_OVER_CAPACITY_WARSHIPS,
+                      },
+                    }))
+                  }
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-mono text-white"
+                />
+                <div className="text-[0.66rem] text-slate-400 mt-1">
+                  Capacidad base de naves de combate que puede tener un jugador con su Base en Nivel
+                  20.
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[0.72rem] font-semibold text-amber-300 mb-1">
+                  Cantidad de Más que Puede Comprar en el Mercado (Por defecto: +
+                  {DEFAULT_MAX_MARKET_OVER_CAPACITY_WARSHIPS})
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={5000}
+                  step={1}
+                  data-testid="admin-max-market-over-capacity-warships-input"
+                  value={
+                    gameplayPricing.shipCapacityLimits?.maxMarketOverCapacityWarships ??
+                    DEFAULT_MAX_MARKET_OVER_CAPACITY_WARSHIPS
+                  }
+                  onChange={(e) =>
+                    setGameplayPricing((prev) => ({
+                      ...prev,
+                      shipCapacityLimits: {
+                        maxWarshipsAtLevel20:
+                          prev.shipCapacityLimits?.maxWarshipsAtLevel20 ??
+                          DEFAULT_MAX_WARSHIPS_AT_LEVEL_20,
+                        maxMarketOverCapacityWarships: Math.max(
+                          0,
+                          Math.min(5000, Math.floor(Number(e.target.value) || 0))
+                        ),
+                      },
+                    }))
+                  }
+                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-mono text-white"
+                />
+                <div className="text-[0.66rem] text-slate-400 mt-1">
+                  Cantidad adicional de naves por encima de la capacidad de su base que el jugador
+                  puede comprar en el mercado (Sala de Comercio / Bless). Total máximo en Nivel 20:{' '}
+                  <strong className="text-emerald-300">
+                    {(gameplayPricing.shipCapacityLimits?.maxWarshipsAtLevel20 ??
+                      DEFAULT_MAX_WARSHIPS_AT_LEVEL_20) +
+                      (gameplayPricing.shipCapacityLimits?.maxMarketOverCapacityWarships ??
+                        DEFAULT_MAX_MARKET_OVER_CAPACITY_WARSHIPS)}{' '}
+                    naves
+                  </strong>
+                  .
+                </div>
               </div>
             </div>
           </div>

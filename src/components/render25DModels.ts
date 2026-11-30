@@ -1456,6 +1456,95 @@ export function draw25DStarBase(
     ctx.restore();
   }
 
+  // 8a-ter. Escudo Anti Atomic (Escudo de plasma color verde y transparente que recubre la base y reduce 40% el daño de Atomic Plasma)
+  if (
+    !isDestroyed &&
+    base.activeAntiAtomicShield &&
+    base.activeAntiAtomicShield.expiresAt > nowMs
+  ) {
+    const shieldState = base.activeAntiAtomicShield;
+    const remSec = Math.max(0, Math.ceil((shieldState.expiresAt - nowMs) / 1000));
+    const pulse = 0.86 + Math.sin(nowMs * 0.0055) * 0.14;
+    const domeRx = 216;
+    const domeRy = activeRender2DMode ? 216 : 168;
+    const domeCenterY = activeRender2DMode ? 0 : -16;
+
+    ctx.save();
+
+    // 1. Anillo basal de plasma verde brillante alrededor de la base
+    ctx.strokeStyle = `rgba(34, 197, 94, ${0.62 * pulse})`;
+    ctx.lineWidth = 3.0;
+    ctx.beginPath();
+    ctx.ellipse(0, activeRender2DMode ? 0 : 16, domeRx * 1.02, domeRy * 0.74, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 2. Recubrimiento de plasma color verde y transparente sobre toda la Base Estelar
+    const antiAtomicGrad = ctx.createRadialGradient(
+      -46,
+      domeCenterY - 48,
+      16,
+      0,
+      domeCenterY,
+      domeRx
+    );
+    antiAtomicGrad.addColorStop(0, `rgba(220, 252, 231, ${0.26 * pulse})`);
+    antiAtomicGrad.addColorStop(0.35, `rgba(74, 222, 128, ${0.14 * pulse})`);
+    antiAtomicGrad.addColorStop(0.72, `rgba(34, 197, 94, ${0.18 * pulse})`);
+    antiAtomicGrad.addColorStop(0.92, `rgba(74, 222, 128, ${0.38 * pulse})`);
+    antiAtomicGrad.addColorStop(1, 'rgba(34, 197, 94, 0)');
+
+    ctx.fillStyle = antiAtomicGrad;
+    ctx.strokeStyle = `rgba(74, 222, 128, ${0.75 * pulse})`;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.ellipse(0, domeCenterY, domeRx, domeRy, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 3. Malla de contención de plasma verde anti-atómico (meridianos y paralelos)
+    ctx.strokeStyle = `rgba(134, 239, 172, ${0.34 * pulse})`;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.ellipse(0, domeCenterY - 44, domeRx * 0.82, domeRy * 0.46, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, domeCenterY + 18, domeRx * 0.95, domeRy * 0.62, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, domeCenterY, domeRx * 0.48, domeRy, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, domeCenterY, domeRx * 0.82, domeRy, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // 4. Ondas de absorción de plasma rotando alrededor del escudo verde transparente
+    const rotPhase = nowMs * 0.0032;
+    ctx.strokeStyle = `rgba(187, 247, 208, ${0.78 * pulse})`;
+    ctx.lineWidth = 2.6;
+    for (let k = 0; k < 4; k++) {
+      const a0 = rotPhase + (k * Math.PI * 2) / 4;
+      ctx.beginPath();
+      ctx.ellipse(0, domeCenterY, domeRx * 0.99, domeRy * 0.99, 0, a0, a0 + 0.56);
+      ctx.stroke();
+    }
+
+    // 5. Etiqueta táctica del Escudo Anti Atomic sobre la base
+    const labelY = -204;
+    ctx.fillStyle = 'rgba(5, 46, 22, 0.9)';
+    ctx.strokeStyle = 'rgba(74, 222, 128, 0.85)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(-132, labelY, 264, 19, 9);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#86efac';
+    ctx.font = '700 9.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      `🛡 ESCUDO ANTI ATOMIC (-40% DAÑO) · ${remSec}s`,
+      0,
+      labelY + 9.5
+    );
+
+    ctx.restore();
+  }
+
   // 8b. When selected, render the Level-Scaled Defense Installation Perimeter Ring (265u at Nv 1 -> 1500u at Nv 20)
   if (isSelected && !isDestroyed) {
     const caps = getBaseCapacities(base.level);
@@ -6773,6 +6862,74 @@ export function draw25DSuperWeaponStructure(
     ctx.beginPath();
     ctx.arc(muzzleX, muzzleY, muzzleRad, 0, Math.PI * 2);
     ctx.fill();
+  } else if (typeId === 'anti_atomic_shield') {
+    // =========================================================================
+    // 6. ESCUDO ANTI ATOMIC — Escudo de plasma color verde y transparente
+    //    que recubre la base y disminuye en un 40% cada daño de Atomic Plasma.
+    // =========================================================================
+    const pulse = 0.86 + 0.14 * Math.sin(nowMs * 0.006);
+    const pedPoly: Array<[number, number]> = [];
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      pedPoly.push([Math.cos(a) * r * 0.56, Math.sin(a) * r * 0.56]);
+    }
+    drawExtrudedHullBlock(
+      ctx,
+      pedPoly,
+      0,
+      14 * hMul,
+      1,
+      0,
+      '#052e16',
+      '#14532d',
+      '#4ade80',
+      1.8 * robMul
+    );
+
+    // Núcleo emisor central de plasma verde esmeralda
+    const coreY = -18 * hMul * GRAPHICS_ROBUSTNESS_FACTOR * z2dMul;
+    const coreGrad = ctx.createRadialGradient(0, coreY, 2, 0, coreY, r * 0.42);
+    coreGrad.addColorStop(0, '#ffffff');
+    coreGrad.addColorStop(0.35, '#86efac');
+    coreGrad.addColorStop(0.75, '#22c55e');
+    coreGrad.addColorStop(1, 'rgba(34, 197, 94, 0)');
+    ctx.fillStyle = coreGrad;
+    ctx.beginPath();
+    ctx.arc(0, coreY, r * 0.42 * pulse, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Cúpula envolvente de plasma color verde y transparente
+    const domeRx = r * 0.96;
+    const domeRy = activeRender2DMode ? r * 0.96 : r * 0.78;
+    const domeY = activeRender2DMode ? 0 : -14 * hMul * z2dMul;
+    const shieldGrad = ctx.createRadialGradient(
+      -domeRx * 0.25,
+      domeY - domeRy * 0.28,
+      4,
+      0,
+      domeY,
+      domeRx
+    );
+    shieldGrad.addColorStop(0, `rgba(220, 252, 231, ${0.32 * pulse})`);
+    shieldGrad.addColorStop(0.45, `rgba(74, 222, 128, ${0.18 * pulse})`);
+    shieldGrad.addColorStop(0.85, `rgba(34, 197, 94, ${0.36 * pulse})`);
+    shieldGrad.addColorStop(1, 'rgba(34, 197, 94, 0.05)');
+
+    ctx.fillStyle = shieldGrad;
+    ctx.strokeStyle = `rgba(74, 222, 128, ${0.85 * pulse})`;
+    ctx.lineWidth = 2.2 * robMul;
+    ctx.beginPath();
+    ctx.ellipse(0, domeY, domeRx, domeRy, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Líneas meridianas de plasma verde transparente
+    ctx.strokeStyle = `rgba(187, 247, 208, ${0.42 * pulse})`;
+    ctx.lineWidth = 1.2 * robMul;
+    ctx.beginPath();
+    ctx.ellipse(0, domeY, domeRx * 0.52, domeRy, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, domeY, domeRx, domeRy * 0.52, 0, 0, Math.PI * 2);
+    ctx.stroke();
   }
 
   // Estrellas/insignia de Nivel (Nivel 1 a 3) sobre el chasis

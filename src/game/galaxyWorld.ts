@@ -158,6 +158,17 @@ export interface ActiveBaseSuperWeaponInstance {
   atomicPlasmaLastDamageTickByTargetId?: Record<string, number>;
 }
 
+export interface ActiveAntiAtomicShieldState {
+  id: string;
+  level: number;
+  activatedAt: number;
+  expiresAt: number;
+  remainingUses: number;
+  maxUses: number;
+  autoTriggeredByAtomicShot?: boolean;
+  linkedAtomicShotBaseId?: string | null;
+}
+
 export interface BaseDefenseInstance {
   id: string;
   typeId: DefenseTypeId;
@@ -469,6 +480,7 @@ export interface StarBaseInstance {
   defenses: BaseDefenseInstance[];
   superWeapons?: StoredSuperWeaponInstance[];
   activeSuperWeapon?: ActiveBaseSuperWeaponInstance | null;
+  activeAntiAtomicShield?: ActiveAntiAtomicShieldState | null;
   galacticJumps?: number; // Cantidad de Saltos Galácticos ("Salto G") disponibles
   superWeaponCooldownUntil?: number | null; // Compatibilidad heredada
   autoSuperWeaponConfig?: BaseAutoSuperWeaponConfig; // Configuración de uso automático al azar de super armas de defensa (deshabilitado por defecto)
@@ -533,6 +545,7 @@ export interface PlayerAccount {
   // Block comprados en la sección de intercambio del Menú Principal (reembolsables al mismo precio exacto de compra por el Token configurado)
   mainMenuPurchasedBlocks?: number;
   mainMenuPurchaseRateBlocksPerToken?: number;
+  lastAtomicPlasmaUsedAt?: number | null;
   lastAtomicPlasmaPurchasedAt?: number | null;
   galacticJumps?: number; // Cantidad comprada de Saltos Galácticos ("Salto G") en Super Armas
   // Modo Ausente (Cúpula de protección anti-ataques: 4h gratis/día conservable hasta 2 veces al día, horas extra a 4,200 Block/h con 85% repartido en la zona, requisito 3h sin combate o programación automática)
@@ -701,6 +714,12 @@ export interface GalaxyWorldState {
   performanceMonitorEnabled?: boolean;
   // Sección y botón Websocket2 en el Admin para combate fluido y sincronizado en tiempo real (por defecto false)
   websocket2Enabled?: boolean;
+  // Función en el Admin (por defecto false) para que el juego se adapte a pantallas de celular, tablet o semejantes
+  mobileAdaptiveModeEnabled?: boolean;
+  // Botón websocket3 en el Admin para Arquitectura Multihilo con Web Workers (Worker 1 Comunicaciones, Worker 2 Simulación/Movimiento, Worker 3 Renderizado OffscreenCanvas, por defecto false)
+  websocket3Enabled?: boolean;
+  // Botón arreglo disparos en el Admin para solucionar la fluidez en las batallas para que los disparos y lo que sucede no tenga pausas (por defecto false)
+  arregloDisparosEnabled?: boolean;
 }
 
 const BASE_PREFIXES = [

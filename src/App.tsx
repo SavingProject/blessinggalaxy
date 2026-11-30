@@ -50,6 +50,8 @@ import {
   ATOMIC_PLASMA_FIRE_MIN_CRYSTALS,
   ATOMIC_PLASMA_MAX_USES,
   ATOMIC_PLASMA_MAX_DOME_RADIUS,
+  ANTI_ATOMIC_SHIELD_MAX_USES,
+  resolveMobileTabletAdaptiveState,
   calculateAtomicPlasmaFireCrystalCost,
   TITANUS_MAX_LEVEL,
   BASE_WAITLIST_TURN_COST_BLOCKS,
@@ -86,8 +88,11 @@ import {
   AdminPerformanceDiagnosticMetrics,
   normalizePerformanceDiagnosticMetrics,
   coalesceAndDeduplicateCombatFXBatch,
+  processArregloDisparosFluidCombatBatch,
   isRealtimeCombatWebSocketAction,
+  setGlobalAdminShipCapacityLimits,
 } from './game/rules';
+import { getSharedWebsocket3Coordinator } from './game/websocket3Workers';
 import {
   createInitialGalaxyWorld,
   GalaxyWorldState,
@@ -604,6 +609,9 @@ export default function App() {
           lastSavedAt: number;
           renderFps?: GalaxyWorldState['renderFps'];
           render2DModeEnabled?: GalaxyWorldState['render2DModeEnabled'];
+          mobileAdaptiveModeEnabled?: GalaxyWorldState['mobileAdaptiveModeEnabled'];
+          websocket3Enabled?: GalaxyWorldState['websocket3Enabled'];
+          arregloDisparosEnabled?: GalaxyWorldState['arregloDisparosEnabled'];
           ramServerOnlyModeEnabled?: GalaxyWorldState['ramServerOnlyModeEnabled'];
           externalWalletEnabled?: GalaxyWorldState['externalWalletEnabled'];
           zoneActivationOverrides?: GalaxyWorldState['zoneActivationOverrides'];
@@ -699,6 +707,21 @@ export default function App() {
         lastPacketPerfTime = performance.now();
         const prevWorld = worldRef.current;
         worldRef.current = msg.world;
+        setGlobalAdminShipCapacityLimits(msg.world.gameplayPricing?.shipCapacityLimits);
+        const ws3Coord = getSharedWebsocket3Coordinator();
+        if (msg.world.websocket3Enabled) {
+          ws3Coord.start();
+          ws3Coord.ingestServerPacket({
+            type: 'world:snapshot',
+            tick: msg.world.tickCount,
+            timestamp: msg.serverTime ?? Date.now(),
+            ships: msg.world.ships,
+            recentCombatFX: msg.world.recentCombatFX,
+            bases: msg.world.bases,
+          });
+        } else if (ws3Coord.isActive()) {
+          ws3Coord.stop();
+        }
         if (
           !prevWorld ||
           prevWorld.activeZoneId !== msg.world.activeZoneId ||
@@ -752,13 +775,31 @@ export default function App() {
             ? (d as any).websocket2Enabled
             : cur.websocket2Enabled
         );
+        const isWs3Active = Boolean(
+          typeof d.websocket3Enabled === 'boolean'
+            ? d.websocket3Enabled
+            : cur.websocket3Enabled
+        );
+        const isArregloDisparosActive = Boolean(
+          typeof d.arregloDisparosEnabled === 'boolean'
+            ? d.arregloDisparosEnabled
+            : cur.arregloDisparosEnabled
+        );
+        const maxFxAgeClientMs = isArregloDisparosActive || isWs3Active ? 1400 : 2600;
         let mergedCombatFX = cur.recentCombatFX;
         if (Array.isArray(d.recentCombatFX) && d.recentCombatFX.length > 0) {
-          const kept = cur.recentCombatFX.filter((fx) => nowWall - fx.timestamp <= 2600);
+          const kept = cur.recentCombatFX.filter((fx) => nowWall - fx.timestamp <= maxFxAgeClientMs);
           const existingFxIds = new Set(kept.map((fx) => fx.id));
-          const incomingBatch = isWs2Active
-            ? coalesceAndDeduplicateCombatFXBatch(d.recentCombatFX, 96)
-            : d.recentCombatFX;
+          const incomingBatch =
+            isArregloDisparosActive || isWs3Active
+              ? processArregloDisparosFluidCombatBatch(d.recentCombatFX, {
+                  nowMs: nowWall,
+                  maxAgeMs: maxFxAgeClientMs,
+                  maxBatchSize: 360,
+                })
+              : isWs2Active
+              ? coalesceAndDeduplicateCombatFXBatch(d.recentCombatFX, 96)
+              : d.recentCombatFX;
           for (let i = 0; i < incomingBatch.length; i++) {
             const nfx = incomingBatch[i];
             if (!existingFxIds.has(nfx.id)) {
@@ -766,10 +807,11 @@ export default function App() {
               existingFxIds.add(nfx.id);
             }
           }
+          const maxClientFxCap = isArregloDisparosActive || isWs3Active ? 360 : isWs2Active ? 160 : 220;
           mergedCombatFX =
-            isWs2Active && kept.length > 160 ? kept.slice(kept.length - 160) : kept;
+            kept.length > maxClientFxCap ? kept.slice(kept.length - maxClientFxCap) : kept;
         } else if (cur.recentCombatFX.length > 0) {
-          const filtered = cur.recentCombatFX.filter((fx) => nowWall - fx.timestamp <= 2600);
+          const filtered = cur.recentCombatFX.filter((fx) => nowWall - fx.timestamp <= maxFxAgeClientMs);
           if (filtered.length !== cur.recentCombatFX.length) {
             mergedCombatFX = filtered;
           }
@@ -812,6 +854,18 @@ export default function App() {
             typeof (d as any).websocket2Enabled === 'boolean'
               ? (d as any).websocket2Enabled
               : cur.websocket2Enabled,
+          mobileAdaptiveModeEnabled:
+            typeof d.mobileAdaptiveModeEnabled === 'boolean'
+              ? d.mobileAdaptiveModeEnabled
+              : cur.mobileAdaptiveModeEnabled,
+          websocket3Enabled:
+            typeof d.websocket3Enabled === 'boolean'
+              ? d.websocket3Enabled
+              : cur.websocket3Enabled,
+          arregloDisparosEnabled:
+            typeof d.arregloDisparosEnabled === 'boolean'
+              ? d.arregloDisparosEnabled
+              : cur.arregloDisparosEnabled,
           zoneActivationOverrides: d.zoneActivationOverrides ?? cur.zoneActivationOverrides,
           gameplayPricing: d.gameplayPricing ?? cur.gameplayPricing,
           clans: Array.isArray(d.clans) ? d.clans : cur.clans,
@@ -837,6 +891,24 @@ export default function App() {
             : cur.universalRankings,
         };
 
+        if (d.gameplayPricing) {
+          setGlobalAdminShipCapacityLimits(d.gameplayPricing.shipCapacityLimits);
+        }
+        const ws3Coord = getSharedWebsocket3Coordinator();
+        if (nextWorld.websocket3Enabled) {
+          ws3Coord.start();
+          ws3Coord.ingestServerPacket({
+            type: 'world:delta',
+            tick: d.tickCount,
+            timestamp: msg.serverTime ?? Date.now(),
+            ships: updatedShips,
+            recentCombatFX: d.recentCombatFX || [],
+            bases: d.changedBases,
+          });
+        } else if (ws3Coord.isActive()) {
+          ws3Coord.stop();
+        }
+
         worldRef.current = nextWorld;
         const now = performance.now();
         const curPid = currentPlayerIdRef.current;
@@ -848,7 +920,13 @@ export default function App() {
           (typeof d.externalWalletEnabled === 'boolean' &&
             d.externalWalletEnabled !== Boolean(cur.externalWalletEnabled)) ||
           (typeof (d as any).websocket2Enabled === 'boolean' &&
-            (d as any).websocket2Enabled !== Boolean(cur.websocket2Enabled));
+            (d as any).websocket2Enabled !== Boolean(cur.websocket2Enabled)) ||
+          (typeof d.mobileAdaptiveModeEnabled === 'boolean' &&
+            d.mobileAdaptiveModeEnabled !== Boolean(cur.mobileAdaptiveModeEnabled)) ||
+          (typeof d.websocket3Enabled === 'boolean' &&
+            d.websocket3Enabled !== Boolean(cur.websocket3Enabled)) ||
+          (typeof d.arregloDisparosEnabled === 'boolean' &&
+            d.arregloDisparosEnabled !== Boolean(cur.arregloDisparosEnabled));
         // Separación estricta entre comunicación, simulación y renderizado React:
         // Si el paquete delta únicamente mueve coordenadas de naves, evitamos re-renderizar el árbol React.
         if (
@@ -2309,20 +2387,6 @@ export default function App() {
     });
   }, [showNotice]);
 
-  const triggerPatrolMode = useCallback(() => {
-    if (selectedShipIdsRef.current.length === 0) return;
-    setDefensePlacementMode(null);
-    setCommandMode((prev) => {
-      const next = prev === 'patrol' ? null : 'patrol';
-      if (next === 'patrol') {
-        showNotice(
-          'Modo Vigilar [V] activo: señala un punto (máximo 400 u) para patrullar de ida y vuelta por 24 horas.'
-        );
-      }
-      return next;
-    });
-  }, [showNotice]);
-
   const triggerGalacticJumpMode = useCallback(() => {
     setDefensePlacementMode(null);
     const curW = worldRef.current;
@@ -2568,11 +2632,6 @@ export default function App() {
           e.preventDefault();
           triggerAttackMode();
         }
-      } else if (e.code === 'KeyV' && gameState === 'playing') {
-        if (selectedShipIdsRef.current.length > 0) {
-          e.preventDefault();
-          triggerPatrolMode();
-        }
       } else if (e.code === 'KeyG' && gameState === 'playing') {
         if (selectedShipIdsRef.current.length > 0) {
           e.preventDefault();
@@ -2652,7 +2711,6 @@ export default function App() {
     handleToggleMuteAudio,
     focusCameraOn,
     triggerAttackMode,
-    triggerPatrolMode,
     triggerOrbitBaseOrder,
     handleReturnToMainMenu,
   ]);
@@ -2666,7 +2724,7 @@ export default function App() {
       setCommandMode(null);
       playSelectedFleetTurbineSound(ids);
 
-      if (modeToExecute === 'attack_move' || modeToExecute === 'patrol') {
+      if (modeToExecute === 'attack_move') {
         const cur = worldRef.current;
         if (cur && ids.length > 0) {
           const curWarsMap: Record<string, string[]> = {};
@@ -2692,13 +2750,6 @@ export default function App() {
       if (modeToExecute === 'attack_move') {
         sendAction('fleet_order', {
           order: 'attack_move',
-          targetX: Math.round(worldX),
-          targetY: Math.round(worldY),
-          ...(ids.length > 0 ? { shipIds: ids } : {}),
-        });
-      } else if (modeToExecute === 'patrol') {
-        sendAction('fleet_order', {
-          order: 'patrol',
           targetX: Math.round(worldX),
           targetY: Math.round(worldY),
           ...(ids.length > 0 ? { shipIds: ids } : {}),
@@ -3097,8 +3148,31 @@ export default function App() {
     );
   }
 
+  const mobileAdaptiveState = resolveMobileTabletAdaptiveState({
+    adminMobileAdaptiveModeEnabled: Boolean(world.mobileAdaptiveModeEnabled),
+    screenWidth: typeof window !== 'undefined' ? window.innerWidth : 1920,
+    screenHeight: typeof window !== 'undefined' ? window.innerHeight : 1080,
+    maxTouchPoints: typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0,
+    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+  });
+
   return (
-    <main className="relative w-screen h-screen overflow-hidden select-none">
+    <main
+      data-testid="bless-galaxy-main-viewport"
+      data-mobile-adaptive={mobileAdaptiveState.adaptiveLayoutActive ? 'true' : 'false'}
+      data-device-kind={mobileAdaptiveState.deviceKind}
+      style={
+        mobileAdaptiveState.adaptiveLayoutActive
+          ? {
+              touchAction: 'none',
+              WebkitUserSelect: 'none',
+            }
+          : undefined
+      }
+      className={`relative w-screen h-screen overflow-hidden select-none ${
+        mobileAdaptiveState.adaptiveLayoutActive ? 'mobile-tablet-adaptive-active' : ''
+      }`}
+    >
       {/* Isolated 60fps Canvas2D Space Viewport */}
       <GalaxyCanvas
         worldRef={worldRef}
@@ -5584,26 +5658,11 @@ export default function App() {
 
                 <button
                   type="button"
-                  data-testid="tactical-btn-patrol"
-                  onClick={triggerPatrolMode}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer border-t border-b-[3px] ${
-                    commandMode === 'patrol'
-                      ? 'bg-gradient-to-b from-emerald-400 to-emerald-600 text-slate-950 border-t-emerald-200 border-b-emerald-950 ring-2 ring-emerald-200 translate-y-[1px]'
-                      : 'bg-gradient-to-b from-emerald-500/90 to-emerald-700/90 hover:from-emerald-400 hover:to-emerald-600 text-white border-t-emerald-300/60 border-b-emerald-950'
-                  }`}
-                >
-                  <span>{t.patrolBtn}</span>
-                  <span className="text-[10px] opacity-90 font-mono-num">(400u · 24h)</span>
-                </button>
-
-                <button
-                  type="button"
                   data-testid="tactical-btn-orbit"
                   onClick={triggerOrbitBaseOrder}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-b from-sky-500/90 to-sky-700/90 hover:from-sky-400 hover:to-sky-600 text-white border-t border-t-sky-300/60 border-b-[3px] border-b-sky-950 text-xs font-bold transition-all whitespace-nowrap cursor-pointer"
                 >
                   <span>{t.orbitBtn}</span>
-                  <span className="text-[10px] opacity-90">(Base)</span>
                 </button>
 
                 <button
@@ -6246,24 +6305,36 @@ export default function App() {
                       const spec = SUPER_WEAPON_CATALOG[sw.typeId];
                       if (!spec) return null;
                       const isAtomicPlasma = sw.typeId === 'atomic_plasma';
+                      const isAntiAtomicShield = sw.typeId === 'anti_atomic_shield';
                       const maxUsesForSw = isAtomicPlasma
                         ? ATOMIC_PLASMA_MAX_USES
+                        : isAntiAtomicShield
+                        ? ANTI_ATOMIC_SHIELD_MAX_USES
                         : SUPER_WEAPON_MAX_USES;
                       const remUses = sw.remainingUses ?? maxUsesForSw;
                       const cooldownRemMs = getSuperWeaponCooldownRemainingMs(
                         sw.cooldownUntil,
                         Date.now()
                       );
-                      const isThisActive = myBase.activeSuperWeapon?.id === sw.id;
+                      const isShieldCurrentlyActive = Boolean(
+                        isAntiAtomicShield &&
+                          myBase.activeAntiAtomicShield &&
+                          myBase.activeAntiAtomicShield.expiresAt > Date.now()
+                      );
+                      const isThisActive =
+                        myBase.activeSuperWeapon?.id === sw.id || isShieldCurrentlyActive;
                       const isThisAtomicReadyToAim =
                         isAtomicPlasma &&
-                        isThisActive &&
+                        myBase.activeSuperWeapon?.id === sw.id &&
                         myBase.activeSuperWeapon?.atomicPlasmaState === 'ready_to_aim';
-                      const isOnCooldown = !isThisActive && cooldownRemMs > 0;
+                      const isOnCooldown =
+                        !isThisActive && !isAntiAtomicShield && cooldownRemMs > 0;
                       const cooldownSec = Math.ceil(cooldownRemMs / 1000);
                       const isDisabled = isThisAtomicReadyToAim
                         ? false
-                        : Boolean(myBase.activeSuperWeapon) ||
+                        : (isAntiAtomicShield
+                            ? isShieldCurrentlyActive
+                            : Boolean(myBase.activeSuperWeapon)) ||
                           myBase.isDestroyed ||
                           isOnCooldown ||
                           remUses <= 0;
@@ -6282,6 +6353,10 @@ export default function App() {
                               ? lang === 'en'
                                 ? `${spec.name} (Lv. ${sw.level} · 1 single use) — Click to deploy on your Base`
                                 : `${spec.name} (Nv. ${sw.level} · 1 solo uso) — Clic para desplegar en tu Base`
+                              : isAntiAtomicShield
+                              ? lang === 'en'
+                                ? `${spec.name} (${remUses}/${maxUsesForSw} activations) — Green transparent plasma shield (-40% Atomic Plasma damage)`
+                                : `${spec.name} (${remUses}/${maxUsesForSw} activaciones) — Escudo de plasma verde y transparente (-40% daño de Atomic Plasma)`
                               : isOnCooldown
                               ? `${spec.name} (Nv. ${sw.level}) — Enfriamiento individual: ${cooldownSec}s · Usos restantes: ${remUses}/${maxUsesForSw}`
                               : `${spec.name} (Nv. ${sw.level} · Usos: ${remUses}/${maxUsesForSw}) — Clic para desplegar en tu Base (2 min activa, 2 min enfriamiento individual)`

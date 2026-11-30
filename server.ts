@@ -223,8 +223,11 @@ import {
   BLESS2_SHIP_VISUAL_RADIUS,
   BLESS2_SPAWN_INTERVAL_MS,
   buildGalaxyPlayerRankings,
+  buildZoneClanRankings,
   calculateBaseDestructionBattleRankingPoints,
+  calculateBless2ClanRewardDispatches,
   calculateBless2RankingRewardDispatches,
+  recordClanMemberBattlePointsGain,
   getDestroyedBaseReconstructionStatus,
   getTestModeBotBehaviorProfile,
   rollInitialBasePurchaseKit,
@@ -357,6 +360,7 @@ import {
   normalizeAdminGameplayPricingConfig,
   getEffectiveSuperWeaponPricing,
   canActivateOrUseSuperWeapon,
+  getPlayerAtomicPlasmaAvailability,
   normalizePlayerMenuPreferences,
   PlayerMenuPreferences,
   SERVER_SIMULATION_TICK_INTERVAL_MS,
@@ -365,6 +369,16 @@ import {
   DEFAULT_RENDER_2D_MODE_ENABLED,
   DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
   DEFAULT_WEBSOCKET2_COMBAT_ENABLED,
+  DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED,
+  DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED,
+  DEFAULT_ARREGLO_DISPAROS_ENABLED,
+  setGlobalAdminShipCapacityLimits,
+  computeStaggeredAttackCooldownTimestamp,
+  processArregloDisparosFluidCombatBatch,
+  ANTI_ATOMIC_SHIELD_MAX_USES,
+  calculateAntiAtomicShieldReducedDamage,
+  canPlayerPurchaseAntiAtomicShield,
+  shouldAutoActivateAntiAtomicShieldOnAtomicPlasmaFire,
   coalesceAndDeduplicateCombatFXBatch,
   getCombatCommunicationAuditReport,
   isRealtimeCombatWebSocketAction,
@@ -1317,6 +1331,20 @@ function migrateAndNormalizeWorld(parsed: GalaxyWorldState): GalaxyWorldState {
       b.defenseBuildQueue = remainingDefQueue;
     }
 
+    b.crystalNode = syncCrystalNodeForBaseLevel(b.crystalNode, b.level);
+    if (b.ownerId && parsed.players && parsed.players[b.ownerId]) {
+      const ownerP = parsed.players[b.ownerId];
+      const hasUnfiredAtomic =
+        (Array.isArray(b.superWeapons) &&
+          b.superWeapons.some((w) => w.typeId === 'atomic_plasma')) ||
+        (b.activeSuperWeapon?.typeId === 'atomic_plasma' &&
+          (!b.activeSuperWeapon.atomicPlasmaState ||
+            b.activeSuperWeapon.atomicPlasmaState === 'ready_to_aim'));
+      if (hasUnfiredAtomic && !ownerP.lastAtomicPlasmaUsedAt) {
+        ownerP.lastAtomicPlasmaPurchasedAt = null;
+      }
+    }
+
     // Completar upgrade de nivel de Base (3 horas) si el tiempo ya se cumplió mientras el servidor estuvo apagado
     if (!b.isDestroyed && b.upgradeCompletesAt && loadNow >= b.upgradeCompletesAt) {
       b.level = Math.min(MAX_BASE_LEVEL, b.upgradeTargetLevel || b.level + 1);
@@ -1407,6 +1435,19 @@ function migrateAndNormalizeWorld(parsed: GalaxyWorldState): GalaxyWorldState {
     typeof activeAdminCfg.websocket2Enabled === 'boolean'
       ? activeAdminCfg.websocket2Enabled
       : DEFAULT_WEBSOCKET2_COMBAT_ENABLED;
+  parsed.mobileAdaptiveModeEnabled =
+    typeof activeAdminCfg.mobileAdaptiveModeEnabled === 'boolean'
+      ? activeAdminCfg.mobileAdaptiveModeEnabled
+      : DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED;
+  parsed.websocket3Enabled =
+    typeof activeAdminCfg.websocket3Enabled === 'boolean'
+      ? activeAdminCfg.websocket3Enabled
+      : DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED;
+  parsed.arregloDisparosEnabled =
+    typeof activeAdminCfg.arregloDisparosEnabled === 'boolean'
+      ? activeAdminCfg.arregloDisparosEnabled
+      : DEFAULT_ARREGLO_DISPAROS_ENABLED;
+  setGlobalAdminShipCapacityLimits(activeAdminCfg.gameplayPricing?.shipCapacityLimits);
   parsed.clans = reconcileClansAndSyncAlliances({
     clans: Array.isArray(parsed.clans) ? parsed.clans : [],
     players: parsed.players,
@@ -1471,6 +1512,19 @@ function loadOrCreateWorld(): GalaxyWorldState {
         typeof activeCfg.websocket2Enabled === 'boolean'
           ? activeCfg.websocket2Enabled
           : DEFAULT_WEBSOCKET2_COMBAT_ENABLED;
+      normalized.mobileAdaptiveModeEnabled =
+        typeof activeCfg.mobileAdaptiveModeEnabled === 'boolean'
+          ? activeCfg.mobileAdaptiveModeEnabled
+          : DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED;
+      normalized.websocket3Enabled =
+        typeof activeCfg.websocket3Enabled === 'boolean'
+          ? activeCfg.websocket3Enabled
+          : DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED;
+      normalized.arregloDisparosEnabled =
+        typeof activeCfg.arregloDisparosEnabled === 'boolean'
+          ? activeCfg.arregloDisparosEnabled
+          : DEFAULT_ARREGLO_DISPAROS_ENABLED;
+      setGlobalAdminShipCapacityLimits(normalized.gameplayPricing?.shipCapacityLimits);
       normalized.clans = reconcileClansAndSyncAlliances({
         clans: Array.isArray(normalized.clans) ? normalized.clans : [],
         players: normalized.players,
@@ -1518,6 +1572,19 @@ function loadOrCreateWorld(): GalaxyWorldState {
     typeof activeCfg.websocket2Enabled === 'boolean'
       ? activeCfg.websocket2Enabled
       : DEFAULT_WEBSOCKET2_COMBAT_ENABLED;
+  fresh.mobileAdaptiveModeEnabled =
+    typeof activeCfg.mobileAdaptiveModeEnabled === 'boolean'
+      ? activeCfg.mobileAdaptiveModeEnabled
+      : DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED;
+  fresh.websocket3Enabled =
+    typeof activeCfg.websocket3Enabled === 'boolean'
+      ? activeCfg.websocket3Enabled
+      : DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED;
+  fresh.arregloDisparosEnabled =
+    typeof activeCfg.arregloDisparosEnabled === 'boolean'
+      ? activeCfg.arregloDisparosEnabled
+      : DEFAULT_ARREGLO_DISPAROS_ENABLED;
+  setGlobalAdminShipCapacityLimits(fresh.gameplayPricing?.shipCapacityLimits);
   fresh.clans = reconcileClansAndSyncAlliances({
     clans: Array.isArray(fresh.clans) ? fresh.clans : [],
     players: fresh.players,
@@ -1603,7 +1670,12 @@ function saveWorldToDisk(targetWorld: GalaxyWorldState): void {
   worldDirty = true;
   targetWorld.lastSavedAt = Date.now();
   if (pendingAsyncFlushTimer) return;
-  const flushDelayMs = targetWorld.websocket2Enabled ? 1800 : 350;
+  const flushDelayMs =
+    targetWorld.websocket2Enabled ||
+    targetWorld.websocket3Enabled ||
+    targetWorld.arregloDisparosEnabled
+      ? 1800
+      : 350;
   pendingAsyncFlushTimer = setTimeout(() => {
     pendingAsyncFlushTimer = null;
     void flushWorldToDiskAsync(targetWorld);
@@ -2264,7 +2336,12 @@ function pushCombatFX(fx: Omit<CombatEventFX, 'id' | 'timestamp'>): void {
     id: `fx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     timestamp: Date.now(),
   });
-  const maxBuffer = world.websocket2Enabled ? 320 : 180;
+  const maxBuffer =
+    world.arregloDisparosEnabled || world.websocket3Enabled
+      ? 640
+      : world.websocket2Enabled
+      ? 320
+      : 180;
   if (world.recentCombatFX.length > maxBuffer) {
     world.recentCombatFX.splice(0, world.recentCombatFX.length - maxBuffer);
   }
@@ -2648,10 +2725,7 @@ function simulateWorldTick(dtSec: number): void {
     }
     const isBaseOwnerInAwayMode = isOwnerUnderAwayMode(b.ownerId, now);
 
-    // Slowly regenerate base hull when out of combat ONLY if the base is not destroyed and not in Away Mode hibernation
-    if (!b.isDestroyed && !isBaseOwnerInAwayMode && b.energy > 0 && b.energy < b.maxEnergy) {
-      b.energy = Math.min(b.maxEnergy, b.energy + 6 * dtSec);
-    }
+    // Eliminada la recuperación automática pasiva de vida de las bases (solo se reparan mediante Torre de Nanorreparación o reconstrucción)
     // Completar upgrade de nivel de la Base Estelar (2 horas) cuando se cumpla el temporizador
     if (!b.isDestroyed && !isBaseOwnerInAwayMode && b.upgradeCompletesAt && now >= b.upgradeCompletesAt) {
       b.level = Math.min(MAX_BASE_LEVEL, b.upgradeTargetLevel || b.level + 1);
@@ -3891,6 +3965,62 @@ function simulateWorldTick(dtSec: number): void {
               relatedBaseX: Math.round(bless2Ship.x),
               relatedBaseY: Math.round(bless2Ship.y),
             });
+          }
+        }
+
+        // Premiar a los Clanes en 1.º, 2.º y 3.er lugar del Ranking por Clanes de la Zona z (150, 100 y 50 Block)
+        // distribuidos automáticamente y equitativamente según la posición de cada miembro en el clan (incluyendo al creador)
+        const zoneClanRankings = buildZoneClanRankings({
+          clans: world.clans,
+          players: world.players,
+          bases: world.bases,
+          ships: world.ships,
+          zoneIdFilter: z,
+        });
+        const clanRewardPlan = calculateBless2ClanRewardDispatches(zoneClanRankings);
+        for (const clanAward of clanRewardPlan.clanAwards) {
+          const clanObj = Array.isArray(world.clans)
+            ? world.clans.find((c) => c.id === clanAward.clanId)
+            : null;
+          if (clanObj) {
+            clanObj.lastBless2Reward = {
+              rankPlace: clanAward.rankPlace,
+              clanRewardBlocks: clanAward.clanRewardBlocks,
+              awardedAt: now,
+              memberPayouts: clanAward.memberPayouts,
+            };
+            clanObj.totalBless2RewardsBlocks =
+              Math.max(0, Math.floor(Number(clanObj.totalBless2RewardsBlocks || 0))) +
+              clanAward.clanRewardBlocks;
+            clanObj.updatedAt = now;
+          }
+
+          for (const payout of clanAward.memberPayouts) {
+            const memberPlayer = world.players[payout.playerId];
+            if (!memberPlayer || payout.rewardBlocks <= 0) continue;
+            memberPlayer.blocks = Math.round(memberPlayer.blocks + payout.rewardBlocks);
+            sealPlayerAccountResources(memberPlayer, DATA_DIR);
+
+            if (!memberPlayer.id.startsWith('faction-')) {
+              const memberBase = memberPlayer.baseId
+                ? zoneBases.find((b) => b.id === memberPlayer.baseId) || null
+                : null;
+              pushGalaxyMessage({
+                recipientId: memberPlayer.id,
+                senderId: BLESS2_FACTION_OWNER_ID,
+                senderName: `Recompensa de Clanes ${BLESS2_SHIP_NAME} (Zona ${z})`,
+                subject: `🏆 ¡Clan "${clanAward.clanName}" #${clanAward.rankPlace} en Zona ${z}! Recibiste +${payout.rewardBlocks} BLOCK`,
+                body: `La nave ${BLESS2_SHIP_NAME} premió a tu Clan "${clanAward.clanName}" por ocupar el #${clanAward.rankPlace} lugar en el Ranking por Clanes de la Zona ${z} (${clanAward.totalClanPoints} pts totales: ${clanAward.postFormationBattlePointsSum} pts de Batalla + ${clanAward.destroyedUnitsRankBonusSum} pts Top 1-7 Destruidas) con +${clanAward.clanRewardBlocks} BLOCK para el clan. Por tu posición #${payout.positionInClan} dentro del clan (${payout.memberTotalPoints} pts), recibiste automáticamente +${payout.rewardBlocks} BLOCK.`,
+                category: 'bless_alert',
+                urgent: true,
+                read: false,
+                alertDismissed: false,
+                relatedBaseId: memberBase?.id,
+                relatedBaseName: memberBase?.name || clanAward.clanName,
+                relatedBaseX: Math.round(bless2Ship.x),
+                relatedBaseY: Math.round(bless2Ship.y),
+              });
+            }
           }
         }
 
@@ -6619,7 +6749,10 @@ function simulateWorldTick(dtSec: number): void {
         closestBasePt.dist <= spec.attackRange + 240;
 
       if (canFireAtShip && bestTargetShip) {
-        ship.lastAttackAt = now;
+        ship.lastAttackAt =
+          world.arregloDisparosEnabled || world.websocket3Enabled
+            ? computeStaggeredAttackCooldownTimestamp(ship.id, now, 180)
+            : now;
         bestTargetShip.lastUnderFireAt = now;
         bestTargetShip.lastAttackerShipId = ship.id;
         recordPvpCombatActivity(ship.ownerId, bestTargetShip.ownerId, now);
@@ -6754,7 +6887,10 @@ function simulateWorldTick(dtSec: number): void {
         });
       } else if (canFireAtBase && bestTargetBase) {
         const targetBase = bestTargetBase;
-        ship.lastAttackAt = now;
+        ship.lastAttackAt =
+          world.arregloDisparosEnabled || world.websocket3Enabled
+            ? computeStaggeredAttackCooldownTimestamp(ship.id, now, 180)
+            : now;
         recordPvpCombatActivity(ship.ownerId, targetBase.ownerId, now);
         const shipHitDamage = getDamageInflictedByPower(effectivePower);
         if (
@@ -7021,6 +7157,12 @@ function simulateWorldTick(dtSec: number): void {
               rankedAttacker.battleScore =
                 (typeof rankedAttacker.battleScore === 'number' ? rankedAttacker.battleScore : 0) +
                 award.awardedBattlePoints;
+              recordClanMemberBattlePointsGain({
+                clans: world.clans,
+                playerId: rankedAttacker.id,
+                awardedBattlePoints: award.awardedBattlePoints,
+                nowMs: now,
+              });
             }
           }
 
@@ -7618,10 +7760,45 @@ function simulateWorldTick(dtSec: number): void {
       }
     }
 
+    // Verificar y sincronizar Escudo anti atomic (`activeAntiAtomicShield`) en la base
+    if (base.activeAntiAtomicShield) {
+      if (base.isDestroyed || base.energy <= 0) {
+        base.activeAntiAtomicShield = null;
+        worldDirty = true;
+      } else {
+        // Si existe un disparo de Atomic Plasma activo en la zona (cargando, volando, expandiendo o desvaneciendo),
+        // el Escudo anti atomic dura todo el tiempo que dure existiendo el impacto del disparo de Atomic Plasma.
+        const activeAtomicBaseInZone = (basesByZone.get(baseZoneId) || []).find(
+          (ob) =>
+            !ob.isDestroyed &&
+            ob.activeSuperWeapon?.typeId === 'atomic_plasma' &&
+            (ob.activeSuperWeapon.atomicPlasmaState === 'charging' ||
+              ob.activeSuperWeapon.atomicPlasmaState === 'flying' ||
+              ob.activeSuperWeapon.atomicPlasmaState === 'expanding' ||
+              ob.activeSuperWeapon.atomicPlasmaState === 'fading')
+        );
+        if (activeAtomicBaseInZone) {
+          base.activeAntiAtomicShield.linkedAtomicShotBaseId = activeAtomicBaseInZone.id;
+          if (base.activeAntiAtomicShield.expiresAt < now + 1500) {
+            base.activeAntiAtomicShield.expiresAt = now + 1500;
+            worldDirty = true;
+          }
+        } else if (
+          base.activeAntiAtomicShield.linkedAtomicShotBaseId ||
+          now >= base.activeAntiAtomicShield.expiresAt
+        ) {
+          // El disparo e impacto de Atomic Plasma ya culminó o venció la activación manual sin disparo
+          base.activeAntiAtomicShield = null;
+          worldDirty = true;
+        }
+      }
+    }
+
     const sw = base.activeSuperWeapon;
     if (!sw) continue;
     if (base.isDestroyed || base.energy <= 0) {
       base.activeSuperWeapon = null;
+      base.activeAntiAtomicShield = null;
       worldDirty = true;
       continue;
     }
@@ -8229,7 +8406,7 @@ function simulateWorldTick(dtSec: number): void {
             otherBase.defenses = otherBase.defenses.filter((d) => d.energy > 0);
           }
 
-          // 2b. Casco de la Base Estelar enemiga
+          // 2b. Casco de la Base Estelar enemiga (si tiene Escudo anti atomic activo, disminuye en un 40% cada daño sufrido)
           const distBaseCenter = Math.hypot(otherBase.x - targetX, otherBase.y - targetY);
           if (distBaseCenter <= domeRadius + STAR_BASE_OUTER_RADIUS) {
             const lastTick = tickMap[`base:${otherBase.id}`] || 0;
@@ -8237,12 +8414,20 @@ function simulateWorldTick(dtSec: number): void {
               tickMap[`base:${otherBase.id}`] = now;
               recordPvpCombatActivity(shooterOwnerId, otherBase.ownerId, now);
               const effectiveDist = Math.max(0, distBaseCenter - STAR_BASE_OUTER_RADIUS * 0.5);
-              const dmg = getAtomicPlasmaEffectivePower({
+              const rawDmg = getAtomicPlasmaEffectivePower({
                 distanceFromImpact: effectiveDist,
                 currentDomeRadius: domeRadius,
                 level: sw.level,
                 isFadingOut,
               });
+              const hasActiveAntiAtomicShield = Boolean(
+                (otherBase.activeAntiAtomicShield && otherBase.activeAntiAtomicShield.expiresAt > now) ||
+                  otherBase.activeSuperWeapon?.typeId === 'anti_atomic_shield'
+              );
+              const dmg = calculateAntiAtomicShieldReducedDamage(
+                rawDmg,
+                hasActiveAntiAtomicShield
+              );
               otherBase.energy = Math.max(0, otherBase.energy - dmg);
               const updatedRaidLoot = recordBaseAttackHitPoint(
                 {
@@ -8260,6 +8445,7 @@ function simulateWorldTick(dtSec: number): void {
                 otherBase.isDestroyed = true;
                 otherBase.destroyedAt = now;
                 otherBase.activeSuperWeapon = null;
+                otherBase.activeAntiAtomicShield = null;
                 if (shooterPlayer) {
                   shooterPlayer.basesConquered = (shooterPlayer.basesConquered || 0) + 1;
                 }
@@ -8418,6 +8604,19 @@ function simulateWorldTick(dtSec: number): void {
             base.superWeapons = base.superWeapons.filter((w) => w.id !== sw.id);
           }
           base.activeSuperWeapon = null;
+          // Al culminar la existencia del impacto de Atomic Plasma, desactivar los Escudos anti atomic vinculados a este disparo
+          const zoneBasesOnFadeEnd = basesByZone.get(baseZoneId) || [];
+          for (const zb of zoneBasesOnFadeEnd) {
+            if (
+              zb.activeAntiAtomicShield &&
+              zb.activeAntiAtomicShield.linkedAtomicShotBaseId === base.id
+            ) {
+              zb.activeAntiAtomicShield = null;
+            }
+            if (zb.activeSuperWeapon?.typeId === 'anti_atomic_shield') {
+              zb.activeSuperWeapon = null;
+            }
+          }
         }
         worldDirty = true;
       }
@@ -8653,6 +8852,18 @@ async function startServer() {
         typeof world.websocket2Enabled === 'boolean'
           ? world.websocket2Enabled
           : DEFAULT_WEBSOCKET2_COMBAT_ENABLED,
+      mobileAdaptiveModeEnabled:
+        typeof world.mobileAdaptiveModeEnabled === 'boolean'
+          ? world.mobileAdaptiveModeEnabled
+          : DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED,
+      websocket3Enabled:
+        typeof world.websocket3Enabled === 'boolean'
+          ? world.websocket3Enabled
+          : DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED,
+      arregloDisparosEnabled:
+        typeof world.arregloDisparosEnabled === 'boolean'
+          ? world.arregloDisparosEnabled
+          : DEFAULT_ARREGLO_DISPAROS_ENABLED,
       clans: (world.clans || []).filter((c) => normalizeZoneId(c.zoneId, 1) === z),
       zoneSummaries: getCachedZoneSummaries(nowMs, false),
       universalRankings: getCachedUniversalRankings(nowMs, false),
@@ -8726,14 +8937,17 @@ async function startServer() {
     const bridgeSig = b.crystalBridge
       ? `${b.crystalBridge.level}:${Math.round(b.crystalBridge.energy)}:${b.crystalBridge.maxEnergy}:${b.crystalBridge.isDestroyed ? 1 : 0}:${b.crystalBridge.nanobotCount}:${b.crystalBridge.rebuiltAt || 0}`
       : '0';
-    return `${b.zoneId || 1}|${Math.round(b.x)}|${Math.round(b.y)}|${Math.round(b.crystalNode?.x || 0)}|${Math.round(b.crystalNode?.y || 0)}|${b.ownerId || ''}|${b.ownerName || ''}|${b.name}|${b.level}|${Math.round(b.energy)}|${b.maxEnergy}|${b.isDestroyed ? 1 : 0}|${b.destroyedAt || 0}|${b.rebuildCompletesAt || 0}|${b.clanRebuild50PaidByClanId || ''}:${b.clanRebuild50PaidAmountBlocks || 0}|${b.upgradeCompletesAt || 0}|${Math.round(b.storedCrystals)}|${Math.round(b.crystalNode?.remaining || 0)}|${b.crystalNode?.depletedAt || 0}|${b.truceUntil || 0}|${b.awayModeUntil || 0}|${b.flagId || ''}|${b.flagShowOnShips ? 1 : 0}|${b.shipBuildQueue?.length || 0}|${b.defenseBuildQueue?.length || 0}|${b.superWeaponCooldownUntil || 0}|${b.galacticJumps || 0}|${b.reservedForWaitlistPlayerId || ''}|${b.reservedForWaitlistExpiresAt || 0}|${autoSwSig}|${bridgeSig}|${defSig}|${storedSw}|${activeSw}`;
+    const antiAtomicSig = b.activeAntiAtomicShield
+      ? `${b.activeAntiAtomicShield.id}:${b.activeAntiAtomicShield.remainingUses}:${b.activeAntiAtomicShield.expiresAt}:${b.activeAntiAtomicShield.linkedAtomicShotBaseId || ''}`
+      : '0';
+    return `${b.zoneId || 1}|${Math.round(b.x)}|${Math.round(b.y)}|${Math.round(b.crystalNode?.x || 0)}|${Math.round(b.crystalNode?.y || 0)}|${b.ownerId || ''}|${b.ownerName || ''}|${b.name}|${b.level}|${Math.round(b.energy)}|${b.maxEnergy}|${b.isDestroyed ? 1 : 0}|${b.destroyedAt || 0}|${b.rebuildCompletesAt || 0}|${b.clanRebuild50PaidByClanId || ''}:${b.clanRebuild50PaidAmountBlocks || 0}|${b.upgradeCompletesAt || 0}|${Math.round(b.storedCrystals)}|${Math.round(b.crystalNode?.remaining || 0)}|${b.crystalNode?.depletedAt || 0}|${b.truceUntil || 0}|${b.awayModeUntil || 0}|${b.flagId || ''}|${b.flagShowOnShips ? 1 : 0}|${b.shipBuildQueue?.length || 0}|${b.defenseBuildQueue?.length || 0}|${b.superWeaponCooldownUntil || 0}|${b.galacticJumps || 0}|${b.reservedForWaitlistPlayerId || ''}|${b.reservedForWaitlistExpiresAt || 0}|${autoSwSig}|${bridgeSig}|${defSig}|${storedSw}|${activeSw}|${antiAtomicSig}`;
   }
 
   function getPlayerBroadcastSignature(p: PlayerAccount): string {
     const schedSig = p.awayModeScheduled
       ? `${p.awayModeScheduled.mode}:${p.awayModeScheduled.paidHours}:${p.awayModeScheduled.activateAt}`
       : '';
-    return `${p.username}|${Math.round(p.blocks)}|${Math.round(p.crystals)}|${p.baseId || ''}|${p.zoneId || 1}|${p.clanId || ''}:${p.hasClanPermit ? 1 : 0}:${p.authorizesClanBaseRestore ? 1 : 0}|${p.kills}|${p.destroyedUnitsCount || p.kills}|${p.basesConquered}|${p.battleScore || 0}|${p.truceUntil || 0}|${p.truceBroken ? 1 : 0}|${p.awayModeUntil || 0}|${p.awayModeFreeRemainingMs ?? AWAY_MODE_FREE_DAILY_DURATION_MS}|${p.awayModeFreePausesUsedToday || 0}|${p.lastPvpCombatAt || 0}|${schedSig}|${p.isOnline ? 1 : 0}|${p.autoReturnIdleShips ? 1 : 0}|${p.mainMenuPurchasedBlocks || 0}|${p.mainMenuPurchaseRateBlocksPerToken || 200}|${p.lastAtomicPlasmaPurchasedAt || 0}|${p.galacticJumps || 0}|${(p.unlockedCruiserPowers || []).join(',')}|${(p.alliedPlayerIds || []).join(',')}|${(p.declaredWarOnIds || []).join(',')}|${(p.pendingAllianceRequestsFrom || []).join(',')}|${p.emptyAccountWarningSent ? 1 : 0}|${p.menuPreferences?.updatedAt || 0}`;
+    return `${p.username}|${Math.round(p.blocks)}|${Math.round(p.crystals)}|${p.baseId || ''}|${p.zoneId || 1}|${p.clanId || ''}:${p.hasClanPermit ? 1 : 0}:${p.authorizesClanBaseRestore ? 1 : 0}|${p.kills}|${p.destroyedUnitsCount || p.kills}|${p.basesConquered}|${p.battleScore || 0}|${p.truceUntil || 0}|${p.truceBroken ? 1 : 0}|${p.awayModeUntil || 0}|${p.awayModeFreeRemainingMs ?? AWAY_MODE_FREE_DAILY_DURATION_MS}|${p.awayModeFreePausesUsedToday || 0}|${p.lastPvpCombatAt || 0}|${schedSig}|${p.isOnline ? 1 : 0}|${p.autoReturnIdleShips ? 1 : 0}|${p.mainMenuPurchasedBlocks || 0}|${p.mainMenuPurchaseRateBlocksPerToken || 200}|${p.lastAtomicPlasmaUsedAt || p.lastAtomicPlasmaPurchasedAt || 0}|${p.galacticJumps || 0}|${(p.unlockedCruiserPowers || []).join(',')}|${(p.alliedPlayerIds || []).join(',')}|${(p.declaredWarOnIds || []).join(',')}|${(p.pendingAllianceRequestsFrom || []).join(',')}|${p.emptyAccountWarningSent ? 1 : 0}|${p.menuPreferences?.updatedAt || 0}`;
   }
 
   function getMessagesBroadcastSignature(msgs: GalaxyMessage[] | undefined): string {
@@ -8810,9 +9024,11 @@ async function startServer() {
     for (const [k, p] of Object.entries(world.players)) {
       lastBroadcastPlayerSig.set(k, getPlayerBroadcastSignature(p));
     }
-    broadcastedCombatFxIds.clear();
-    for (let i = 0; i < world.recentCombatFX.length; i++) {
-      broadcastedCombatFxIds.add(world.recentCombatFX[i].id);
+    if (!world.arregloDisparosEnabled && !world.websocket3Enabled) {
+      broadcastedCombatFxIds.clear();
+      for (let i = 0; i < world.recentCombatFX.length; i++) {
+        broadcastedCombatFxIds.add(world.recentCombatFX[i].id);
+      }
     }
     lastBroadcastHistorySigByZone.clear();
     lastBroadcastMessagesSigByZone.clear();
@@ -8971,7 +9187,16 @@ async function startServer() {
         }
       }
     }
-    if (world.websocket2Enabled && deltaCombatFX.length > 1) {
+    if (
+      (world.arregloDisparosEnabled || world.websocket3Enabled) &&
+      deltaCombatFX.length > 0
+    ) {
+      deltaCombatFX = processArregloDisparosFluidCombatBatch(deltaCombatFX, {
+        nowMs,
+        maxAgeMs: 1400,
+        maxBatchSize: 360,
+      });
+    } else if (world.websocket2Enabled && deltaCombatFX.length > 1) {
       deltaCombatFX = coalesceAndDeduplicateCombatFXBatch(deltaCombatFX, {
         maxShotsPerTick: 96,
         cellSize: 120,
@@ -9100,6 +9325,18 @@ async function startServer() {
               typeof world.websocket2Enabled === 'boolean'
                 ? world.websocket2Enabled
                 : DEFAULT_WEBSOCKET2_COMBAT_ENABLED,
+            mobileAdaptiveModeEnabled:
+              typeof world.mobileAdaptiveModeEnabled === 'boolean'
+                ? world.mobileAdaptiveModeEnabled
+                : DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED,
+            websocket3Enabled:
+              typeof world.websocket3Enabled === 'boolean'
+                ? world.websocket3Enabled
+                : DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED,
+            arregloDisparosEnabled:
+              typeof world.arregloDisparosEnabled === 'boolean'
+                ? world.arregloDisparosEnabled
+                : DEFAULT_ARREGLO_DISPAROS_ENABLED,
             zoneActivationOverrides: normalizeAdminZoneActivationOverrides(
               world.zoneActivationOverrides
             ),
@@ -9116,7 +9353,9 @@ async function startServer() {
 
   function broadcastStateSnapshot(immediateActionSync = false) {
     const now = Date.now();
-    world.recentCombatFX = world.recentCombatFX.filter((fx) => now - fx.timestamp <= 2600);
+    const maxFxRetentionMs =
+      world.arregloDisparosEnabled || world.websocket3Enabled ? 1200 : 2600;
+    world.recentCombatFX = world.recentCombatFX.filter((fx) => now - fx.timestamp <= maxFxRetentionMs);
 
     const hasActiveWsClients = clients.size > 0;
     const hasActiveSseClients = sseClients.size > 0;
@@ -10644,6 +10883,9 @@ async function startServer() {
         render2DModeEnabled,
         performanceMonitorEnabled,
         websocket2Enabled,
+        mobileAdaptiveModeEnabled,
+        websocket3Enabled,
+        arregloDisparosEnabled,
         zoneActivationOverrides,
         setZoneActivationOverride,
         gameplayPricing,
@@ -10689,6 +10931,12 @@ async function startServer() {
           typeof performanceMonitorEnabled === 'boolean' ? performanceMonitorEnabled : undefined,
         websocket2Enabled:
           typeof websocket2Enabled === 'boolean' ? websocket2Enabled : undefined,
+        mobileAdaptiveModeEnabled:
+          typeof mobileAdaptiveModeEnabled === 'boolean' ? mobileAdaptiveModeEnabled : undefined,
+        websocket3Enabled:
+          typeof websocket3Enabled === 'boolean' ? websocket3Enabled : undefined,
+        arregloDisparosEnabled:
+          typeof arregloDisparosEnabled === 'boolean' ? arregloDisparosEnabled : undefined,
         zoneActivationOverrides:
           zoneActivationOverrides && typeof zoneActivationOverrides === 'object'
             ? zoneActivationOverrides
@@ -10762,12 +11010,33 @@ async function startServer() {
           : DEFAULT_WEBSOCKET2_COMBAT_ENABLED;
       const websocket2Changed = Boolean(world.websocket2Enabled) !== nextWebsocket2Enabled;
       world.websocket2Enabled = nextWebsocket2Enabled;
+      const nextMobileAdaptiveMode =
+        typeof updated.config?.mobileAdaptiveModeEnabled === 'boolean'
+          ? updated.config.mobileAdaptiveModeEnabled
+          : DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED;
+      const mobileAdaptiveModeChanged =
+        Boolean(world.mobileAdaptiveModeEnabled) !== nextMobileAdaptiveMode;
+      world.mobileAdaptiveModeEnabled = nextMobileAdaptiveMode;
+      const nextWebsocket3Enabled =
+        typeof updated.config?.websocket3Enabled === 'boolean'
+          ? updated.config.websocket3Enabled
+          : DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED;
+      const websocket3Changed = Boolean(world.websocket3Enabled) !== nextWebsocket3Enabled;
+      world.websocket3Enabled = nextWebsocket3Enabled;
+      const nextArregloDisparosEnabled =
+        typeof updated.config?.arregloDisparosEnabled === 'boolean'
+          ? updated.config.arregloDisparosEnabled
+          : DEFAULT_ARREGLO_DISPAROS_ENABLED;
+      const arregloDisparosChanged =
+        Boolean(world.arregloDisparosEnabled) !== nextArregloDisparosEnabled;
+      world.arregloDisparosEnabled = nextArregloDisparosEnabled;
       world.zoneActivationOverrides = normalizeAdminZoneActivationOverrides(
         updated.config?.zoneActivationOverrides
       );
       world.gameplayPricing = normalizeAdminGameplayPricingConfig(
         updated.config?.gameplayPricing
       );
+      setGlobalAdminShipCapacityLimits(world.gameplayPricing?.shipCapacityLimits);
       getCachedZoneSummaries(Date.now(), true);
       // Sincronizar en vivo los bots del Modo Prueba en todas las bases libres
       const botsChanged = syncTestModeBotsOnWorld(
@@ -10785,6 +11054,9 @@ async function startServer() {
         render2DModeChanged ||
         performanceMonitorChanged ||
         websocket2Changed ||
+        mobileAdaptiveModeChanged ||
+        websocket3Changed ||
+        arregloDisparosChanged ||
         typeof zoneActivationOverrides !== 'undefined' ||
         typeof setZoneActivationOverride !== 'undefined' ||
         typeof gameplayPricing !== 'undefined'
@@ -15666,7 +15938,11 @@ async function startServer() {
             baseLevel: base.level,
             currentStoredSuperWeaponsCount: base.superWeapons.length,
             typeId,
+            lastAtomicPlasmaUsedAt: player.lastAtomicPlasmaUsedAt,
             lastAtomicPlasmaPurchasedAt: player.lastAtomicPlasmaPurchasedAt,
+            storedSuperWeapons: base.superWeapons,
+            activeSuperWeapon: base.activeSuperWeapon,
+            activeAntiAtomicShield: base.activeAntiAtomicShield,
             nowMs: nowTs,
             customPricing: swPricing,
           });
@@ -15697,9 +15973,15 @@ async function startServer() {
           sealPlayerAccountResources(player, DATA_DIR);
 
           const weaponMaxUses =
-            spec.id === 'atomic_plasma' ? ATOMIC_PLASMA_MAX_USES : SUPER_WEAPON_MAX_USES;
+            spec.id === 'atomic_plasma'
+              ? ATOMIC_PLASMA_MAX_USES
+              : spec.id === 'anti_atomic_shield'
+              ? ANTI_ATOMIC_SHIELD_MAX_USES
+              : SUPER_WEAPON_MAX_USES;
           if (spec.id === 'atomic_plasma') {
-            player.lastAtomicPlasmaPurchasedAt = nowTs;
+            // El enfriamiento individual por jugador inicia cuando el usuario la usa (fire_atomic_plasma)
+            player.lastAtomicPlasmaUsedAt = null;
+            player.lastAtomicPlasmaPurchasedAt = null;
           }
 
           base.superWeapons.push({
@@ -15721,7 +16003,9 @@ async function startServer() {
             ok: true,
             message:
               spec.id === 'atomic_plasma'
-                ? `☢️ ATOMIC PLASMA (Nv. 1 · 1 solo uso) adquirida y acoplada a tu base (${base.superWeapons.length}/${MAX_BASE_SUPER_WEAPONS}). Para dispararla necesitarás mínimo ${atomicMinCrystals.toLocaleString()} Crystal (consumirá el ${atomicConsumePct}% al cargar). Podrás volver a comprarla tras 5 días.`
+                ? `☢️ ATOMIC PLASMA (Nv. 1 · 1 solo uso) adquirida y acoplada a tu base (${base.superWeapons.length}/${MAX_BASE_SUPER_WEAPONS}). Para dispararla necesitarás mínimo ${atomicMinCrystals.toLocaleString()} Crystal (consumirá el ${atomicConsumePct}% al cargar). Cuando la uses, volverá a estar disponible para ti tras 5 días (independiente por jugador).`
+                : spec.id === 'anti_atomic_shield'
+                ? `🛡️ ESCUDO ANTI ATOMIC (${ANTI_ATOMIC_SHIELD_MAX_USES}/${ANTI_ATOMIC_SHIELD_MAX_USES} activaciones · -40% daño de Atomic Plasma) adquirido para tu base (${base.superWeapons.length}/${MAX_BASE_SUPER_WEAPONS}). Puede activarse manualmente o automáticamente cuando se dispare un Atomic Plasma. No podrás comprar otro hasta culminar las ${ANTI_ATOMIC_SHIELD_MAX_USES} activaciones.`
                 : `${spec.name} (Nv. 1 · ${weaponMaxUses}/${weaponMaxUses} usos) adquirida y acoplada al arsenal de Super Armas de tu base (${base.superWeapons.length}/${MAX_BASE_SUPER_WEAPONS}).`,
           });
           return;
@@ -15822,13 +16106,6 @@ async function startServer() {
             return;
           }
 
-          if (base.activeSuperWeapon) {
-            res.status(400).json({
-              error: 'Solo puede haber 1 Super Arma visible y actuando a la vez en tu base.',
-            });
-            return;
-          }
-
           const nowTs = Date.now();
 
           if (!Array.isArray(base.superWeapons) || base.superWeapons.length === 0) {
@@ -15870,11 +16147,25 @@ async function startServer() {
           const chosen = base.superWeapons[swIdx];
           const spec = SUPER_WEAPON_CATALOG[chosen.typeId];
 
+          if (chosen.typeId === 'anti_atomic_shield') {
+            if (base.activeAntiAtomicShield && base.activeAntiAtomicShield.expiresAt > nowTs) {
+              res.status(400).json({
+                error: 'El Escudo anti atomic ya se encuentra activo recubriendo tu base.',
+              });
+              return;
+            }
+          } else if (base.activeSuperWeapon) {
+            res.status(400).json({
+              error: 'Solo puede haber 1 Super Arma visible y actuando a la vez en tu base.',
+            });
+            return;
+          }
+
           // Enfriamiento individual en cada Super Arma: si esta se usó, dura 2 minutos para volver a usar; las demás si están hábiles se pueden usar
-          const individualCooldownRemMs = getSuperWeaponCooldownRemainingMs(
-            chosen.cooldownUntil,
-            nowTs
-          );
+          const individualCooldownRemMs =
+            chosen.typeId === 'anti_atomic_shield'
+              ? 0
+              : getSuperWeaponCooldownRemainingMs(chosen.cooldownUntil, nowTs);
           if (individualCooldownRemMs > 0) {
             const remSec = Math.ceil(individualCooldownRemMs / 1000);
             res.status(400).json({
@@ -15964,6 +16255,52 @@ async function startServer() {
             res.json({
               ok: true,
               message: `¡ATOMIC PLASMA (Nv. ${chosen.level}) desplegada en tu base! Haz clic sobre el cañón o el botón de apuntar para activar la mira roja lumínica (o desactívala si decides no disparar). Se ha emitido alerta de emergencia a tus enemigos.`,
+            });
+            return;
+          }
+
+          if (chosen.typeId === 'anti_atomic_shield') {
+            const prevShieldUses =
+              typeof chosen.remainingUses === 'number' && Number.isFinite(chosen.remainingUses)
+                ? chosen.remainingUses
+                : ANTI_ATOMIC_SHIELD_MAX_USES;
+            const nextShieldUses = Math.max(0, prevShieldUses - 1);
+            chosen.remainingUses = nextShieldUses;
+            chosen.maxUses = ANTI_ATOMIC_SHIELD_MAX_USES;
+            chosen.cooldownUntil = null;
+
+            if (nextShieldUses <= 0) {
+              base.superWeapons.splice(swIdx, 1);
+            }
+
+            const baseZoneId = getBaseZoneId(base);
+            const activeAtomicBaseInZone = world.bases.find(
+              (ob) =>
+                !ob.isDestroyed &&
+                getBaseZoneId(ob) === baseZoneId &&
+                ob.activeSuperWeapon?.typeId === 'atomic_plasma' &&
+                (ob.activeSuperWeapon.atomicPlasmaState === 'charging' ||
+                  ob.activeSuperWeapon.atomicPlasmaState === 'flying' ||
+                  ob.activeSuperWeapon.atomicPlasmaState === 'expanding' ||
+                  ob.activeSuperWeapon.atomicPlasmaState === 'fading')
+            );
+
+            base.activeAntiAtomicShield = {
+              id: chosen.id,
+              level: chosen.level,
+              activatedAt: nowTs,
+              expiresAt: nowTs + SUPER_WEAPON_ACTIVE_DURATION_MS,
+              remainingUses: nextShieldUses,
+              maxUses: ANTI_ATOMIC_SHIELD_MAX_USES,
+              autoTriggeredByAtomicShot: false,
+              linkedAtomicShotBaseId: activeAtomicBaseInZone?.id || null,
+            };
+
+            saveWorldToDisk(world);
+            broadcastStateSnapshot(true);
+            res.json({
+              ok: true,
+              message: `🛡️ ¡Escudo anti atomic activado! El escudo de plasma verde y transparente recubre tu base y disminuye en un 40% cada daño sufrido por disparos de Atomic Plasma durante todo el tiempo que dure el impacto. Activaciones restantes: ${nextShieldUses}/${ANTI_ATOMIC_SHIELD_MAX_USES}.`,
             });
             return;
           }
@@ -16097,6 +16434,21 @@ async function startServer() {
             return;
           }
 
+          const nowTs = Date.now();
+          const playerAtomicAvailability = getPlayerAtomicPlasmaAvailability({
+            lastAtomicPlasmaUsedAt: player.lastAtomicPlasmaUsedAt,
+            lastAtomicPlasmaPurchasedAt: player.lastAtomicPlasmaPurchasedAt,
+            nowMs: nowTs,
+          });
+          if (!playerAtomicAvailability.available) {
+            res.status(400).json({
+              error:
+                playerAtomicAvailability.reason ||
+                'Atomic Plasma aún está en tiempo de espera para tu jugador.',
+            });
+            return;
+          }
+
           // Requisito de disparo: mínimo configurado (por defecto 50,000 Crystal); al cargar consume el porcentaje configurado (por defecto 80%) + consumo adicional si fue configurado
           const atomicPricing = getEffectiveSuperWeaponPricing(
             'atomic_plasma',
@@ -16136,9 +16488,12 @@ async function startServer() {
           const clampedAtomicTarget = clampPointToZoneBounds(rawTargetX, rawTargetY, baseZoneId, 0);
           const targetX = Math.round(clampedAtomicTarget.x);
           const targetY = Math.round(clampedAtomicTarget.y);
-          const nowTs = Date.now();
           breakPlayerTruceField(player);
           breakPlayerAwayModeOnAttack(player, nowTs);
+
+          // Cuando el usuario usa Atomic Plasma, inicia el tiempo configurado (5 días) independiente para este jugador
+          player.lastAtomicPlasmaUsedAt = nowTs;
+          player.lastAtomicPlasmaPurchasedAt = nowTs;
 
           const mountDist = STAR_BASE_OUTER_RADIUS * 0.76;
           const swX = base.x + Math.cos(sw.mountAngleRad) * mountDist;
@@ -16227,6 +16582,57 @@ async function startServer() {
                 relatedBaseY: targetY,
                 timestampOverride: nowTs,
               });
+            }
+          }
+
+          // Activación automática garantizada del Escudo anti atomic:
+          // Si una base de la zona tiene habilitada la opción automática de lanzar Super Armas (`autoSuperWeaponConfig.enabled`),
+          // su Escudo anti atomic SÍ O SÍ se activa desde el momento en que es disparado el Atomic Plasma y dura todo el tiempo que dure existiendo el impacto.
+          for (const candidateBase of world.bases) {
+            if (!candidateBase || candidateBase.id === base.id || candidateBase.isDestroyed) continue;
+            if (getBaseZoneId(candidateBase) !== baseZoneId) continue;
+            const isShieldAlreadyActive = Boolean(
+              candidateBase.activeAntiAtomicShield &&
+                candidateBase.activeAntiAtomicShield.expiresAt > nowTs
+            );
+            if (isShieldAlreadyActive && candidateBase.activeAntiAtomicShield) {
+              candidateBase.activeAntiAtomicShield.linkedAtomicShotBaseId = base.id;
+              continue;
+            }
+            const autoShieldDecision = shouldAutoActivateAntiAtomicShieldOnAtomicPlasmaFire({
+              autoSuperWeaponConfig: candidateBase.autoSuperWeaponConfig,
+              storedSuperWeapons: candidateBase.superWeapons,
+              isBaseDestroyed: candidateBase.isDestroyed,
+              isShieldAlreadyActive,
+            });
+            if (autoShieldDecision.shouldActivate && autoShieldDecision.shieldWeaponId && Array.isArray(candidateBase.superWeapons)) {
+              const shieldIdx = candidateBase.superWeapons.findIndex(
+                (w) => w.id === autoShieldDecision.shieldWeaponId
+              );
+              if (shieldIdx >= 0) {
+                const shieldItem = candidateBase.superWeapons[shieldIdx];
+                const prevUses =
+                  typeof shieldItem.remainingUses === 'number' && Number.isFinite(shieldItem.remainingUses)
+                    ? shieldItem.remainingUses
+                    : ANTI_ATOMIC_SHIELD_MAX_USES;
+                const nextUses = Math.max(0, prevUses - 1);
+                shieldItem.remainingUses = nextUses;
+                shieldItem.maxUses = ANTI_ATOMIC_SHIELD_MAX_USES;
+                shieldItem.cooldownUntil = null;
+                if (nextUses <= 0) {
+                  candidateBase.superWeapons.splice(shieldIdx, 1);
+                }
+                candidateBase.activeAntiAtomicShield = {
+                  id: shieldItem.id,
+                  level: shieldItem.level || 1,
+                  activatedAt: nowTs,
+                  expiresAt: nowTs + SUPER_WEAPON_ACTIVE_DURATION_MS,
+                  remainingUses: nextUses,
+                  maxUses: ANTI_ATOMIC_SHIELD_MAX_USES,
+                  autoTriggeredByAtomicShot: true,
+                  linkedAtomicShotBaseId: base.id,
+                };
+              }
             }
           }
 
@@ -17103,6 +17509,7 @@ async function startServer() {
           player.hasClanPermit = false;
 
           const now = Date.now();
+          const creatorBattleScore = Math.max(0, Math.floor(Number(player.battleScore || 0)));
           const newClan: GalaxyClan = {
             id: `clan-z${playerZoneId}-${now}-${Math.random().toString(36).slice(2, 6)}`,
             name: validation.cleanName,
@@ -17111,6 +17518,9 @@ async function startServer() {
             ownerName: player.username,
             memberIds: [player.id],
             memberRestoreAuthorizations: { [player.id]: true },
+            memberBaselineBattleScores: { [player.id]: creatorBattleScore },
+            memberEarnedBattlePoints: { [player.id]: 0 },
+            accumulatedBattlePoints: 0,
             pendingJoinRequestPlayerIds: [],
             pendingInvitePlayerIds: [],
             createdAt: now,
@@ -17391,6 +17801,14 @@ async function startServer() {
             ...(clan.memberRestoreAuthorizations || {}),
             [requester.id]: true,
           };
+          clan.memberBaselineBattleScores = {
+            ...(clan.memberBaselineBattleScores || {}),
+            [requester.id]: Math.max(0, Math.floor(Number(requester.battleScore || 0))),
+          };
+          clan.memberEarnedBattlePoints = {
+            ...(clan.memberEarnedBattlePoints || {}),
+            [requester.id]: Math.max(0, Math.floor(Number(clan.memberEarnedBattlePoints?.[requester.id] || 0))),
+          };
           clan.pendingInvitePlayerIds = (clan.pendingInvitePlayerIds || []).filter((id) => id !== requester.id);
 
           // Limpiar solicitudes del nuevo integrante en otros clanes
@@ -17493,6 +17911,14 @@ async function startServer() {
           clan.memberRestoreAuthorizations = {
             ...(clan.memberRestoreAuthorizations || {}),
             [player.id]: true,
+          };
+          clan.memberBaselineBattleScores = {
+            ...(clan.memberBaselineBattleScores || {}),
+            [player.id]: Math.max(0, Math.floor(Number(player.battleScore || 0))),
+          };
+          clan.memberEarnedBattlePoints = {
+            ...(clan.memberEarnedBattlePoints || {}),
+            [player.id]: Math.max(0, Math.floor(Number(clan.memberEarnedBattlePoints?.[player.id] || 0))),
           };
 
           for (const otherClan of allClans) {

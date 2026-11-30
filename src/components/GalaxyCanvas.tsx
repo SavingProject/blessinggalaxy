@@ -70,6 +70,7 @@ import {
   WEAPON_SHOT_FLIGHT_DURATION_MS,
 } from './render25DModels';
 import { drawCountryFlagOnCanvas } from '../game/flags';
+import { getSharedWebsocket3Coordinator } from '../game/websocket3Workers';
 
 export interface CameraRig {
   x: number;
@@ -983,6 +984,88 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
       propsRef.current.onZoomChange(nextZoom);
     };
 
+    let touchPinchStartDist = 0;
+    let touchPinchStartZoom = 0.25;
+    let isSingleTouchActive = false;
+
+    const handleTouchStart = (e: TouchEvent) => {
+      if (!worldRef.current?.mobileAdaptiveModeEnabled) return;
+      if (e.touches.length === 1) {
+        const t = e.touches[0];
+        isSingleTouchActive = true;
+        touchPinchStartDist = 0;
+        const rect = canvas.getBoundingClientRect();
+        mouseScreenX = t.clientX - rect.left;
+        mouseScreenY = t.clientY - rect.top;
+        hasMouseInCanvas = true;
+        isDragging = true;
+        dragMoved = false;
+        dragStartX = t.clientX;
+        dragStartY = t.clientY;
+        dragCurrentX = t.clientX;
+        dragCurrentY = t.clientY;
+        const isTargetingModeActive =
+          propsRef.current.commandMode !== null ||
+          propsRef.current.defensePlacementMode !== null ||
+          Boolean(propsRef.current.atomicPlasmaAimingMode);
+        dragMode = isTargetingModeActive ? 'box' : 'pan';
+      } else if (e.touches.length === 2) {
+        e.preventDefault();
+        isSingleTouchActive = false;
+        isDragging = false;
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        touchPinchStartDist = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+        touchPinchStartZoom = cameraRef.current.targetZoom;
+      }
+    };
+
+    const handleTouchMove = (e: TouchEvent) => {
+      if (!worldRef.current?.mobileAdaptiveModeEnabled) return;
+      if (e.touches.length === 2 && touchPinchStartDist > 0) {
+        e.preventDefault();
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const dist = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+        const ratio = dist / touchPinchStartDist;
+        const nextZoom = clampCameraZoom(touchPinchStartZoom * ratio);
+        const cam = cameraRef.current;
+        cam.targetZoom = nextZoom;
+        cam.zoom = nextZoom;
+        propsRef.current.onZoomChange(nextZoom);
+        return;
+      }
+      if (e.touches.length === 1 && isSingleTouchActive) {
+        e.preventDefault();
+        const t = e.touches[0];
+        handleMouseMove({
+          clientX: t.clientX,
+          clientY: t.clientY,
+          button: 0,
+        } as unknown as MouseEvent);
+      }
+    };
+
+    const handleTouchEnd = (e: TouchEvent) => {
+      if (!worldRef.current?.mobileAdaptiveModeEnabled) return;
+      if (isSingleTouchActive && e.changedTouches.length > 0) {
+        const t = e.changedTouches[0];
+        isSingleTouchActive = false;
+        if (!dragMoved) {
+          dragMode = 'box';
+        }
+        handleMouseUp({
+          clientX: t.clientX,
+          clientY: t.clientY,
+          button: 0,
+          shiftKey: false,
+        } as unknown as MouseEvent);
+      }
+      if (e.touches.length < 2) {
+        touchPinchStartDist = 0;
+      }
+    };
+
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
     window.addEventListener('blur', handleBlur);
@@ -992,6 +1075,9 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
     canvas.addEventListener('dblclick', handleDoubleClick);
     canvas.addEventListener('contextmenu', handleContextMenu);
     canvas.addEventListener('wheel', handleWheel, { passive: false });
+    canvas.addEventListener('touchstart', handleTouchStart, { passive: false });
+    canvas.addEventListener('touchmove', handleTouchMove, { passive: false });
+    canvas.addEventListener('touchend', handleTouchEnd);
 
     let lastTime = performance.now();
     let animId = 0;
@@ -1330,8 +1416,10 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
           movingShipsCount;
 
         // Process newly arrived Combat FX into +30% enhanced particles & distance-attenuated context-specific sounds
-        // Con Websocket2 activo, aplicamos cola controlada de efectos por frame para que combates masivos no pausen el hilo de renderizado
-        const ws2CombatActive = Boolean(world.websocket2Enabled);
+        // Con Websocket2, Websocket3 o Arreglo Disparos activo, aplicamos cola fluida de efectos por frame para que combates masivos no pausen el hilo de renderizado
+        const ws2CombatActive = Boolean(
+          world.websocket2Enabled || world.websocket3Enabled || world.arregloDisparosEnabled
+        );
         let ws2NewShotSoundsThisFrame = 0;
         let ws2NewExplosionSoundsThisFrame = 0;
         let ws2ParticleBurstsThisFrame = 0;
@@ -2768,7 +2856,29 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         for (const fx of world.recentCombatFX) {
           const clientStart = fxClientStartMap.get(fx.id) ?? nowMs;
           const elapsedOnClient = Math.max(0, nowMs - clientStart);
+          if ((world.arregloDisparosEnabled || world.websocket3Enabled) && elapsedOnClient > 1100) {
+            continue;
+          }
           draw25DCombatFX(ctx, fx, fx.timestamp + elapsedOnClient);
+        }
+
+        // Si websocket3 está activo, sincronizar Worker 2 (Simulación) y Worker 3 (OffscreenCanvas)
+        if (world.websocket3Enabled) {
+          const ws3Out = getSharedWebsocket3Coordinator().stepFrame({
+            dtSec: dt,
+            nowMs: Date.now(),
+            camX: cam.x,
+            camY: cam.y,
+            zoom: renderZoom,
+            canvasWidth: width,
+            canvasHeight: height,
+          });
+          if (ws3Out.offscreenBitmap) {
+            ctx.save();
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.drawImage(ws3Out.offscreenBitmap, 0, 0, width, height);
+            ctx.restore();
+          }
         }
 
         // Update & Render Pooled Particles
@@ -3026,6 +3136,9 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
       canvas.removeEventListener('dblclick', handleDoubleClick);
       canvas.removeEventListener('contextmenu', handleContextMenu);
       canvas.removeEventListener('wheel', handleWheel);
+      canvas.removeEventListener('touchstart', handleTouchStart);
+      canvas.removeEventListener('touchmove', handleTouchMove);
+      canvas.removeEventListener('touchend', handleTouchEnd);
     };
   }, [cameraRef, worldRef]);
 

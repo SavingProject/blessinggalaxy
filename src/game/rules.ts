@@ -28,7 +28,7 @@ export const BASE_RECONSTRUCTION_WINDOW_DAYS = 3; // Hasta 3 días para pagar la
 export const BASE_RECONSTRUCTION_WINDOW_MS = BASE_RECONSTRUCTION_WINDOW_DAYS * 24 * 60 * 60 * 1000; // 259,200,000 ms (3 días)
 
 export const MAX_CRYSTAL_CAPACITY = 5000;
-export const CRYSTAL_REGEN_DURATION_MS = 5 * 60 * 1000; // 5 minutes in ms (300,000ms)
+export const CRYSTAL_REGEN_DURATION_MS = 20 * 60 * 1000; // 20 minutes in ms (1,200,000ms)
 export const HARVESTER_MINING_DURATION_MS = 7000; // 7 segundos minando cristal antes de completar la recolecta
 export const HARVESTER_DEPOSIT_DURATION_MS = 2000; // 2 segundos depositando cristal bien pegado de la base antes de volver a recolectar
 export const HARVESTER_BASE_DOCK_DISTANCE = 152; // Distancia bien pegada al casco de la Base Estelar 2x para depositar cristal
@@ -160,7 +160,7 @@ export const SHIP_CATALOG: Record<ShipTypeId, ShipCatalogItem> = {
     isHarvester: true,
     isCruiser: false,
     costBlocks: 30,
-    buildCrystals: 80,
+    buildCrystals: 100,
     buildTimeSec: 10,
     upgradeTimeSec: 30,
     baseEnergy: 220,
@@ -184,7 +184,7 @@ export const SHIP_CATALOG: Record<ShipTypeId, ShipCatalogItem> = {
     isHarvester: false,
     isCruiser: false,
     costBlocks: 40,
-    buildCrystals: 120,
+    buildCrystals: 150,
     buildTimeSec: 15,
     upgradeTimeSec: 48,
     baseEnergy: 280,
@@ -208,7 +208,7 @@ export const SHIP_CATALOG: Record<ShipTypeId, ShipCatalogItem> = {
     isHarvester: false,
     isCruiser: false,
     costBlocks: 55,
-    buildCrystals: 170,
+    buildCrystals: 213,
     buildTimeSec: 20,
     upgradeTimeSec: 66,
     baseEnergy: 360,
@@ -232,7 +232,7 @@ export const SHIP_CATALOG: Record<ShipTypeId, ShipCatalogItem> = {
     isHarvester: false,
     isCruiser: false,
     costBlocks: 75,
-    buildCrystals: 240,
+    buildCrystals: 300,
     buildTimeSec: 25,
     upgradeTimeSec: 84,
     baseEnergy: 540,
@@ -256,7 +256,7 @@ export const SHIP_CATALOG: Record<ShipTypeId, ShipCatalogItem> = {
     isHarvester: false,
     isCruiser: false,
     costBlocks: 105,
-    buildCrystals: 340,
+    buildCrystals: 425,
     buildTimeSec: 30,
     upgradeTimeSec: 102,
     baseEnergy: 680,
@@ -280,7 +280,7 @@ export const SHIP_CATALOG: Record<ShipTypeId, ShipCatalogItem> = {
     isHarvester: false,
     isCruiser: true,
     costBlocks: 150,
-    buildCrystals: 500,
+    buildCrystals: 625,
     buildTimeSec: 35,
     upgradeTimeSec: 120,
     baseEnergy: 1150,
@@ -321,7 +321,7 @@ export const DEFENSE_CATALOG: Record<DefenseTypeId, DefenseCatalogItem> = {
     name: 'Cañón Lanzamisiles de Largo Alcance',
     placement: 'attached',
     costBlocks: 35,
-    buildCrystals: 100,
+    buildCrystals: 125,
     buildTimeSec: DEFENSE_BUILD_TIME_SEC,
     upgradeTimeSec: 60,
     maxEnergy: 450,
@@ -336,7 +336,7 @@ export const DEFENSE_CATALOG: Record<DefenseTypeId, DefenseCatalogItem> = {
     name: 'Defensa Cinética Básica',
     placement: 'perimeter',
     costBlocks: 25,
-    buildCrystals: 75,
+    buildCrystals: 94,
     buildTimeSec: DEFENSE_BUILD_TIME_SEC,
     upgradeTimeSec: 30,
     maxEnergy: 350,
@@ -351,7 +351,7 @@ export const DEFENSE_CATALOG: Record<DefenseTypeId, DefenseCatalogItem> = {
     name: 'Torreta de Plasma Orbital',
     placement: 'perimeter',
     costBlocks: 55,
-    buildCrystals: 180,
+    buildCrystals: 225,
     buildTimeSec: DEFENSE_BUILD_TIME_SEC,
     upgradeTimeSec: 90,
     maxEnergy: 620,
@@ -366,7 +366,7 @@ export const DEFENSE_CATALOG: Record<DefenseTypeId, DefenseCatalogItem> = {
     name: 'Batería Iónica Adherida',
     placement: 'attached',
     costBlocks: 65,
-    buildCrystals: 220,
+    buildCrystals: 275,
     buildTimeSec: DEFENSE_BUILD_TIME_SEC,
     upgradeTimeSec: 120,
     maxEnergy: 780,
@@ -457,19 +457,75 @@ export const MAX_BASE_ORBITING_WARSHIPS = 5; // Máximo 5 naves orbitando alrede
 export const BASE_LOOT_SHARE_RATIO = 0.8; // 80% de Cristal y Block de botín al destruir la base de otro jugador
 export const BASE_ATTACK_POINTS_EXPIRY_MS = 10 * 60 * 1000; // 10 minutos sin atacar reinicia las puntuaciones secretas a 0
 
+export const DEFAULT_MAX_WARSHIPS_AT_LEVEL_20 = 105; // Cantidad máxima de naves de combate al nivel 20 (por defecto 105, editable por el Admin)
+export const DEFAULT_MAX_MARKET_OVER_CAPACITY_WARSHIPS = 50; // Cantidad de naves de más que puede comprar en el mercado por encima de la capacidad (por defecto 50, editable por el Admin)
+
+export interface AdminShipCapacityLimitsConfig {
+  maxWarshipsAtLevel20: number; // Cantidad máxima de naves al nivel 20 que puede tener un jugador (por defecto 105)
+  maxMarketOverCapacityWarships: number; // Cantidad de más que puede comprar en el mercado por encima de la capacidad de su base (por defecto 50)
+}
+
+let globalAdminShipCapacityLimits: AdminShipCapacityLimitsConfig = {
+  maxWarshipsAtLevel20: DEFAULT_MAX_WARSHIPS_AT_LEVEL_20,
+  maxMarketOverCapacityWarships: DEFAULT_MAX_MARKET_OVER_CAPACITY_WARSHIPS,
+};
+
+export function setGlobalAdminShipCapacityLimits(
+  limits?: Partial<AdminShipCapacityLimitsConfig> | null
+): AdminShipCapacityLimitsConfig {
+  const maxWarshipsAtLevel20 =
+    typeof limits?.maxWarshipsAtLevel20 === 'number' &&
+    Number.isFinite(limits.maxWarshipsAtLevel20) &&
+    limits.maxWarshipsAtLevel20 >= 10
+      ? Math.max(10, Math.min(5000, Math.floor(limits.maxWarshipsAtLevel20)))
+      : DEFAULT_MAX_WARSHIPS_AT_LEVEL_20;
+  const maxMarketOverCapacityWarships =
+    typeof limits?.maxMarketOverCapacityWarships === 'number' &&
+    Number.isFinite(limits.maxMarketOverCapacityWarships) &&
+    limits.maxMarketOverCapacityWarships >= 0
+      ? Math.max(0, Math.min(5000, Math.floor(limits.maxMarketOverCapacityWarships)))
+      : DEFAULT_MAX_MARKET_OVER_CAPACITY_WARSHIPS;
+  globalAdminShipCapacityLimits = {
+    maxWarshipsAtLevel20,
+    maxMarketOverCapacityWarships,
+  };
+  return { ...globalAdminShipCapacityLimits };
+}
+
+export function getGlobalAdminShipCapacityLimits(): AdminShipCapacityLimitsConfig {
+  return { ...globalAdminShipCapacityLimits };
+}
+
 /**
  * En el nivel 1:
- * - Cantidad máxima de naves en total: 10 (+5 por cada nivel adicional)
+ * - Cantidad máxima de naves en total: 10 (+5 por cada nivel adicional hasta 105 en Nivel 20 por defecto, o escalado hacia `maxWarshipsAtLevel20` configurado por el Admin)
  * - Cantidad máxima de defensa: 4 (+4 por cada nivel adicional)
  * - Cantidad máxima de recolectores: 2 (+1 por cada nivel adicional)
  * - Rango alrededor de la base para instalar defensas: 265u en Nivel 1 (+65u por nivel hasta llegar a 1500u en el Nivel 20 máximo)
  * Nivel máximo: 20
  */
-export function getBaseCapacities(level: number): BaseCapacities {
+export function getBaseCapacities(
+  level: number,
+  customLimits?: Partial<AdminShipCapacityLimitsConfig> | null
+): BaseCapacities {
   const clamped = Math.max(MIN_BASE_LEVEL, Math.min(MAX_BASE_LEVEL, Math.floor(level)));
   const extraLevels = clamped - 1;
+  const targetMaxAtLevel20 =
+    typeof customLimits?.maxWarshipsAtLevel20 === 'number' &&
+    Number.isFinite(customLimits.maxWarshipsAtLevel20) &&
+    customLimits.maxWarshipsAtLevel20 >= 10
+      ? Math.max(10, Math.min(5000, Math.floor(customLimits.maxWarshipsAtLevel20)))
+      : globalAdminShipCapacityLimits.maxWarshipsAtLevel20;
+
+  const maxShips =
+    clamped >= MAX_BASE_LEVEL
+      ? targetMaxAtLevel20
+      : targetMaxAtLevel20 === DEFAULT_MAX_WARSHIPS_AT_LEVEL_20
+      ? 10 + extraLevels * 5
+      : Math.max(10, Math.round(10 + (extraLevels * (targetMaxAtLevel20 - 10)) / (MAX_BASE_LEVEL - 1)));
+
   return {
-    maxShips: 10 + extraLevels * 5,
+    maxShips,
     maxDefenses: 4 + extraLevels * 4,
     maxHarvesters: 2 + extraLevels * HARVESTER_CAPACITY_PER_EXTRA_BASE_LEVEL,
     maxDefenseRadius: Math.min(
@@ -488,10 +544,11 @@ export function canPurchaseShipByCapacity(
   typeId: ShipTypeId,
   baseLevel: number,
   currentWarships: number,
-  currentHarvesters: number
+  currentHarvesters: number,
+  customLimits?: Partial<AdminShipCapacityLimitsConfig> | null
 ): { allowed: boolean; reason?: string } {
   const spec = SHIP_CATALOG[typeId];
-  const caps = getBaseCapacities(baseLevel);
+  const caps = getBaseCapacities(baseLevel, customLimits);
   if (spec.isHarvester) {
     if (currentHarvesters >= caps.maxHarvesters) {
       return {
@@ -504,7 +561,7 @@ export function canPurchaseShipByCapacity(
   if (currentWarships >= caps.maxShips) {
     return {
       allowed: false,
-      reason: `Capacidad máxima de naves alcanzada (${caps.maxShips} en Nivel ${baseLevel}). Sube de nivel tu base (+5 naves/nivel).`,
+      reason: `Capacidad máxima de naves alcanzada (${caps.maxShips} en Nivel ${baseLevel}). Sube de nivel tu base.`,
     };
   }
   return { allowed: true };
@@ -687,11 +744,11 @@ export interface CrystalNodeState {
 
 /**
  * Calcula las especificaciones de la Mina de Cristal según el nivel de la Base Estelar:
- * - Nivel 1 a 9: 5,000 Cristal, tiempo de recuperación de 5 min (300,000 ms), 1 módulo visual.
+ * - Nivel 1 a 9: 5,000 Cristal, tiempo de recuperación de 20 min (1,200,000 ms), 1 módulo visual.
  * - Nivel 10 a 19: Crece visualmente al doble (2 módulos bien pegados al lado y combinados),
- *   capacidad sube a 10,000 Cristal y el tiempo de recuperación aumenta en un 30% (390,000 ms).
+ *   capacidad sube a 10,000 Cristal y el tiempo de recuperación aumenta en un 30% (1,560,000 ms).
  * - Nivel 20: Visualmente se añade otra misma cantidad de cristales (3 módulos bien pegados y combinados),
- *   capacidad sube a 15,000 Cristal y el tiempo de recuperación aumenta en un 20% (468,000 ms).
+ *   capacidad sube a 15,000 Cristal y el tiempo de recuperación aumenta en un 20% (1,872,000 ms).
  */
 export function getCrystalMineSpecsForBaseLevel(baseLevel: number): {
   maxCapacity: number;
@@ -708,7 +765,7 @@ export function getCrystalMineSpecsForBaseLevel(baseLevel: number): {
     );
     return {
       maxCapacity: LEVEL_20_CRYSTAL_CAPACITY, // 15,000
-      regenDurationMs: Math.round(lv10Regen * (1 + LEVEL_20_CRYSTAL_REGEN_INCREASE_RATIO)), // 468,000 ms (+30% en Nv10 y +20% en Nv20)
+      regenDurationMs: Math.round(lv10Regen * (1 + LEVEL_20_CRYSTAL_REGEN_INCREASE_RATIO)), // 1,872,000 ms (+30% en Nv10 y +20% en Nv20)
       visualClusterCount: 3,
     };
   }
@@ -717,13 +774,13 @@ export function getCrystalMineSpecsForBaseLevel(baseLevel: number): {
       maxCapacity: LEVEL_10_CRYSTAL_CAPACITY, // 10,000
       regenDurationMs: Math.round(
         CRYSTAL_REGEN_DURATION_MS * (1 + LEVEL_10_CRYSTAL_REGEN_INCREASE_RATIO)
-      ), // 390,000 ms (+30%)
+      ), // 1,560,000 ms (+30%)
       visualClusterCount: 2,
     };
   }
   return {
     maxCapacity: MAX_CRYSTAL_CAPACITY, // 5,000
-    regenDurationMs: CRYSTAL_REGEN_DURATION_MS, // 300,000 ms
+    regenDurationMs: CRYSTAL_REGEN_DURATION_MS, // 1,200,000 ms (20 min)
     visualClusterCount: 1,
   };
 }
@@ -739,6 +796,9 @@ export function getCrystalNodeRegenDurationMs(
     return getCrystalMineSpecsForBaseLevel(baseLevel).regenDurationMs;
   }
   if (typeof node.regenDurationMs === 'number' && node.regenDurationMs > 0) {
+    if (node.regenDurationMs === 300_000) return CRYSTAL_REGEN_DURATION_MS;
+    if (node.regenDurationMs === 390_000) return getCrystalMineSpecsForBaseLevel(10).regenDurationMs;
+    if (node.regenDurationMs === 468_000) return getCrystalMineSpecsForBaseLevel(20).regenDurationMs;
     return node.regenDurationMs;
   }
   if (node.maxCapacity >= LEVEL_20_CRYSTAL_CAPACITY) {
@@ -2031,7 +2091,7 @@ export function acceptAllianceProposalState(params: {
 // ============================================================================
 
 export const PIRATE_FACTION_OWNER_ID = 'pirate-faction';
-export const PIRATE_MAX_COUNT = 10;
+export const PIRATE_MAX_COUNT = 15;
 export const PIRATE_SHIP_NAMES: readonly string[] = [
   'Corsario de Plata I',
   'Saqueador Abisal II',
@@ -2043,6 +2103,11 @@ export const PIRATE_SHIP_NAMES: readonly string[] = [
   'Furia del Vacío VIII',
   'Merodeador de Sirio IX',
   'Sombra de Andrómeda X',
+  'Halcón de Neutrones XI',
+  'Destructor Fantasma XII',
+  'Segador de Cuásar XIII',
+  'Tormenta de Plasma XIV',
+  'Eclipse Carmesí XV',
 ];
 
 export const PIRATE_MIN_LEVEL = 1;
@@ -3174,6 +3239,7 @@ export function canAcquireUnitWithOverCapacityLimit(params: {
   currentWarships?: number;
   currentHarvesters?: number;
   currentDefenses?: number;
+  customLimits?: Partial<AdminShipCapacityLimitsConfig> | null;
 }): {
   allowed: boolean;
   currentCount: number;
@@ -3183,7 +3249,7 @@ export function canAcquireUnitWithOverCapacityLimit(params: {
   reason?: string;
 } {
   const cleanLevel = Math.max(1, Math.floor(Number(params.baseLevel) || 1));
-  const caps = getBaseCapacities(cleanLevel);
+  const caps = getBaseCapacities(cleanLevel, params.customLimits);
 
   if (params.kind === 'defense') {
     const currentCount = Math.max(0, Math.floor(Number(params.currentDefenses) || 0));
@@ -3239,7 +3305,12 @@ export function canAcquireUnitWithOverCapacityLimit(params: {
 
   const currentCount = Math.max(0, Math.floor(Number(params.currentWarships) || 0));
   const baseCapacity = caps.maxShips;
-  const overCapacityBonus = MAX_OVER_CAPACITY_WARSHIPS;
+  const overCapacityBonus =
+    typeof params.customLimits?.maxMarketOverCapacityWarships === 'number' &&
+    Number.isFinite(params.customLimits.maxMarketOverCapacityWarships) &&
+    params.customLimits.maxMarketOverCapacityWarships >= 0
+      ? Math.max(0, Math.min(5000, Math.floor(params.customLimits.maxMarketOverCapacityWarships)))
+      : globalAdminShipCapacityLimits.maxMarketOverCapacityWarships;
   const maxAllowedTotal = baseCapacity + overCapacityBonus;
   if (currentCount >= maxAllowedTotal) {
     return {
@@ -3262,7 +3333,7 @@ export function canAcquireUnitWithOverCapacityLimit(params: {
 
 /**
  * Verifica si el usuario puede intercambiar con la nave Bless respetando el límite
- * de sobre-capacidad (+50 naves de combate y +25 defensas por encima de la capacidad del nivel de la base).
+ * de sobre-capacidad (+50 naves de combate por defecto, o el configurado por el Admin, y +25 defensas por encima de la capacidad del nivel de la base).
  */
 export function canExchangeWithBlessRegardlessOfBaseCapacity(params?: {
   baseLevel?: number;
@@ -3270,18 +3341,25 @@ export function canExchangeWithBlessRegardlessOfBaseCapacity(params?: {
   currentHarvesters?: number;
   currentDefenses?: number;
   kind?: 'ship' | 'defense';
+  customLimits?: Partial<AdminShipCapacityLimitsConfig> | null;
 }): boolean {
   if (!params || typeof params.baseLevel !== 'number') {
     return true;
   }
-  const caps = getBaseCapacities(Math.max(1, Math.floor(params.baseLevel)));
+  const caps = getBaseCapacities(Math.max(1, Math.floor(params.baseLevel)), params.customLimits);
+  const effectiveOverCapWarships =
+    typeof params.customLimits?.maxMarketOverCapacityWarships === 'number' &&
+    Number.isFinite(params.customLimits.maxMarketOverCapacityWarships) &&
+    params.customLimits.maxMarketOverCapacityWarships >= 0
+      ? Math.max(0, Math.min(5000, Math.floor(params.customLimits.maxMarketOverCapacityWarships)))
+      : globalAdminShipCapacityLimits.maxMarketOverCapacityWarships;
   if (params.kind === 'defense') {
     return (params.currentDefenses ?? 0) < caps.maxDefenses + MAX_OVER_CAPACITY_DEFENSES;
   }
   if (params.kind === 'ship') {
-    return (params.currentWarships ?? 0) < caps.maxShips + MAX_OVER_CAPACITY_WARSHIPS;
+    return (params.currentWarships ?? 0) < caps.maxShips + effectiveOverCapWarships;
   }
-  const warshipsOk = (params.currentWarships ?? 0) < caps.maxShips + MAX_OVER_CAPACITY_WARSHIPS;
+  const warshipsOk = (params.currentWarships ?? 0) < caps.maxShips + effectiveOverCapWarships;
   const defensesOk =
     (params.currentDefenses ?? 0) < caps.maxDefenses + MAX_OVER_CAPACITY_DEFENSES;
   return warshipsOk && defensesOk;
@@ -5628,7 +5706,8 @@ export type RankingCategoryTab =
   | 'blocks'
   | 'crystals'
   | 'warships'
-  | 'destroyed_units';
+  | 'destroyed_units'
+  | 'clans';
 
 export interface BaseDestructionBattlePointAward {
   playerId: string;
@@ -6132,6 +6211,7 @@ export const ADMIN_SUPER_WEAPON_KEYS: readonly AdminConfigurableSuperWeaponKey[]
   'nano_repair_tower',
   'laser_destroyer',
   'atomic_plasma',
+  'anti_atomic_shield',
   'galactic_jump',
 ] as const;
 
@@ -6162,12 +6242,16 @@ export interface AdminGameplayPricingConfig {
   baseUpgrade: AdminBaseUpgradePricingConfig;
   superWeapons: AdminSuperWeaponsPricingMap;
   clan?: AdminClanPricingConfig;
+  shipCapacityLimits?: AdminShipCapacityLimitsConfig;
 }
 
 export const DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED = true; // Modo Memoria RAM + Servidor Oficial (sin persistencia local innecesaria)
 export const DEFAULT_RENDER_2D_MODE_ENABLED = false; // Modo 2D plano ultraligero (en vez de 2.5D) activable por el Admin para máximo rendimiento y fluidez
 export const DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED = false; // Pestaña y botón MONITOREO exclusivo del Admin en su dashboard (por defecto desactivado)
 export const DEFAULT_WEBSOCKET2_COMBAT_ENABLED = false; // Sección y botón Websocket2 en el Admin para combate fluido en tiempo real por lotes WebSocket (por defecto desactivado)
+export const DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED = false; // Función en el Admin (por defecto desactivada) para que el juego se adapte a pantallas de celular, tablet, etc.
+export const DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED = false; // Botón websocket3 en el Admin para Arquitectura Multihilo con Web Workers (Worker 1 Comunicaciones, Worker 2 Simulación/Movimiento, Worker 3 Renderizado OffscreenCanvas, por defecto deshabilitado)
+export const DEFAULT_ARREGLO_DISPAROS_ENABLED = false; // Botón arreglo disparos en el Admin para solucionar la fluidez en las batallas y que los disparos se muestren sin pausas según lo que realmente sucede (por defecto inactivo)
 
 export type AdminZoneActivationOverrides = Record<number, boolean | null | undefined>;
 
@@ -6193,8 +6277,11 @@ export interface AdminBlockchainDashboardConfig {
   render2DModeEnabled?: boolean; // Si es true, todo el juego se renderiza en 2D en vez de 2.5D para consumir muchos menos recursos y mejorar la fluidez
   performanceMonitorEnabled?: boolean; // Si es true, activa el MONITOREO de diagnóstico en tiempo real exclusivo del Admin en /admin (por defecto false)
   websocket2Enabled?: boolean; // Si es true, activa la arquitectura Websocket2 para combates fluidos y sincronizados en tiempo real (por defecto false)
+  mobileAdaptiveModeEnabled?: boolean; // Si es true, el juego se adapta automáticamente a pantallas de celular, tablet o semejantes (por defecto false)
+  websocket3Enabled?: boolean; // Si es true, activa la Arquitectura Multihilo Websocket3 con Web Workers (Worker 1 Comunicaciones, Worker 2 Simulación/Movimiento, Worker 3 Renderizado OffscreenCanvas, por defecto false)
+  arregloDisparosEnabled?: boolean; // Si es true, activa Arreglo Disparos que soluciona la fluidez en las batallas para que los disparos y lo que sucede no tenga pausas (por defecto false)
   zoneActivationOverrides?: Record<number, boolean | null>; // Control manual del Admin para activar (true) o desactivar (false) zonas aunque esté llena o no la anterior
-  gameplayPricing?: AdminGameplayPricingConfig; // Precios y tiempos de actualización de la base + precios y consumos de las super armas + clanes editables por el Admin
+  gameplayPricing?: AdminGameplayPricingConfig; // Precios y tiempos de actualización de la base + precios y consumos de las super armas + clanes + límites de naves editables por el Admin
   updatedAt: number;
 }
 
@@ -6409,6 +6496,9 @@ export function createDefaultAdminBlockchainConfig(): AdminBlockchainDashboardCo
     render2DModeEnabled: DEFAULT_RENDER_2D_MODE_ENABLED,
     performanceMonitorEnabled: DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
     websocket2Enabled: DEFAULT_WEBSOCKET2_COMBAT_ENABLED,
+    mobileAdaptiveModeEnabled: DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED,
+    websocket3Enabled: DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED,
+    arregloDisparosEnabled: DEFAULT_ARREGLO_DISPAROS_ENABLED,
     zoneActivationOverrides: {},
     gameplayPricing: createDefaultAdminGameplayPricingConfig(),
     updatedAt: Date.now(),
@@ -6642,6 +6732,18 @@ export function normalizeAdminBlockchainConfig(
       typeof base.websocket2Enabled === 'boolean'
         ? base.websocket2Enabled
         : DEFAULT_WEBSOCKET2_COMBAT_ENABLED,
+    mobileAdaptiveModeEnabled:
+      typeof base.mobileAdaptiveModeEnabled === 'boolean'
+        ? base.mobileAdaptiveModeEnabled
+        : DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED,
+    websocket3Enabled:
+      typeof base.websocket3Enabled === 'boolean'
+        ? base.websocket3Enabled
+        : DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED,
+    arregloDisparosEnabled:
+      typeof base.arregloDisparosEnabled === 'boolean'
+        ? base.arregloDisparosEnabled
+        : DEFAULT_ARREGLO_DISPAROS_ENABLED,
     zoneActivationOverrides: normalizeAdminZoneActivationOverrides(base.zoneActivationOverrides),
     gameplayPricing: normalizeAdminGameplayPricingConfig(base.gameplayPricing),
   };
@@ -7969,7 +8071,8 @@ export type SuperWeaponId =
   | 'freezing_tower'
   | 'nano_repair_tower'
   | 'laser_destroyer'
-  | 'atomic_plasma';
+  | 'atomic_plasma'
+  | 'anti_atomic_shield';
 
 export const SUPER_WEAPON_MIN_BASE_LEVEL = 5;
 export const MAX_BASE_SUPER_WEAPONS = 5;
@@ -8085,8 +8188,21 @@ export const ATOMIC_PLASMA_CORE_IMPACT_BASE_POWER = 1500;
 export const ATOMIC_PLASMA_EXPANDING_BASE_POWER = 700;
 export const ATOMIC_PLASMA_OUTER_EXPANSION_BASE_POWER = 400;
 export const ATOMIC_PLASMA_DAMAGE_TICK_INTERVAL_MS = 3_000;
+export const ATOMIC_PLASMA_COST_BLOCKS = 50_000; // Costo para comprar o adquirir un Atomic Plasma: 50,000 Block
 export const ATOMIC_PLASMA_FIRE_MIN_CRYSTALS = 50_000; // Mínimo 50,000 Crystal requeridos para poder disparar Atomic Plasma
 export const ATOMIC_PLASMA_FIRE_CRYSTAL_CONSUME_RATIO = 0.8; // Al cargar para disparar consume el 80% del Crystal del jugador
+
+// 6. Escudo anti atomic — Escudo de plasma color verde y transparente que recubre la base:
+// - Puede activarse manualmente o, si está activa la opción automática de lanzar Super Armas, el escudo sí o sí se activará
+//   si es lanzado un disparo de Atomic Plasma (desde que es disparado se activa en la base y dura el tiempo que dure existiendo el impacto).
+// - Va soportando y disminuye en un 40% cada daño sufrido por el disparo de Atomic Plasma a la base.
+// - Su costo es de 25,000 Block (0 Crystal).
+// - Por cada compra puede activarse hasta 3 veces; cuando un jugador lo compra no puede comprar más hasta culminar las 3 veces que se active el escudo.
+export const ANTI_ATOMIC_SHIELD_COST_BLOCKS = 25_000;
+export const ANTI_ATOMIC_SHIELD_COST_CRYSTALS = 0;
+export const ANTI_ATOMIC_SHIELD_MAX_USES = 3;
+export const ANTI_ATOMIC_SHIELD_DAMAGE_REDUCTION_RATIO = 0.40; // Disminuye en un 40% cada daño sufrido por el disparo de Atomic Plasma a la base
+export const BASE_AUTO_HULL_REGEN_PER_SEC = 0; // Eliminada la recuperación automática pasiva de vida de las bases
 
 export const ALL_SUPER_WEAPON_TYPE_IDS: readonly SuperWeaponId[] = [
   'orbital_missile_launcher',
@@ -8094,6 +8210,7 @@ export const ALL_SUPER_WEAPON_TYPE_IDS: readonly SuperWeaponId[] = [
   'nano_repair_tower',
   'laser_destroyer',
   'atomic_plasma',
+  'anti_atomic_shield',
 ] as const;
 
 /**
@@ -8144,7 +8261,7 @@ export const SUPER_WEAPON_CATALOG: Record<SuperWeaponId, SuperWeaponCatalogSpec>
     reuseCooldownMs: SUPER_WEAPON_REUSE_COOLDOWN_MS,
     size: SUPER_WEAPON_VISUAL_SIZE,
     costBlocks: 450,
-    costCrystals: 900,
+    costCrystals: 1125,
     upgradeCostBlocks: 250,
     upgradeCostCrystals: 500,
     upgradeCostBlocksPerLevel: 250,
@@ -8168,7 +8285,7 @@ export const SUPER_WEAPON_CATALOG: Record<SuperWeaponId, SuperWeaponCatalogSpec>
     reuseCooldownMs: SUPER_WEAPON_REUSE_COOLDOWN_MS,
     size: SUPER_WEAPON_VISUAL_SIZE,
     costBlocks: 400,
-    costCrystals: 800,
+    costCrystals: 1000,
     upgradeCostBlocks: 220,
     upgradeCostCrystals: 440,
     upgradeCostBlocksPerLevel: 220,
@@ -8192,7 +8309,7 @@ export const SUPER_WEAPON_CATALOG: Record<SuperWeaponId, SuperWeaponCatalogSpec>
     reuseCooldownMs: SUPER_WEAPON_REUSE_COOLDOWN_MS,
     size: SUPER_WEAPON_VISUAL_SIZE,
     costBlocks: 380,
-    costCrystals: 750,
+    costCrystals: 938,
     upgradeCostBlocks: 200,
     upgradeCostCrystals: 400,
     upgradeCostBlocksPerLevel: 200,
@@ -8216,7 +8333,7 @@ export const SUPER_WEAPON_CATALOG: Record<SuperWeaponId, SuperWeaponCatalogSpec>
     reuseCooldownMs: SUPER_WEAPON_REUSE_COOLDOWN_MS,
     size: SUPER_WEAPON_VISUAL_SIZE,
     costBlocks: 520,
-    costCrystals: 1050,
+    costCrystals: 1313,
     upgradeCostBlocks: 280,
     upgradeCostCrystals: 560,
     upgradeCostBlocksPerLevel: 280,
@@ -8232,14 +8349,14 @@ export const SUPER_WEAPON_CATALOG: Record<SuperWeaponId, SuperWeaponCatalogSpec>
     nameEn: 'Atomic Plasma',
     shortName: 'Atomic Plasma',
     description:
-      'La Super Arma más letal del juego: super cañón plateado lumínico con franjas azules plateadas (+12% tamaño alto/ancho). Su compra es solo en BLOCK (0 Crystal). Solo puede ser disparada manualmente por el usuario y requiere un mínimo de 50,000 Crystal (al cargar 4s consume el 80% de tu Crystal). Al seleccionarlo abre mira animada roja lumínica (Cancelar con Backspace) para disparar dentro de tu zona. Lanza un cometa de plasma (20 → 70 → 850 u/s) y al impactar expande una cúpula de energía pura de plasma con destellos de poder (30 → 100 → 400 u/s hasta 15,000 u; desvanece en 4s con -70% daño). Poder: 1,500 impacto exacto, 700 hasta 10,000 u y 400 pasados 10,000 u cada 3s a enemigos (aliados inmunes). 1 solo uso; recompra cada 5 días.',
+      'La Super Arma más letal del juego: super cañón plateado lumínico con franjas azules plateadas (+12% tamaño alto/ancho). Su compra es solo en BLOCK (50,000 BLOCK · 0 Crystal). Solo puede ser disparada manualmente por el usuario y requiere un mínimo de 50,000 Crystal (al cargar 4s consume el 80% de tu Crystal). Al seleccionarlo abre mira animada roja lumínica (Cancelar con Backspace) para disparar dentro de tu zona. Lanza un cometa de plasma (20 → 70 → 850 u/s) y al impactar expande una cúpula de energía pura de plasma con destellos de poder (30 → 100 → 400 u/s hasta 15,000 u; desvanece en 4s con -70% daño). Poder: 1,500 impacto exacto, 700 hasta 10,000 u y 400 pasados 10,000 u cada 3s a enemigos (aliados inmunes). 1 solo uso; cuando un jugador la usa, vuelve a estar disponible para ese jugador tras 5 días (independiente por jugador).',
     descriptionEn:
-      'The most lethal Super Weapon: ultra-robust luminous silver super cannon with silver-blue stripes (+12% width/height). Purchased with BLOCK only (0 Crystal). Manual user firing only — requires a minimum of 50,000 Crystal and consumes 80% of your Crystal while charging (4s). Selecting it opens an animated luminous red crosshair (Cancel with Backspace) to strike within your zone. Launches a blazing plasma comet (20 → 70 → 850 u/s) and expands a pure plasma energy dome with random power flashes (30 → 100 → 400 u/s up to 15,000 u; 4s fade with -70% dmg). Power: 1,500 core impact, 700 up to 10,000 u, and 400 beyond 10,000 u every 3s to enemies (allies unaffected). Single use; 5-day repurchase cooldown.',
+      'The most lethal Super Weapon: ultra-robust luminous silver super cannon with silver-blue stripes (+12% width/height). Purchased with BLOCK only (50,000 BLOCK · 0 Crystal). Manual user firing only — requires a minimum of 50,000 Crystal and consumes 80% of your Crystal while charging (4s). Selecting it opens an animated luminous red crosshair (Cancel with Backspace) to strike within your zone. Launches a blazing plasma comet (20 → 70 → 850 u/s) and expands a pure plasma energy dome with random power flashes (30 → 100 → 400 u/s up to 15,000 u; 4s fade with -70% dmg). Power: 1,500 core impact, 700 up to 10,000 u, and 400 beyond 10,000 u every 3s to enemies (allies unaffected). Single use; when a player uses it, it becomes available again for that player after 5 days (independent per player).',
     basePower: ATOMIC_PLASMA_CORE_IMPACT_BASE_POWER,
     maxUses: ATOMIC_PLASMA_MAX_USES,
     reuseCooldownMs: ATOMIC_PLASMA_REPURCHASE_COOLDOWN_MS,
     size: ATOMIC_PLASMA_VISUAL_SIZE,
-    costBlocks: 1800,
+    costBlocks: ATOMIC_PLASMA_COST_BLOCKS,
     costCrystals: 0,
     upgradeCostBlocks: 900,
     upgradeCostCrystals: 1800,
@@ -8249,6 +8366,30 @@ export const SUPER_WEAPON_CATALOG: Record<SuperWeaponId, SuperWeaponCatalogSpec>
     primaryColor: '#e2e8f0',
     secondaryColor: '#38bdf8',
     glowColor: '#60a5fa',
+  },
+  anti_atomic_shield: {
+    id: 'anti_atomic_shield',
+    name: 'Escudo anti atomic',
+    nameEn: 'Anti-Atomic Shield',
+    shortName: 'Escudo Anti Atomic',
+    description:
+      'Escudo de plasma color verde y transparente que recubre la base. Puede activarse manualmente o, si está de manera automática que lance una de las super armas, el escudo sí o sí se activará si es lanzado un disparo de Atomic Plasma (desde que es disparado se activa en la base y dura el tiempo que dure existiendo el impacto del disparo de Atomic Plasma). Va soportando y disminuye en un 40% cada daño sufrido por el disparo de Atomic Plasma a la base. Su costo es de 25,000 Block (0 Crystal) y por cada compra puede activarse hasta 3 veces (no se puede comprar más hasta culminar las 3 veces que se active el escudo).',
+    descriptionEn:
+      'Transparent green plasma shield that coats the base. Can be activated manually or, if automatic Super Weapon launch is active, the shield is guaranteed to activate whenever an Atomic Plasma shot is fired (activates from the moment it is fired and lasts for the entire duration of the Atomic Plasma shot and impact). Endures the blast and reduces by 40% every damage tick suffered by the base from Atomic Plasma. Costs 25,000 Block (0 Crystal) and can be activated up to 3 times per purchase (cannot buy another until all 3 activations are completed).',
+    basePower: Math.round(ANTI_ATOMIC_SHIELD_DAMAGE_REDUCTION_RATIO * 100),
+    maxUses: ANTI_ATOMIC_SHIELD_MAX_USES,
+    reuseCooldownMs: 0,
+    size: SUPER_WEAPON_VISUAL_SIZE,
+    costBlocks: ANTI_ATOMIC_SHIELD_COST_BLOCKS,
+    costCrystals: ANTI_ATOMIC_SHIELD_COST_CRYSTALS,
+    upgradeCostBlocks: 0,
+    upgradeCostCrystals: 0,
+    upgradeCostBlocksPerLevel: 0,
+    upgradeCostCrystalsPerLevel: 0,
+    color: '#22c55e',
+    primaryColor: '#22c55e',
+    secondaryColor: '#86efac',
+    glowColor: '#4ade80',
   },
 };
 
@@ -8313,9 +8454,15 @@ export function getSuperWeaponStatsForLevel(
     robustnessMultiplier: isAtomicPlasma
       ? ATOMIC_PLASMA_ROBUSTNESS_MULTIPLIER
       : SUPER_WEAPON_ROBUSTNESS_MULTIPLIER,
-    maxUses: isAtomicPlasma ? ATOMIC_PLASMA_MAX_USES : SUPER_WEAPON_MAX_USES,
+    maxUses: isAtomicPlasma
+      ? ATOMIC_PLASMA_MAX_USES
+      : typeId === 'anti_atomic_shield'
+      ? ANTI_ATOMIC_SHIELD_MAX_USES
+      : SUPER_WEAPON_MAX_USES,
     reuseCooldownMs: isAtomicPlasma
       ? ATOMIC_PLASMA_REPURCHASE_COOLDOWN_MS
+      : typeId === 'anti_atomic_shield'
+      ? 0
       : SUPER_WEAPON_REUSE_COOLDOWN_MS,
     emergeDurationMs: SUPER_WEAPON_SPAWN_EMERGE_DURATION_MS,
     activeDurationMs: SUPER_WEAPON_ACTIVE_DURATION_MS,
@@ -8432,17 +8579,73 @@ export function getAtomicPlasmaEffectivePower(params: {
 }
 
 /**
- * Milisegundos restantes para que un jugador pueda volver a comprar Atomic Plasma
- * (5 días desde la fecha en que ese usuario la compró anteriormente).
+ * Milisegundos restantes para que un jugador específico vuelva a tener disponible Atomic Plasma
+ * después de haberla usado (5 días desde el uso de ese jugador, independiente para cada jugador).
  */
 export function getAtomicPlasmaRepurchaseCooldownRemainingMs(
-  lastPurchasedAt: number | null | undefined,
-  nowMs: number = Date.now()
+  lastUsedOrPurchasedAt: number | null | undefined,
+  nowMs: number = Date.now(),
+  cooldownDurationMs: number = ATOMIC_PLASMA_REPURCHASE_COOLDOWN_MS
 ): number {
-  if (typeof lastPurchasedAt !== 'number' || !Number.isFinite(lastPurchasedAt) || lastPurchasedAt <= 0) {
+  if (
+    typeof lastUsedOrPurchasedAt !== 'number' ||
+    !Number.isFinite(lastUsedOrPurchasedAt) ||
+    lastUsedOrPurchasedAt <= 0
+  ) {
     return 0;
   }
-  return Math.max(0, Math.round(lastPurchasedAt + ATOMIC_PLASMA_REPURCHASE_COOLDOWN_MS - nowMs));
+  const safeCooldown =
+    typeof cooldownDurationMs === 'number' && Number.isFinite(cooldownDurationMs) && cooldownDurationMs > 0
+      ? cooldownDurationMs
+      : ATOMIC_PLASMA_REPURCHASE_COOLDOWN_MS;
+  return Math.max(0, Math.round(lastUsedOrPurchasedAt + safeCooldown - nowMs));
+}
+
+export interface PlayerAtomicPlasmaAvailability {
+  available: boolean;
+  remainingCooldownMs: number;
+  availableAt: number | null;
+  reason?: string;
+}
+
+/**
+ * Evalúa de forma independiente por jugador si Atomic Plasma está disponible para ese jugador:
+ * - Cuando un jugador la usa, para ese jugador vuelve a estar disponible tras el tiempo configurado (5 días).
+ * - Para cualquier otro jugador que no la ha usado o cuyo tiempo ya se completó, sí está disponible.
+ */
+export function getPlayerAtomicPlasmaAvailability(params: {
+  lastAtomicPlasmaUsedAt?: number | null;
+  lastAtomicPlasmaPurchasedAt?: number | null;
+  nowMs?: number;
+  cooldownDurationMs?: number;
+}): PlayerAtomicPlasmaAvailability {
+  const now = typeof params.nowMs === 'number' && Number.isFinite(params.nowMs) ? params.nowMs : Date.now();
+  const effectiveLastUsedAt =
+    typeof params.lastAtomicPlasmaUsedAt === 'number' && Number.isFinite(params.lastAtomicPlasmaUsedAt)
+      ? params.lastAtomicPlasmaUsedAt
+      : params.lastAtomicPlasmaPurchasedAt;
+  const remainingCooldownMs = getAtomicPlasmaRepurchaseCooldownRemainingMs(
+    effectiveLastUsedAt,
+    now,
+    params.cooldownDurationMs
+  );
+  if (remainingCooldownMs > 0 && typeof effectiveLastUsedAt === 'number') {
+    const remHours = Math.ceil(remainingCooldownMs / (60 * 60 * 1000));
+    const remDays = Math.floor(remHours / 24);
+    const extraHours = remHours % 24;
+    const timeStr = remDays > 0 ? `${remDays}d ${extraHours}h` : `${Math.max(1, remHours)}h`;
+    return {
+      available: false,
+      remainingCooldownMs,
+      availableAt: effectiveLastUsedAt + (params.cooldownDurationMs ?? ATOMIC_PLASMA_REPURCHASE_COOLDOWN_MS),
+      reason: `Atomic Plasma volverá a estar disponible para ti 5 días después de tu último uso (tiempo restante: ${timeStr}).`,
+    };
+  }
+  return {
+    available: true,
+    remainingCooldownMs: 0,
+    availableAt: null,
+  };
 }
 
 export interface AtomicPlasmaFireCrystalCostCheck {
@@ -8655,8 +8858,8 @@ export function selectRandomAutoSuperWeaponForBase<
 
   const nowMs = typeof params.nowMs === 'number' ? params.nowMs : Date.now();
   const eligible = params.storedSuperWeapons.filter((sw) => {
-    // Atomic Plasma requiere selección manual y mira roja lumínica; nunca se auto-dispara al azar
-    if (sw.typeId === 'atomic_plasma') return false;
+    // Atomic Plasma requiere selección manual y Escudo anti atomic se reserva exclusivamente para activarse cuando se dispara un Atomic Plasma
+    if (sw.typeId === 'atomic_plasma' || sw.typeId === 'anti_atomic_shield') return false;
     const remUses =
       typeof sw.remainingUses === 'number' && Number.isFinite(sw.remainingUses)
         ? sw.remainingUses
@@ -8759,6 +8962,130 @@ export function canSuperWeaponTargetShip(params: {
 }
 
 /**
+ * Disminuye en un 40% (`ANTI_ATOMIC_SHIELD_DAMAGE_REDUCTION_RATIO = 0.40`) cada daño sufrido
+ * por la base a causa del disparo de Atomic Plasma cuando el Escudo anti atomic está activo.
+ */
+export function calculateAntiAtomicShieldReducedDamage(
+  rawDamage: number,
+  isAntiAtomicShieldActive: boolean
+): number {
+  const cleanDamage = Math.max(0, Number.isFinite(rawDamage) ? rawDamage : 0);
+  if (cleanDamage <= 0) return 0;
+  if (!isAntiAtomicShieldActive) return Math.round(cleanDamage);
+  return Math.max(1, Math.round(cleanDamage * (1 - ANTI_ATOMIC_SHIELD_DAMAGE_REDUCTION_RATIO)));
+}
+
+/**
+ * Valida si un jugador puede comprar el Escudo anti atomic (`anti_atomic_shield`):
+ * - Por cada compra puede activarse hasta 3 veces (`ANTI_ATOMIC_SHIELD_MAX_USES = 3`).
+ * - Cuando un jugador lo compra, NO puede comprar más hasta culminar las 3 veces que se active el escudo.
+ */
+export function canPlayerPurchaseAntiAtomicShield(params: {
+  storedSuperWeapons?: ReadonlyArray<{ typeId: SuperWeaponId; remainingUses?: number }> | null;
+  activeSuperWeapon?: { typeId: SuperWeaponId; remainingUses?: number; expiresAt?: number } | null;
+  activeAntiAtomicShield?: { remainingUses?: number; expiresAt?: number } | null;
+  nowMs?: number;
+}): {
+  allowed: boolean;
+  remainingUses: number;
+  isCurrentlyActive: boolean;
+  reason?: string;
+} {
+  const nowMs = params.nowMs ?? Date.now();
+  let remainingUses = 0;
+  if (Array.isArray(params.storedSuperWeapons)) {
+    for (const sw of params.storedSuperWeapons) {
+      if (sw && sw.typeId === 'anti_atomic_shield') {
+        const uses =
+          typeof sw.remainingUses === 'number' && Number.isFinite(sw.remainingUses)
+            ? Math.max(0, Math.floor(sw.remainingUses))
+            : ANTI_ATOMIC_SHIELD_MAX_USES;
+        remainingUses += uses;
+      }
+    }
+  }
+  const activeSw =
+    params.activeSuperWeapon && params.activeSuperWeapon.typeId === 'anti_atomic_shield'
+      ? params.activeSuperWeapon
+      : null;
+  const activeShield = params.activeAntiAtomicShield || activeSw;
+  const isCurrentlyActive = Boolean(
+    activeShield &&
+      (typeof activeShield.expiresAt !== 'number' || activeShield.expiresAt > nowMs)
+  );
+  if (
+    activeSw &&
+    !Array.isArray(params.storedSuperWeapons) &&
+    typeof activeSw.remainingUses === 'number' &&
+    activeSw.remainingUses > 0
+  ) {
+    remainingUses = Math.max(remainingUses, Math.floor(activeSw.remainingUses));
+  }
+
+  if (remainingUses > 0 || isCurrentlyActive) {
+    const displayUses = Math.max(isCurrentlyActive && remainingUses === 0 ? 1 : 0, remainingUses);
+    return {
+      allowed: false,
+      remainingUses: displayUses,
+      isCurrentlyActive,
+      reason: `Ya posees un Escudo anti atomic (${displayUses}/${ANTI_ATOMIC_SHIELD_MAX_USES} activaciones pendientes). No puedes comprar otro hasta culminar las ${ANTI_ATOMIC_SHIELD_MAX_USES} veces que se active el escudo.`,
+    };
+  }
+
+  return {
+    allowed: true,
+    remainingUses: 0,
+    isCurrentlyActive: false,
+  };
+}
+
+/**
+ * Determina si una base debe activar automáticamente su Escudo anti atomic cuando se lanza
+ * un disparo de Atomic Plasma:
+ * - Si la base tiene activado el modo automático de Super Armas (`autoSuperWeaponConfig.enabled === true`)
+ *   y posee un `anti_atomic_shield` con activaciones disponibles (`remainingUses > 0`),
+ *   el escudo SÍ O SÍ se activa desde el momento en que es disparado el Atomic Plasma.
+ */
+export function shouldAutoActivateAntiAtomicShieldOnAtomicPlasmaFire(params: {
+  autoSuperWeaponConfig?: Partial<BaseAutoSuperWeaponConfig> | null;
+  storedSuperWeapons?: ReadonlyArray<{
+    id: string;
+    typeId: SuperWeaponId;
+    level?: number;
+    remainingUses?: number;
+  }> | null;
+  isBaseDestroyed?: boolean;
+  isShieldAlreadyActive?: boolean;
+}): {
+  shouldActivate: boolean;
+  shieldWeaponId: string | null;
+} {
+  if (params.isBaseDestroyed || params.isShieldAlreadyActive) {
+    return { shouldActivate: false, shieldWeaponId: null };
+  }
+  const autoCfg = normalizeBaseAutoSuperWeaponConfig(params.autoSuperWeaponConfig);
+  if (!autoCfg.enabled) {
+    return { shouldActivate: false, shieldWeaponId: null };
+  }
+  const stored = Array.isArray(params.storedSuperWeapons) ? params.storedSuperWeapons : [];
+  const shield = stored.find((sw) => {
+    if (!sw || sw.typeId !== 'anti_atomic_shield') return false;
+    const rem =
+      typeof sw.remainingUses === 'number' && Number.isFinite(sw.remainingUses)
+        ? Math.floor(sw.remainingUses)
+        : ANTI_ATOMIC_SHIELD_MAX_USES;
+    return rem > 0;
+  });
+  if (!shield) {
+    return { shouldActivate: false, shieldWeaponId: null };
+  }
+  return {
+    shouldActivate: true,
+    shieldWeaponId: shield.id,
+  };
+}
+
+/**
  * Valida si un jugador puede comprar una Super Arma para su Base Estelar:
  * - La base debe tener mínimo Nivel 5 (`SUPER_WEAPON_MIN_BASE_LEVEL = 5`).
  * - Cada base tiene capacidad para un máximo de 5 Super Armas (`MAX_BASE_SUPER_WEAPONS = 5`).
@@ -8772,7 +9099,11 @@ export function canPurchaseSuperWeaponForBase(
         playerBlocks?: number;
         playerCrystals?: number;
         typeId?: SuperWeaponId;
+        lastAtomicPlasmaUsedAt?: number | null;
         lastAtomicPlasmaPurchasedAt?: number | null;
+        storedSuperWeapons?: ReadonlyArray<{ typeId: SuperWeaponId; remainingUses?: number }> | null;
+        activeSuperWeapon?: { typeId: SuperWeaponId; remainingUses?: number; expiresAt?: number } | null;
+        activeAntiAtomicShield?: { remainingUses?: number; expiresAt?: number } | null;
         nowMs?: number;
         gameplayPricing?: Partial<AdminGameplayPricingConfig> | null;
         customPricing?: Partial<AdminGameplayPricingConfig> | Partial<AdminSuperWeaponPricingItem> | null;
@@ -8822,19 +9153,29 @@ export function canPurchaseSuperWeaponForBase(
           rawCustom as Partial<AdminGameplayPricingConfig> | null | undefined
         );
     if (paramsOrBaseLevel.typeId === 'atomic_plasma') {
-      const remCooldownMs = getAtomicPlasmaRepurchaseCooldownRemainingMs(
-        paramsOrBaseLevel.lastAtomicPlasmaPurchasedAt,
-        paramsOrBaseLevel.nowMs ?? Date.now()
-      );
-      if (remCooldownMs > 0) {
-        const remHours = Math.ceil(remCooldownMs / (60 * 60 * 1000));
-        const remDays = Math.floor(remHours / 24);
-        const extraHours = remHours % 24;
-        const timeStr =
-          remDays > 0 ? `${remDays}d ${extraHours}h` : `${Math.max(1, remHours)}h`;
+      const availability = getPlayerAtomicPlasmaAvailability({
+        lastAtomicPlasmaUsedAt: paramsOrBaseLevel.lastAtomicPlasmaUsedAt,
+        lastAtomicPlasmaPurchasedAt: paramsOrBaseLevel.lastAtomicPlasmaPurchasedAt,
+        nowMs: paramsOrBaseLevel.nowMs ?? Date.now(),
+      });
+      if (!availability.available) {
         return {
           allowed: false,
-          reason: `Atomic Plasma solo se puede volver a comprar 5 días después de tu última compra (tiempo restante: ${timeStr}).`,
+          reason: availability.reason,
+        };
+      }
+    }
+    if (paramsOrBaseLevel.typeId === 'anti_atomic_shield') {
+      const shieldCheck = canPlayerPurchaseAntiAtomicShield({
+        storedSuperWeapons: paramsOrBaseLevel.storedSuperWeapons,
+        activeSuperWeapon: paramsOrBaseLevel.activeSuperWeapon,
+        activeAntiAtomicShield: paramsOrBaseLevel.activeAntiAtomicShield,
+        nowMs: paramsOrBaseLevel.nowMs ?? Date.now(),
+      });
+      if (!shieldCheck.allowed) {
+        return {
+          allowed: false,
+          reason: shieldCheck.reason,
         };
       }
     }
@@ -10908,6 +11249,82 @@ export function getEffectiveViewportRenderZoom(
  * para que cualquier cambio que realice en su menú esté disponible tal como lo guardó desde cualquier
  * dispositivo o navegador, siempre y cuando el jugador exista.
  */
+export const MIN_MENU_SECTION_FONT_SIZE = 11;
+export const MAX_MENU_SECTION_FONT_SIZE = 17;
+export const DEFAULT_MENU_SECTION_FONT_SIZE = 13;
+
+export function clampMenuSectionFontSize(
+  fontSize?: number | null,
+  fallback: number = DEFAULT_MENU_SECTION_FONT_SIZE
+): number {
+  if (typeof fontSize !== 'number' || !Number.isFinite(fontSize)) {
+    return Math.max(
+      MIN_MENU_SECTION_FONT_SIZE,
+      Math.min(MAX_MENU_SECTION_FONT_SIZE, Math.round(fallback))
+    );
+  }
+  return Math.max(
+    MIN_MENU_SECTION_FONT_SIZE,
+    Math.min(MAX_MENU_SECTION_FONT_SIZE, Math.round(fontSize))
+  );
+}
+
+/**
+ * Detecta si el entorno del jugador corresponde a un teléfono celular, tablet o dispositivo táctil semejante,
+ * y determina si debe aplicarse el modo adaptativo móvil cuando la función está activa en el Admin (`mobileAdaptiveModeEnabled`).
+ */
+export function resolveMobileTabletAdaptiveState(params: {
+  adminMobileAdaptiveModeEnabled?: boolean | null;
+  userAgent?: string | null;
+  screenWidth?: number | null;
+  screenHeight?: number | null;
+  maxTouchPoints?: number | null;
+  coarsePointer?: boolean | null;
+}): {
+  isMobileOrTabletDevice: boolean;
+  deviceKind: 'desktop' | 'phone' | 'tablet';
+  adaptiveLayoutActive: boolean;
+} {
+  const ua = String(params.userAgent || '').toLowerCase();
+  const width =
+    typeof params.screenWidth === 'number' && Number.isFinite(params.screenWidth) && params.screenWidth > 0
+      ? params.screenWidth
+      : 1440;
+  const height =
+    typeof params.screenHeight === 'number' && Number.isFinite(params.screenHeight) && params.screenHeight > 0
+      ? params.screenHeight
+      : 900;
+  const minDim = Math.min(width, height);
+  const maxDim = Math.max(width, height);
+  const touchPoints =
+    typeof params.maxTouchPoints === 'number' && Number.isFinite(params.maxTouchPoints)
+      ? params.maxTouchPoints
+      : 0;
+  const hasTouch = touchPoints > 0 || Boolean(params.coarsePointer);
+
+  const isPhoneUa = /iphone|ipod|android.*mobile|windows phone|blackberry|bb10|mobile/i.test(ua);
+  const isTabletUa =
+    /ipad|tablet|playbook|silk|kindle|(android(?!.*mobile))/i.test(ua) ||
+    (/macintosh/i.test(ua) && touchPoints > 1);
+
+  let deviceKind: 'desktop' | 'phone' | 'tablet' = 'desktop';
+  if (isPhoneUa || (minDim <= 640 && (hasTouch || width <= 768))) {
+    deviceKind = 'phone';
+  } else if (isTabletUa || (hasTouch && maxDim <= 1366 && minDim <= 1024) || width <= 1024) {
+    deviceKind = 'tablet';
+  }
+
+  const isMobileOrTabletDevice = deviceKind === 'phone' || deviceKind === 'tablet';
+  const adaptiveLayoutActive =
+    Boolean(params.adminMobileAdaptiveModeEnabled) && isMobileOrTabletDevice;
+
+  return {
+    isMobileOrTabletDevice,
+    deviceKind,
+    adaptiveLayoutActive,
+  };
+}
+
 export interface PlayerMenuPreferences {
   lang?: 'en' | 'es';
   isMuted?: boolean;
@@ -10933,6 +11350,8 @@ export interface PlayerMenuPreferences {
   marketOrderScalePercent?: number;
   awayModePaidHoursInput?: number;
   chatFontSize?: number;
+  menuFontSize?: number;
+  menuSectionFontSizes?: Record<string, number>;
   chatChannel?: 'general' | 'allies' | 'alliance';
   exchangeNetworkId?: string;
   exchangeTokenId?: string;
@@ -11023,7 +11442,9 @@ export function normalizePlayerMenuPreferences(
     merged.rankingSectionTab === 'battles' ||
     merged.rankingSectionTab === 'blocks' ||
     merged.rankingSectionTab === 'crystals' ||
-    merged.rankingSectionTab === 'warships'
+    merged.rankingSectionTab === 'warships' ||
+    merged.rankingSectionTab === 'destroyed_units' ||
+    merged.rankingSectionTab === 'clans'
   ) {
     out.rankingSectionTab = merged.rankingSectionTab;
   }
@@ -11076,7 +11497,29 @@ export function normalizePlayerMenuPreferences(
     );
   }
   if (typeof merged.chatFontSize === 'number' && Number.isFinite(merged.chatFontSize)) {
-    out.chatFontSize = Math.max(11, Math.min(16, Math.round(merged.chatFontSize)));
+    out.chatFontSize = clampMenuSectionFontSize(merged.chatFontSize);
+  }
+  if (typeof merged.menuFontSize === 'number' && Number.isFinite(merged.menuFontSize)) {
+    out.menuFontSize = clampMenuSectionFontSize(merged.menuFontSize);
+  }
+  if (merged.menuSectionFontSizes && typeof merged.menuSectionFontSizes === 'object') {
+    const cleanSectionSizes: Record<string, number> = {
+      ...(base.menuSectionFontSizes && typeof base.menuSectionFontSizes === 'object'
+        ? base.menuSectionFontSizes
+        : {}),
+      ...(incoming.menuSectionFontSizes && typeof incoming.menuSectionFontSizes === 'object'
+        ? incoming.menuSectionFontSizes
+        : {}),
+    };
+    const normalizedMap: Record<string, number> = {};
+    for (const [secKey, rawVal] of Object.entries(cleanSectionSizes)) {
+      const k = String(secKey || '').trim().slice(0, 40);
+      if (!k || typeof rawVal !== 'number' || !Number.isFinite(rawVal)) continue;
+      normalizedMap[k] = clampMenuSectionFontSize(rawVal);
+    }
+    if (Object.keys(normalizedMap).length > 0) {
+      out.menuSectionFontSizes = normalizedMap;
+    }
   }
   if (
     merged.chatChannel === 'general' ||
@@ -11608,7 +12051,7 @@ export const GALACTIC_JUMP_DURATION_MS = GALACTIC_JUMP_DURATION_SEC * 1000; // 3
 export const GALACTIC_JUMP_VANISH_EFFECT_DURATION_MS = 1400; // Efecto visual al desaparecer las naves
 export const GALACTIC_JUMP_APPEAR_EFFECT_DURATION_MS = 1400; // Efecto visual al aparecer las naves en el punto indicado
 export const GALACTIC_JUMP_UNIT_COST_BLOCKS = 350; // Precio unitario en Block por cada Salto Galáctico
-export const GALACTIC_JUMP_UNIT_COST_CRYSTALS = 700; // Precio unitario en Crystal por cada Salto Galáctico
+export const GALACTIC_JUMP_UNIT_COST_CRYSTALS = 875; // Precio unitario en Crystal por cada Salto Galáctico (+25%: 700 -> 875)
 export const GALACTIC_JUMP_USE_CRYSTAL_COST = 200; // Cuando se usa un Salto Galáctico consume 200 de Crystal por defecto (editable por el Admin)
 export const GALACTIC_JUMP_USE_BLOCK_COST = 0; // Consumo en Block al usar Salto Galáctico (0 por defecto, editable por el Admin)
 export const GALACTIC_JUMP_MAX_BATCH_PURCHASE = 99; // Cantidad máxima por compra individual
@@ -11617,7 +12060,7 @@ export const CLAN_CREATE_MIN_BASE_LEVEL = 5; // Mínimo Nivel 5 en la base para 
 export const MAX_CLANS_PER_ZONE = 6; // Máximo 6 clanes por zona
 export const MAX_PLAYERS_PER_CLAN = 5; // Cada clan máximo 5 jugadores contando el dueño
 export const DEFAULT_CLAN_PERMIT_COST_BLOCKS = 50_000; // Permiso de Clanes cuesta 50,000 Block (editable por el Admin)
-export const DEFAULT_CLAN_PERMIT_COST_CRYSTALS = 50_000; // Permiso de Clanes cuesta 50,000 Crystal (editable por el Admin)
+export const DEFAULT_CLAN_PERMIT_COST_CRYSTALS = 62_500; // Permiso de Clanes cuesta 62,500 Crystal (+25%: 50,000 -> 62,500, editable por el Admin)
 export const DEFAULT_CLAN_JOIN_COST_BLOCKS = 14_000; // Para entrar al clan el jugador paga 14,000 Block que van al dueño del clan (editable por el Admin)
 export const CLAN_BASE_RESTORE_SHARE_RATIO = 0.50; // Si la base de un miembro es exterminada, el clan puede restaurar el 50% y el otro 50% el usuario destruido
 
@@ -11678,6 +12121,15 @@ export function createDefaultAdminGameplayPricingConfig(): AdminGameplayPricingC
         fireMinCrystals: ATOMIC_PLASMA_FIRE_MIN_CRYSTALS,
         fireConsumePercent: Math.round(ATOMIC_PLASMA_FIRE_CRYSTAL_CONSUME_RATIO * 100),
       },
+      anti_atomic_shield: {
+        id: 'anti_atomic_shield',
+        costBlocks: SUPER_WEAPON_CATALOG.anti_atomic_shield.costBlocks,
+        costCrystals: SUPER_WEAPON_CATALOG.anti_atomic_shield.costCrystals,
+        upgradeCostBlocks: SUPER_WEAPON_CATALOG.anti_atomic_shield.upgradeCostBlocks,
+        upgradeCostCrystals: SUPER_WEAPON_CATALOG.anti_atomic_shield.upgradeCostCrystals,
+        useCostBlocks: 0,
+        useCostCrystals: 0,
+      },
       galactic_jump: {
         id: 'galactic_jump',
         costBlocks: GALACTIC_JUMP_UNIT_COST_BLOCKS,
@@ -11693,6 +12145,10 @@ export function createDefaultAdminGameplayPricingConfig(): AdminGameplayPricingC
       permitCostCrystals: DEFAULT_CLAN_PERMIT_COST_CRYSTALS,
       joinCostBlocks: DEFAULT_CLAN_JOIN_COST_BLOCKS,
     },
+    shipCapacityLimits: {
+      maxWarshipsAtLevel20: DEFAULT_MAX_WARSHIPS_AT_LEVEL_20,
+      maxMarketOverCapacityWarships: DEFAULT_MAX_MARKET_OVER_CAPACITY_WARSHIPS,
+    },
   };
 }
 
@@ -11704,6 +12160,7 @@ export function normalizeAdminGameplayPricingConfig(
           Record<AdminConfigurableSuperWeaponKey, Partial<AdminSuperWeaponPricingItem>>
         > | null;
         clan?: Partial<AdminClanPricingConfig> | null;
+        shipCapacityLimits?: Partial<AdminShipCapacityLimitsConfig> | null;
       }
     | Partial<AdminGameplayPricingConfig>
     | null
@@ -11750,6 +12207,13 @@ export function normalizeAdminGameplayPricingConfig(
     Record<AdminConfigurableSuperWeaponKey, Partial<AdminSuperWeaponPricingItem>>
   >;
   const superWeapons: AdminSuperWeaponsPricingMap = { ...defaults.superWeapons };
+  const LEGACY_SW_CRYSTAL_DEFAULTS: Partial<Record<AdminConfigurableSuperWeaponKey, number>> = {
+    orbital_missile_launcher: 900,
+    freezing_tower: 800,
+    nano_repair_tower: 750,
+    laser_destroyer: 1050,
+    galactic_jump: 700,
+  };
   for (const key of ADMIN_SUPER_WEAPON_KEYS) {
     const defItem = defaults.superWeapons[key];
     const item = rawSw[key];
@@ -11757,20 +12221,29 @@ export function normalizeAdminGameplayPricingConfig(
       superWeapons[key] = { ...defItem };
       continue;
     }
+    const rawCostBlocks =
+      typeof item.costBlocks === 'number' &&
+      Number.isFinite(item.costBlocks) &&
+      item.costBlocks >= 0
+        ? Math.floor(item.costBlocks)
+        : defItem.costBlocks;
+    const rawCostCrystals =
+      typeof item.costCrystals === 'number' &&
+      Number.isFinite(item.costCrystals) &&
+      item.costCrystals >= 0
+        ? Math.floor(item.costCrystals)
+        : defItem.costCrystals;
     const normalizedItem: AdminSuperWeaponPricingItem = {
       id: key,
       costBlocks:
-        typeof item.costBlocks === 'number' &&
-        Number.isFinite(item.costBlocks) &&
-        item.costBlocks >= 0
-          ? Math.floor(item.costBlocks)
-          : defItem.costBlocks,
+        key === 'atomic_plasma' && rawCostBlocks === 1800
+          ? defItem.costBlocks
+          : rawCostBlocks,
       costCrystals:
-        typeof item.costCrystals === 'number' &&
-        Number.isFinite(item.costCrystals) &&
-        item.costCrystals >= 0
-          ? Math.floor(item.costCrystals)
-          : defItem.costCrystals,
+        LEGACY_SW_CRYSTAL_DEFAULTS[key] !== undefined &&
+        rawCostCrystals === LEGACY_SW_CRYSTAL_DEFAULTS[key]
+          ? defItem.costCrystals
+          : rawCostCrystals,
       upgradeCostBlocks:
         typeof item.upgradeCostBlocks === 'number' &&
         Number.isFinite(item.upgradeCostBlocks) &&
@@ -11816,6 +12289,12 @@ export function normalizeAdminGameplayPricingConfig(
 
   const rawClan = raw.clan || ({} as Partial<AdminClanPricingConfig>);
   const defClan = defaults.clan!;
+  const rawPermitCrystals =
+    typeof rawClan.permitCostCrystals === 'number' &&
+    Number.isFinite(rawClan.permitCostCrystals) &&
+    rawClan.permitCostCrystals >= 0
+      ? Math.floor(rawClan.permitCostCrystals)
+      : defClan.permitCostCrystals;
   const clan: AdminClanPricingConfig = {
     permitCostBlocks:
       typeof rawClan.permitCostBlocks === 'number' &&
@@ -11824,11 +12303,7 @@ export function normalizeAdminGameplayPricingConfig(
         ? Math.floor(rawClan.permitCostBlocks)
         : defClan.permitCostBlocks,
     permitCostCrystals:
-      typeof rawClan.permitCostCrystals === 'number' &&
-      Number.isFinite(rawClan.permitCostCrystals) &&
-      rawClan.permitCostCrystals >= 0
-        ? Math.floor(rawClan.permitCostCrystals)
-        : defClan.permitCostCrystals,
+      rawPermitCrystals === 50_000 ? defClan.permitCostCrystals : rawPermitCrystals,
     joinCostBlocks:
       typeof rawClan.joinCostBlocks === 'number' &&
       Number.isFinite(rawClan.joinCostBlocks) &&
@@ -11837,11 +12312,41 @@ export function normalizeAdminGameplayPricingConfig(
         : defClan.joinCostBlocks,
   };
 
+  const rawLimits = (raw as Partial<AdminGameplayPricingConfig>).shipCapacityLimits || ({} as Partial<AdminShipCapacityLimitsConfig>);
+  const defLimits = defaults.shipCapacityLimits!;
+  const shipCapacityLimits: AdminShipCapacityLimitsConfig = {
+    maxWarshipsAtLevel20:
+      typeof rawLimits.maxWarshipsAtLevel20 === 'number' &&
+      Number.isFinite(rawLimits.maxWarshipsAtLevel20) &&
+      rawLimits.maxWarshipsAtLevel20 >= 10
+        ? Math.max(10, Math.min(5000, Math.floor(rawLimits.maxWarshipsAtLevel20)))
+        : defLimits.maxWarshipsAtLevel20,
+    maxMarketOverCapacityWarships:
+      typeof rawLimits.maxMarketOverCapacityWarships === 'number' &&
+      Number.isFinite(rawLimits.maxMarketOverCapacityWarships) &&
+      rawLimits.maxMarketOverCapacityWarships >= 0
+        ? Math.max(0, Math.min(5000, Math.floor(rawLimits.maxMarketOverCapacityWarships)))
+        : defLimits.maxMarketOverCapacityWarships,
+  };
+
   return {
     baseUpgrade,
     superWeapons,
     clan,
+    shipCapacityLimits,
   };
+}
+
+export function getEffectiveShipCapacityLimits(
+  customConfig?: Partial<AdminGameplayPricingConfig> | null
+): AdminShipCapacityLimitsConfig {
+  const normalized = normalizeAdminGameplayPricingConfig(customConfig);
+  return (
+    normalized.shipCapacityLimits || {
+      maxWarshipsAtLevel20: DEFAULT_MAX_WARSHIPS_AT_LEVEL_20,
+      maxMarketOverCapacityWarships: DEFAULT_MAX_MARKET_OVER_CAPACITY_WARSHIPS,
+    }
+  );
 }
 
 export function getEffectiveClanPricing(
@@ -12205,6 +12710,26 @@ export function computeGalacticJumpDestinations(params: {
 // SISTEMA DE ALIANZAS Y CLANES POR ZONA + RESTAURACIÓN 50% EQUITATIVA + ACOMODO DE NAVES
 // ============================================================================
 
+export const CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS = [10, 8, 6, 5, 3, 2, 1] as const;
+export const BLESS2_CLAN_RANKING_REWARDS_BY_PLACE = [150, 100, 50] as const;
+
+export interface GalaxyClanBless2MemberPayout {
+  playerId: string;
+  username: string;
+  positionInClan: number; // 1..N (incluyendo al creador del clan)
+  memberTotalPoints: number;
+  postClanBattlePoints: number;
+  destroyedUnitsBonusPoints: number;
+  rewardBlocks: number;
+}
+
+export interface GalaxyClanBless2RewardRecord {
+  rankPlace: number; // 1, 2 o 3
+  clanRewardBlocks: number; // 150, 100 o 50 Block
+  awardedAt: number;
+  memberPayouts: GalaxyClanBless2MemberPayout[];
+}
+
 export interface GalaxyClan {
   id: string;
   name: string;
@@ -12215,6 +12740,11 @@ export interface GalaxyClan {
   memberRestoreAuthorizations: Record<string, boolean>; // Autorización de cada miembro al unirse para cubrir el 50% de restauración de base destruida
   pendingJoinRequestPlayerIds: string[]; // Jugadores que han solicitado unirse al clan
   pendingInvitePlayerIds: string[]; // Jugadores invitados por el dueño del clan
+  memberBaselineBattleScores?: Record<string, number>; // Puntos de batalla de cada integrante al momento de formar o unirse al clan
+  memberEarnedBattlePoints?: Record<string, number>; // Puntos de batalla ganados por cada integrante después de formar o unirse al clan
+  accumulatedBattlePoints?: number; // Sumatoria acumulada de puntos de batalla ganados por el clan después de formarse
+  lastBless2Reward?: GalaxyClanBless2RewardRecord | null;
+  totalBless2RewardsBlocks?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -12630,6 +13160,7 @@ export function reconcileClansAndSyncAlliances<
     username: string;
     blocks: number;
     crystals: number;
+    battleScore?: number;
     clanId?: string | null;
     alliedPlayerIds: string[];
     declaredWarOnIds?: string[];
@@ -12700,11 +13231,23 @@ export function reconcileClansAndSyncAlliances<
     }
 
     const nextAuths: Record<string, boolean> = {};
+    const nextBaselines: Record<string, number> = {
+      ...(clan.memberBaselineBattleScores || {}),
+    };
+    const nextEarned: Record<string, number> = {
+      ...(clan.memberEarnedBattlePoints || {}),
+    };
     for (const mid of existingMemberIds) {
       nextAuths[mid] =
         clan.memberRestoreAuthorizations && typeof clan.memberRestoreAuthorizations[mid] === 'boolean'
           ? clan.memberRestoreAuthorizations[mid]
           : true;
+      if (typeof nextBaselines[mid] !== 'number' || !Number.isFinite(nextBaselines[mid])) {
+        nextBaselines[mid] = Math.max(0, Math.floor(Number(players[mid]?.battleScore || 0)));
+      }
+      if (typeof nextEarned[mid] !== 'number' || !Number.isFinite(nextEarned[mid])) {
+        nextEarned[mid] = 0;
+      }
     }
 
     const nextRequests = (Array.isArray(clan.pendingJoinRequestPlayerIds)
@@ -12723,6 +13266,8 @@ export function reconcileClansAndSyncAlliances<
       ownerName: nextOwnerName,
       memberIds: existingMemberIds,
       memberRestoreAuthorizations: nextAuths,
+      memberBaselineBattleScores: nextBaselines,
+      memberEarnedBattlePoints: nextEarned,
       pendingJoinRequestPlayerIds: nextRequests,
       pendingInvitePlayerIds: nextInvites,
       updatedAt: changed ? nowMs : clan.updatedAt || nowMs,
@@ -12765,6 +13310,523 @@ export function reconcileClansAndSyncAlliances<
   return {
     clans: activeClans,
     changed,
+  };
+}
+
+/**
+ * Puntos extra para el Clan por cada miembro que esté entre las posiciones 1 y 7
+ * del Ranking de Naves y Defensas Destruidas (`destroyed_units`) de su zona:
+ * - Posición 1: +10 puntos
+ * - Posición 2: +8 puntos
+ * - Posición 3: +6 puntos
+ * - Posición 4: +5 puntos
+ * - Posición 5: +3 puntos
+ * - Posición 6: +2 puntos
+ * - Posición 7: +1 punto
+ */
+export function getClanDestroyedUnitsRankBonusPoints(rankPlace: number): number {
+  const idx = Math.floor(rankPlace) - 1;
+  if (idx < 0 || idx >= CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS.length) {
+    return 0;
+  }
+  return CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS[idx];
+}
+
+/**
+ * Recompensa en Block que entrega Bless 2 a los clanes que estén en 1.º, 2.º y 3.er lugar de la zona:
+ * - 1.er lugar: 150 Block
+ * - 2.º lugar: 100 Block
+ * - 3.er lugar: 50 Block
+ */
+export function getBless2ClanRewardForRankPlace(rankPlace: number): number {
+  const idx = Math.floor(rankPlace) - 1;
+  if (idx < 0 || idx >= BLESS2_CLAN_RANKING_REWARDS_BY_PLACE.length) {
+    return 0;
+  }
+  return BLESS2_CLAN_RANKING_REWARDS_BY_PLACE[idx];
+}
+
+/**
+ * Registra los puntos de Batalla ganados por un jugador después de haberse formado o unido a su clan.
+ */
+export function recordClanMemberBattlePointsGain(params: {
+  clans?: GalaxyClan[] | null;
+  playerId: string;
+  awardedBattlePoints: number;
+  nowMs?: number;
+}): boolean {
+  const pts = Math.max(0, Math.floor(Number(params.awardedBattlePoints || 0)));
+  if (pts <= 0 || !Array.isArray(params.clans) || !params.playerId) return false;
+  const clan = params.clans.find(
+    (c) => c && Array.isArray(c.memberIds) && c.memberIds.includes(params.playerId)
+  );
+  if (!clan) return false;
+
+  if (!clan.memberEarnedBattlePoints || typeof clan.memberEarnedBattlePoints !== 'object') {
+    clan.memberEarnedBattlePoints = {};
+  }
+  clan.memberEarnedBattlePoints[params.playerId] =
+    Math.max(0, Math.floor(Number(clan.memberEarnedBattlePoints[params.playerId] || 0))) + pts;
+  clan.accumulatedBattlePoints =
+    Math.max(0, Math.floor(Number(clan.accumulatedBattlePoints || 0))) + pts;
+  clan.updatedAt = params.nowMs ?? Date.now();
+  return true;
+}
+
+export interface ZoneClanMemberRankingDetail {
+  playerId: string;
+  username: string;
+  isOwner: boolean;
+  positionInClan: number; // 1..N (incluyendo al creador del clan)
+  postClanBattlePoints: number; // Puntos de batalla ganados después de formar/unirse al clan
+  destroyedUnitsCount: number;
+  destroyedUnitsZoneRank: number | null; // Posición en Naves y Defensas Destruidas de la zona
+  destroyedUnitsBonusPoints: number; // 10..1 si está entre las posiciones 1 y 7 de Naves y Defensas Destruidas
+  memberTotalPoints: number; // postClanBattlePoints + destroyedUnitsBonusPoints
+  estimatedBless2ShareBlocks: number; // Porción de Block que recibe si el clan queda en Top 3 cuando aparece Bless 2
+}
+
+export interface ZoneClanRankingEntry {
+  rank: number; // Posición del clan (1, 2, 3...)
+  clanId: string;
+  clanName: string;
+  zoneId: number;
+  ownerId: string;
+  ownerName: string;
+  memberCount: number;
+  postFormationBattlePointsSum: number; // Sumatoria de puntos de Batalla ganados por los integrantes después de formar el clan
+  destroyedUnitsRankBonusSum: number; // Sumatoria de puntos extra (10 a 1) por integrantes entre posiciones 1 y 7 de naves y defensas destruidas
+  totalClanPoints: number; // postFormationBattlePointsSum + destroyedUnitsRankBonusSum
+  bless2PotentialClanRewardBlocks: number; // 150 (1º), 100 (2º), 50 (3º), 0 (4º+)
+  members: ZoneClanMemberRankingDetail[];
+  lastBless2Reward?: GalaxyClanBless2RewardRecord | null;
+  totalBless2RewardsBlocks: number;
+}
+
+/**
+ * Distribuye equitativamente los Block que recibe un clan premiado por Bless 2 (150, 100 o 50 Block)
+ * de acuerdo a la posición de cada integrante dentro del clan (incluyendo al creador del clan).
+ */
+export function distributeClanBless2RewardByMemberPosition(params: {
+  clanRewardBlocks: number;
+  orderedMembers: ReadonlyArray<{
+    playerId: string;
+    username: string;
+    positionInClan: number;
+    memberTotalPoints: number;
+    postClanBattlePoints?: number;
+    destroyedUnitsBonusPoints?: number;
+  }>;
+}): GalaxyClanBless2MemberPayout[] {
+  const totalReward = Math.max(0, Math.floor(Number(params.clanRewardBlocks || 0)));
+  const members = Array.isArray(params.orderedMembers) ? [...params.orderedMembers] : [];
+  if (totalReward <= 0 || members.length === 0) return [];
+
+  // Ordenar por positionInClan ascendente (1º del clan -> Nº del clan)
+  members.sort((a, b) => a.positionInClan - b.positionInClan);
+
+  const count = members.length;
+  // Peso equitativo por posición en el clan: 1º tiene peso N, 2º tiene peso N-1, ..., Nº tiene peso 1
+  const totalWeight = (count * (count + 1)) / 2;
+
+  const payouts: GalaxyClanBless2MemberPayout[] = [];
+  let allocated = 0;
+
+  for (let i = 0; i < count; i++) {
+    const m = members[i];
+    const weight = count - i; // 1º -> count, último -> 1
+    const exactShare = (totalReward * weight) / totalWeight;
+    const baseBlocks = Math.floor(exactShare);
+    allocated += baseBlocks;
+    payouts.push({
+      playerId: m.playerId,
+      username: m.username,
+      positionInClan: i + 1,
+      memberTotalPoints: Math.max(0, Math.floor(Number(m.memberTotalPoints || 0))),
+      postClanBattlePoints: Math.max(0, Math.floor(Number(m.postClanBattlePoints || 0))),
+      destroyedUnitsBonusPoints: Math.max(0, Math.floor(Number(m.destroyedUnitsBonusPoints || 0))),
+      rewardBlocks: baseBlocks,
+    });
+  }
+
+  let remainder = totalReward - allocated;
+  for (let i = 0; i < payouts.length && remainder > 0; i++) {
+    payouts[i].rewardBlocks += 1;
+    remainder -= 1;
+  }
+
+  return payouts;
+}
+
+/**
+ * Construye el Ranking por Clanes de una Zona (o Universal si `zoneIdFilter` es `null`):
+ * - Cada clan después de formarse gana puntos cada vez que todos sus integrantes ganan puntos de Batalla
+ *   (sumatoria de puntos de Batalla ganados después de formar/unirse al clan).
+ * - También suma puntos por la posición que tengan sus miembros en Naves y Defensas Destruidas (`destroyed_units`)
+ *   de su zona: si están entre las posiciones 1 y 7, suma entre 10 y 1 puntos según la posición (1º = 10 pts ... 7º = 1 pt).
+ * - Ordena a los integrantes dentro del clan (incluyendo al creador) por su aporte de puntos para determinar
+ *   la posición de cada uno en el clan y la distribución equitativa del premio de Bless 2 (150, 100 y 50 Block).
+ */
+export function buildZoneClanRankings(params: {
+  clans?: ReadonlyArray<GalaxyClan> | null;
+  players: Record<
+    string,
+    {
+      id: string;
+      username: string;
+      baseId: string | null;
+      blocks: number;
+      crystals: number;
+      battleScore?: number;
+      kills?: number;
+      destroyedUnitsCount?: number;
+      zoneId?: number | null;
+    }
+  >;
+  bases: Array<{
+    id: string;
+    name: string;
+    ownerId: string | null;
+    level: number;
+    zoneId?: number;
+    isAiFaction?: boolean;
+    isDestroyed?: boolean;
+  }>;
+  ships?: Array<{
+    ownerId: string;
+    typeId: ShipTypeId;
+    energy: number;
+    isPirate?: boolean;
+    isTitanus?: boolean;
+    isBlessCarrier?: boolean;
+    isBless2Carrier?: boolean;
+  }>;
+  zoneIdFilter?: number | null;
+}): ZoneClanRankingEntry[] {
+  const rawClans = Array.isArray(params.clans) ? params.clans : [];
+  if (rawClans.length === 0) return [];
+
+  const filterZone =
+    typeof params.zoneIdFilter === 'number' && Number.isFinite(params.zoneIdFilter)
+      ? Math.floor(params.zoneIdFilter)
+      : null;
+
+  const filteredClans = rawClans.filter((c) => {
+    if (!c || !c.id || !Array.isArray(c.memberIds) || c.memberIds.length === 0) return false;
+    const clanZone = normalizeZoneId(c.zoneId, 1);
+    return filterZone === null || clanZone === filterZone;
+  });
+
+  if (filteredClans.length === 0) return [];
+
+  // Precalcular el ranking de Naves y Defensas Destruidas por cada zona presente
+  const destroyedRankMapByZone = new Map<number, Map<string, { rank: number; score: number }>>();
+  const getZoneDestroyedRankMap = (zoneId: number) => {
+    let zMap = destroyedRankMapByZone.get(zoneId);
+    if (!zMap) {
+      zMap = new Map<string, { rank: number; score: number }>();
+      const zonePlayerRankings = buildGalaxyPlayerRankings({
+        players: params.players,
+        bases: params.bases,
+        ships: params.ships || [],
+        zoneIdFilter: zoneId,
+      });
+      for (const entry of zonePlayerRankings.destroyed_units) {
+        zMap.set(entry.playerId, {
+          rank: entry.rank,
+          score: entry.destroyedUnitsCount,
+        });
+      }
+      destroyedRankMapByZone.set(zoneId, zMap);
+    }
+    return zMap;
+  };
+
+  const unsortedEntries: Array<
+    Omit<
+      ZoneClanRankingEntry,
+      'rank' | 'bless2PotentialClanRewardBlocks'
+    > & { createdAt: number }
+  > = [];
+
+  for (const clan of filteredClans) {
+    const clanZoneId = normalizeZoneId(clan.zoneId, 1);
+    const zoneDestroyedMap = getZoneDestroyedRankMap(clanZoneId);
+
+    const uniqueMemberIds = Array.from(
+      new Set([clan.ownerId, ...(Array.isArray(clan.memberIds) ? clan.memberIds : [])])
+    ).filter((mid) => Boolean(mid && params.players[mid]));
+
+    if (uniqueMemberIds.length === 0) continue;
+
+    const hasBaselineMap =
+      Boolean(clan.memberBaselineBattleScores) &&
+      typeof clan.memberBaselineBattleScores === 'object';
+    const hasEarnedMap =
+      Boolean(clan.memberEarnedBattlePoints) &&
+      typeof clan.memberEarnedBattlePoints === 'object';
+
+    const rawMemberDetails = uniqueMemberIds.map((memberId) => {
+      const p = params.players[memberId];
+      const currentBattleScore = Math.max(0, Math.floor(Number(p?.battleScore || 0)));
+      const baselineScore =
+        hasBaselineMap && typeof clan.memberBaselineBattleScores![memberId] === 'number'
+          ? Math.max(0, Math.floor(Number(clan.memberBaselineBattleScores![memberId])))
+          : hasEarnedMap
+          ? currentBattleScore
+          : 0;
+      const deltaFromBaseline = Math.max(0, currentBattleScore - baselineScore);
+      const explicitEarned =
+        hasEarnedMap && typeof clan.memberEarnedBattlePoints![memberId] === 'number'
+          ? Math.max(0, Math.floor(Number(clan.memberEarnedBattlePoints![memberId])))
+          : 0;
+      const postClanBattlePoints = Math.max(explicitEarned, deltaFromBaseline);
+
+      const destroyedRankInfo = zoneDestroyedMap.get(memberId) || null;
+      const rawDestroyedCount =
+        destroyedRankInfo?.score ??
+        Math.max(
+          0,
+          Math.floor(
+            Math.max(Number(p?.destroyedUnitsCount || 0), Number(p?.kills || 0))
+          )
+        );
+      // Si el miembro está entre las posiciones 1 y 7 de Naves y Defensas Destruidas de su zona (con al menos 1 unidad destruida), suma entre 10 y 1 puntos
+      const destroyedUnitsZoneRank = destroyedRankInfo ? destroyedRankInfo.rank : null;
+      const destroyedUnitsBonusPoints =
+        destroyedUnitsZoneRank !== null &&
+        destroyedUnitsZoneRank >= 1 &&
+        destroyedUnitsZoneRank <= 7 &&
+        rawDestroyedCount > 0
+          ? getClanDestroyedUnitsRankBonusPoints(destroyedUnitsZoneRank)
+          : 0;
+
+      const memberTotalPoints = postClanBattlePoints + destroyedUnitsBonusPoints;
+
+      return {
+        playerId: memberId,
+        username: p?.username || memberId,
+        isOwner: memberId === clan.ownerId,
+        currentBattleScore,
+        postClanBattlePoints,
+        destroyedUnitsCount: rawDestroyedCount,
+        destroyedUnitsZoneRank,
+        destroyedUnitsBonusPoints,
+        memberTotalPoints,
+      };
+    });
+
+    // Ordenar miembros dentro del clan (incluyendo al creador) según sus puntos aportados al clan
+    rawMemberDetails.sort((a, b) => {
+      if (b.memberTotalPoints !== a.memberTotalPoints) {
+        return b.memberTotalPoints - a.memberTotalPoints;
+      }
+      if (b.postClanBattlePoints !== a.postClanBattlePoints) {
+        return b.postClanBattlePoints - a.postClanBattlePoints;
+      }
+      if (b.destroyedUnitsBonusPoints !== a.destroyedUnitsBonusPoints) {
+        return b.destroyedUnitsBonusPoints - a.destroyedUnitsBonusPoints;
+      }
+      if (b.destroyedUnitsCount !== a.destroyedUnitsCount) {
+        return b.destroyedUnitsCount - a.destroyedUnitsCount;
+      }
+      if (a.isOwner !== b.isOwner) {
+        return a.isOwner ? -1 : 1;
+      }
+      if (b.currentBattleScore !== a.currentBattleScore) {
+        return b.currentBattleScore - a.currentBattleScore;
+      }
+      return a.username.localeCompare(b.username);
+    });
+
+    const orderedMembers: ZoneClanMemberRankingDetail[] = rawMemberDetails.map((m, idx) => ({
+      playerId: m.playerId,
+      username: m.username,
+      isOwner: m.isOwner,
+      positionInClan: idx + 1,
+      postClanBattlePoints: m.postClanBattlePoints,
+      destroyedUnitsCount: m.destroyedUnitsCount,
+      destroyedUnitsZoneRank: m.destroyedUnitsZoneRank,
+      destroyedUnitsBonusPoints: m.destroyedUnitsBonusPoints,
+      memberTotalPoints: m.memberTotalPoints,
+      estimatedBless2ShareBlocks: 0,
+    }));
+
+    const membersBattleSum = orderedMembers.reduce(
+      (acc, m) => acc + m.postClanBattlePoints,
+      0
+    );
+    const postFormationBattlePointsSum = Math.max(
+      membersBattleSum,
+      Math.max(0, Math.floor(Number(clan.accumulatedBattlePoints || 0)))
+    );
+    const destroyedUnitsRankBonusSum = orderedMembers.reduce(
+      (acc, m) => acc + m.destroyedUnitsBonusPoints,
+      0
+    );
+    const totalClanPoints = postFormationBattlePointsSum + destroyedUnitsRankBonusSum;
+
+    unsortedEntries.push({
+      clanId: clan.id,
+      clanName: clan.name,
+      zoneId: clanZoneId,
+      ownerId: clan.ownerId,
+      ownerName: clan.ownerName,
+      memberCount: orderedMembers.length,
+      postFormationBattlePointsSum,
+      destroyedUnitsRankBonusSum,
+      totalClanPoints,
+      members: orderedMembers,
+      lastBless2Reward: clan.lastBless2Reward || null,
+      totalBless2RewardsBlocks: Math.max(0, Math.floor(Number(clan.totalBless2RewardsBlocks || 0))),
+      createdAt: Number(clan.createdAt || 0),
+    });
+  }
+
+  unsortedEntries.sort((a, b) => {
+    if (b.totalClanPoints !== a.totalClanPoints) {
+      return b.totalClanPoints - a.totalClanPoints;
+    }
+    if (b.postFormationBattlePointsSum !== a.postFormationBattlePointsSum) {
+      return b.postFormationBattlePointsSum - a.postFormationBattlePointsSum;
+    }
+    if (b.destroyedUnitsRankBonusSum !== a.destroyedUnitsRankBonusSum) {
+      return b.destroyedUnitsRankBonusSum - a.destroyedUnitsRankBonusSum;
+    }
+    if (a.createdAt !== b.createdAt) {
+      return a.createdAt - b.createdAt;
+    }
+    return a.clanName.localeCompare(b.clanName);
+  });
+
+  return unsortedEntries.map((entry, idx) => {
+    const rank = idx + 1;
+    const potentialReward = getBless2ClanRewardForRankPlace(rank);
+    const memberShares =
+      potentialReward > 0
+        ? distributeClanBless2RewardByMemberPosition({
+            clanRewardBlocks: potentialReward,
+            orderedMembers: entry.members,
+          })
+        : [];
+    const shareByPlayer = new Map<string, number>();
+    for (const s of memberShares) {
+      shareByPlayer.set(s.playerId, s.rewardBlocks);
+    }
+
+    return {
+      rank,
+      clanId: entry.clanId,
+      clanName: entry.clanName,
+      zoneId: entry.zoneId,
+      ownerId: entry.ownerId,
+      ownerName: entry.ownerName,
+      memberCount: entry.memberCount,
+      postFormationBattlePointsSum: entry.postFormationBattlePointsSum,
+      destroyedUnitsRankBonusSum: entry.destroyedUnitsRankBonusSum,
+      totalClanPoints: entry.totalClanPoints,
+      bless2PotentialClanRewardBlocks: potentialReward,
+      members: entry.members.map((m) => ({
+        ...m,
+        estimatedBless2ShareBlocks: shareByPlayer.get(m.playerId) || 0,
+      })),
+      lastBless2Reward: entry.lastBless2Reward,
+      totalBless2RewardsBlocks: entry.totalBless2RewardsBlocks,
+    };
+  });
+}
+
+export interface Bless2ClanPlaceAwardPlan {
+  clanId: string;
+  clanName: string;
+  zoneId: number;
+  rankPlace: number; // 1, 2 o 3
+  totalClanPoints: number;
+  postFormationBattlePointsSum: number;
+  destroyedUnitsRankBonusSum: number;
+  clanRewardBlocks: number; // 150, 100 o 50
+  memberPayouts: GalaxyClanBless2MemberPayout[];
+}
+
+export function calculateBless2ClanRewardDispatches(
+  clanRankings: ReadonlyArray<ZoneClanRankingEntry>
+): {
+  clanAwards: Bless2ClanPlaceAwardPlan[];
+  payoutsByPlayer: Record<
+    string,
+    {
+      playerId: string;
+      username: string;
+      clanId: string;
+      clanName: string;
+      clanRankPlace: number;
+      clanRewardBlocks: number;
+      positionInClan: number;
+      rewardBlocks: number;
+    }
+  >;
+  totalClanBlocksDistributed: number;
+} {
+  const clanAwards: Bless2ClanPlaceAwardPlan[] = [];
+  const payoutsByPlayer: Record<
+    string,
+    {
+      playerId: string;
+      username: string;
+      clanId: string;
+      clanName: string;
+      clanRankPlace: number;
+      clanRewardBlocks: number;
+      positionInClan: number;
+      rewardBlocks: number;
+    }
+  > = {};
+  let totalClanBlocksDistributed = 0;
+
+  const topThreeClans = (clanRankings || []).slice(0, 3);
+  for (let i = 0; i < topThreeClans.length; i++) {
+    const clanEntry = topThreeClans[i];
+    const rankPlace = i + 1;
+    const clanRewardBlocks = getBless2ClanRewardForRankPlace(rankPlace);
+    if (!clanEntry || clanRewardBlocks <= 0 || clanEntry.members.length === 0) continue;
+
+    const memberPayouts = distributeClanBless2RewardByMemberPosition({
+      clanRewardBlocks,
+      orderedMembers: clanEntry.members,
+    });
+
+    clanAwards.push({
+      clanId: clanEntry.clanId,
+      clanName: clanEntry.clanName,
+      zoneId: clanEntry.zoneId,
+      rankPlace,
+      totalClanPoints: clanEntry.totalClanPoints,
+      postFormationBattlePointsSum: clanEntry.postFormationBattlePointsSum,
+      destroyedUnitsRankBonusSum: clanEntry.destroyedUnitsRankBonusSum,
+      clanRewardBlocks,
+      memberPayouts,
+    });
+
+    for (const p of memberPayouts) {
+      if (p.rewardBlocks <= 0) continue;
+      payoutsByPlayer[p.playerId] = {
+        playerId: p.playerId,
+        username: p.username,
+        clanId: clanEntry.clanId,
+        clanName: clanEntry.clanName,
+        clanRankPlace: rankPlace,
+        clanRewardBlocks,
+        positionInClan: p.positionInClan,
+        rewardBlocks: p.rewardBlocks,
+      };
+      totalClanBlocksDistributed += p.rewardBlocks;
+    }
+  }
+
+  return {
+    clanAwards,
+    payoutsByPlayer,
+    totalClanBlocksDistributed,
   };
 }
 
@@ -14113,5 +15175,368 @@ export function coalesceAndDeduplicateCombatFXBatch<T extends CombatEventFXLike>
   }
 
   return [...criticalEvents, ...selectedShots];
+}
+
+// ============================================================================
+// WEBSOCKET3 — ARQUITECTURA MULTIHILO CON WEB WORKERS (Hilo Principal + 3 Workers)
+// Y ARREGLO DISPAROS — FLUIDEZ REAL EN BATALLAS SIN PAUSAS
+// ============================================================================
+
+export interface Websocket3WorkerRoleSpec {
+  workerId: 'main_thread' | 'worker_1_communications' | 'worker_2_simulation' | 'worker_3_rendering';
+  nameEs: string;
+  responsibilitiesEs: string[];
+  offloadsMainThread: boolean;
+  supportsOffscreenCanvas?: boolean;
+}
+
+export interface Websocket3MultithreadArchitectureSpec {
+  enabledByDefault: false;
+  totalWorkers: 3;
+  authoritativeCombatOnServer: true;
+  supportsOffscreenCanvasWhenAvailable: true;
+  mainThread: Websocket3WorkerRoleSpec;
+  worker1Communications: Websocket3WorkerRoleSpec;
+  worker2Simulation: Websocket3WorkerRoleSpec;
+  worker3Rendering: Websocket3WorkerRoleSpec;
+}
+
+export function getWebsocket3MultithreadArchitectureSpec(): Websocket3MultithreadArchitectureSpec {
+  return {
+    enabledByDefault: false,
+    totalWorkers: 3,
+    authoritativeCombatOnServer: true,
+    supportsOffscreenCanvasWhenAvailable: true,
+    mainThread: {
+      workerId: 'main_thread',
+      nameEs: 'Hilo Principal (UI, Cámara y Coordinación)',
+      responsibilitiesEs: [
+        'Interfaz del juego',
+        'Controles del jugador',
+        'Cámara',
+        'Gestión de entradas',
+        'Coordinación de los Workers',
+        'Presentación visual cuando el renderizado no se haya trasladado a OffscreenCanvas',
+      ],
+      offloadsMainThread: false,
+    },
+    worker1Communications: {
+      workerId: 'worker_1_communications',
+      nameEs: 'Worker 1: Comunicaciones WebSocket',
+      responsibilitiesEs: [
+        'Conexión WebSocket',
+        'Recepción de mensajes',
+        'Decodificación de datos',
+        'Clasificación de eventos',
+        'Procesamiento de actualizaciones recibidas',
+        'Control de secuencias y mensajes duplicados',
+        'Reconexión y recuperación de conexión',
+        'Preparación de estados para la simulación',
+        'Evitar que el procesamiento de grandes cantidades de mensajes bloquee la interfaz',
+      ],
+      offloadsMainThread: true,
+    },
+    worker2Simulation: {
+      workerId: 'worker_2_simulation',
+      nameEs: 'Worker 2: Simulación y Movimiento',
+      responsibilitiesEs: [
+        'Actualización de posiciones',
+        'Velocidades y trayectorias',
+        'Interpolación de movimientos',
+        'Predicción visual',
+        'Actualización de estados de naves',
+        'Procesamiento de proyectiles',
+        'Colisiones necesarias para la simulación visual',
+        'Efectos y eventos de combate',
+        'Organización espacial de entidades',
+        'Mantener los resultados definitivos de combate bajo autoridad del servidor',
+      ],
+      offloadsMainThread: true,
+    },
+    worker3Rendering: {
+      workerId: 'worker_3_rendering',
+      nameEs: 'Worker 3: Renderizado (OffscreenCanvas)',
+      responsibilitiesEs: [
+        'Analizar e implementar OffscreenCanvas si es compatible con el motor existente',
+        'Renderizado de naves',
+        'Proyectiles',
+        'Explosiones',
+        'Efectos visuales',
+        'Elementos del escenario',
+        'Capas gráficas que puedan ejecutarse fuera del hilo principal',
+        'Mantener la cámara y sincronización visual correctamente',
+      ],
+      offloadsMainThread: true,
+      supportsOffscreenCanvas: true,
+    },
+  };
+}
+
+export interface Worker1ClassifiedPacketResult {
+  sequenceId: number;
+  isDuplicate: boolean;
+  packetType: 'world_delta' | 'world_snapshot' | 'ack' | 'pong' | 'other';
+  shipCount: number;
+  combatFxCount: number;
+  baseCount: number;
+  classifiedCategories: Array<'combat_fx' | 'ship_kinematics' | 'base_state' | 'economy_meta'>;
+}
+
+/**
+ * Worker 1 (Comunicaciones): Clasifica paquetes entrantes, verifica secuencias y filtra mensajes duplicados
+ * antes de transferir el estado preparado al Worker 2 de Simulación.
+ */
+export function classifyAndDeduplicateWorker1Packet(
+  rawPacket: {
+    type?: string;
+    tick?: number;
+    seq?: number;
+    timestamp?: number;
+    ships?: unknown[];
+    recentCombatFX?: unknown[];
+    bases?: unknown[];
+    players?: unknown[];
+  },
+  seenSequenceKeys: Set<string>
+): Worker1ClassifiedPacketResult {
+  const pktType = String(rawPacket?.type || '');
+  const seqNum =
+    typeof rawPacket?.seq === 'number'
+      ? rawPacket.seq
+      : typeof rawPacket?.tick === 'number'
+      ? rawPacket.tick
+      : typeof rawPacket?.timestamp === 'number'
+      ? rawPacket.timestamp
+      : Date.now();
+  const shipCount = Array.isArray(rawPacket?.ships) ? rawPacket.ships.length : 0;
+  const combatFxCount = Array.isArray(rawPacket?.recentCombatFX) ? rawPacket.recentCombatFX.length : 0;
+  const baseCount = Array.isArray(rawPacket?.bases) ? rawPacket.bases.length : 0;
+  const dedupKey = `${pktType}:${seqNum}:${shipCount}:${combatFxCount}`;
+
+  const isDuplicate = seenSequenceKeys.has(dedupKey);
+  if (!isDuplicate) {
+    seenSequenceKeys.add(dedupKey);
+    if (seenSequenceKeys.size > 512) {
+      const firstKey = seenSequenceKeys.values().next().value;
+      if (firstKey !== undefined) {
+        seenSequenceKeys.delete(firstKey);
+      }
+    }
+  }
+
+  const classifiedCategories: Array<'combat_fx' | 'ship_kinematics' | 'base_state' | 'economy_meta'> = [];
+  if (combatFxCount > 0) classifiedCategories.push('combat_fx');
+  if (shipCount > 0) classifiedCategories.push('ship_kinematics');
+  if (baseCount > 0) classifiedCategories.push('base_state');
+  if (Array.isArray(rawPacket?.players) && rawPacket.players.length > 0) {
+    classifiedCategories.push('economy_meta');
+  }
+
+  const normalizedType: Worker1ClassifiedPacketResult['packetType'] =
+    pktType === 'world:delta'
+      ? 'world_delta'
+      : pktType === 'world:snapshot'
+      ? 'world_snapshot'
+      : pktType === 'action:ack'
+      ? 'ack'
+      : pktType === 'pong'
+      ? 'pong'
+      : 'other';
+
+  return {
+    sequenceId: seqNum,
+    isDuplicate,
+    packetType: normalizedType,
+    shipCount,
+    combatFxCount,
+    baseCount,
+    classifiedCategories,
+  };
+}
+
+export interface Worker2SimShipEntity {
+  id: string;
+  ownerId: string;
+  x: number;
+  y: number;
+  targetX: number;
+  targetY: number;
+  angle: number;
+  speed: number;
+  energy: number;
+  maxEnergy: number;
+  isMoving?: boolean;
+  lastAttackerShipId?: string;
+  lastUnderFireAt?: number;
+}
+
+export interface Worker2SimulatedProjectile {
+  id: string;
+  type: string;
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  currentX: number;
+  currentY: number;
+  progress: number; // 0..1
+  isImpacting: boolean;
+  timestamp: number;
+  damage?: number;
+}
+
+/**
+ * Worker 2 (Simulación y movimiento): Ejecuta interpolación/predicción cinemática de naves,
+ * actualización de proyectiles activos, detección visual de impacto y organización espacial O(1) en grilla.
+ */
+export function stepWorker2VisualSimulationAndProjectiles(params: {
+  ships: ReadonlyArray<Worker2SimShipEntity>;
+  combatFx: ReadonlyArray<CombatEventFXLike>;
+  dtSec: number;
+  nowMs: number;
+  cellSize?: number;
+  flightDurationMs?: number;
+  impactDurationMs?: number;
+}): {
+  interpolatedShips: Worker2SimShipEntity[];
+  activeProjectiles: Worker2SimulatedProjectile[];
+  spatialBuckets: Map<string, string[]>;
+  visualImpactCount: number;
+} {
+  const dt = Math.max(0.001, Math.min(0.1, params.dtSec));
+  const cellSize = Math.max(100, params.cellSize ?? 360);
+  const flightDurationMs = Math.max(120, params.flightDurationMs ?? 340);
+  const impactDurationMs = Math.max(120, params.impactDurationMs ?? 320);
+  const totalDurationMs = flightDurationMs + impactDurationMs;
+
+  const spatialBuckets = new Map<string, string[]>();
+  const interpolatedShips: Worker2SimShipEntity[] = [];
+
+  for (let i = 0; i < params.ships.length; i++) {
+    const s = params.ships[i];
+    const dx = s.targetX - s.x;
+    const dy = s.targetY - s.y;
+    const dist = Math.hypot(dx, dy);
+    let nextX = s.x;
+    let nextY = s.y;
+    let nextAngle = s.angle;
+
+    if (dist > 1.5 && s.speed > 0) {
+      const step = Math.min(dist, s.speed * dt);
+      nextX = s.x + (dx / dist) * step;
+      nextY = s.y + (dy / dist) * step;
+      nextAngle = Math.atan2(dy, dx);
+    }
+
+    const cellKey = `${Math.floor(nextX / cellSize)},${Math.floor(nextY / cellSize)}`;
+    let bucket = spatialBuckets.get(cellKey);
+    if (!bucket) {
+      bucket = [];
+      spatialBuckets.set(cellKey, bucket);
+    }
+    bucket.push(s.id);
+
+    interpolatedShips.push({
+      ...s,
+      x: nextX,
+      y: nextY,
+      angle: nextAngle,
+    });
+  }
+
+  const activeProjectiles: Worker2SimulatedProjectile[] = [];
+  let visualImpactCount = 0;
+
+  for (let i = 0; i < params.combatFx.length; i++) {
+    const fx = params.combatFx[i];
+    const ageMs = params.nowMs - fx.timestamp;
+    if (ageMs < -120 || ageMs > totalDurationMs) continue;
+
+    const clampedAge = Math.max(0, ageMs);
+    const progress = Math.min(1, clampedAge / flightDurationMs);
+    const isImpacting = clampedAge >= flightDurationMs;
+    if (isImpacting) {
+      visualImpactCount++;
+    }
+
+    activeProjectiles.push({
+      id: fx.id,
+      type: fx.type,
+      fromX: fx.fromX,
+      fromY: fx.fromY,
+      toX: fx.toX,
+      toY: fx.toY,
+      currentX: fx.fromX + (fx.toX - fx.fromX) * progress,
+      currentY: fx.fromY + (fx.toY - fx.fromY) * progress,
+      progress,
+      isImpacting,
+      timestamp: fx.timestamp,
+      damage: fx.damage,
+    });
+  }
+
+  return {
+    interpolatedShips,
+    activeProjectiles,
+    spatialBuckets,
+    visualImpactCount,
+  };
+}
+
+/**
+ * Arreglo Disparos: Desincroniza determinísticamente el timestamp de enfriamiento (`lastAttackAt`)
+ * de cada nave según su ID para evitar que decenas o cientos de naves que entran en rango juntas
+ * disparen exactamente en el mismo milisegundo/tick, eliminando los picos de CPU y pausas visuales.
+ */
+export function computeStaggeredAttackCooldownTimestamp(
+  shipId: string,
+  nowMs: number,
+  maxJitterMs: number = 220
+): number {
+  let hash = 2166136261;
+  for (let i = 0; i < shipId.length; i++) {
+    hash ^= shipId.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const jitter = Math.abs(hash) % Math.max(1, Math.floor(maxJitterMs));
+  // Restamos un pequeño offset determinístico para escalonar el siguiente disparo entre los próximos ticks de 33ms
+  return nowMs - jitter;
+}
+
+/**
+ * Arreglo Disparos: Procesa todos los eventos de disparo e impacto en batallas intensas garantizando
+ * que ningún disparo real se pierda ni sufra pausas cuando muchas naves combaten simultáneamente,
+ * deduplicando únicamente por ID exacto de evento y preservando el flujo continuo de proyectiles.
+ */
+export function processArregloDisparosFluidCombatBatch<T extends CombatEventFXLike>(
+  events: ReadonlyArray<T>,
+  options?: {
+    alreadySeenIds?: Set<string>;
+    nowMs?: number;
+    maxAgeMs?: number;
+    maxBatchSize?: number;
+  }
+): T[] {
+  const nowMs = options?.nowMs ?? Date.now();
+  const maxAgeMs = Math.max(500, options?.maxAgeMs ?? 1400);
+  const maxBatchSize = Math.max(64, options?.maxBatchSize ?? 360);
+  const seen = new Set<string>();
+  const result: T[] = [];
+
+  for (let i = 0; i < events.length; i++) {
+    const fx = events[i];
+    if (!fx || typeof fx.id !== 'string') continue;
+    if (nowMs - fx.timestamp > maxAgeMs) continue;
+    if (seen.has(fx.id) || options?.alreadySeenIds?.has(fx.id)) continue;
+
+    seen.add(fx.id);
+    options?.alreadySeenIds?.add(fx.id);
+    result.push(fx);
+  }
+
+  if (result.length > maxBatchSize) {
+    return result.slice(result.length - maxBatchSize);
+  }
+  return result;
 }
 

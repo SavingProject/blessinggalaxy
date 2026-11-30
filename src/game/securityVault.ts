@@ -24,6 +24,9 @@ import {
   DEFAULT_TEST_MODE_BOT_DIFFICULTY,
   DEFAULT_TEST_MODE_ENABLED,
   DEFAULT_WEBSOCKET2_COMBAT_ENABLED,
+  DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED,
+  DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED,
+  DEFAULT_ARREGLO_DISPAROS_ENABLED,
   DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED,
   EMPTY_PLAYER_AUTO_DELETE_DAYS,
   ensureValidBaseCrystalNodePosition,
@@ -2952,6 +2955,9 @@ export function updateAdminBlockchainDashboardConfig(params: {
   render2DModeEnabled?: boolean;
   performanceMonitorEnabled?: boolean;
   websocket2Enabled?: boolean;
+  mobileAdaptiveModeEnabled?: boolean;
+  websocket3Enabled?: boolean;
+  arregloDisparosEnabled?: boolean;
 }): {
   ok: boolean;
   config: AdminBlockchainDashboardConfig;
@@ -3501,6 +3507,10 @@ export function updateAdminBlockchainDashboardConfig(params: {
         ...prevPricing.clan,
         ...(params.gameplayPricing.clan || {}),
       },
+      shipCapacityLimits: {
+        ...prevPricing.shipCapacityLimits,
+        ...(params.gameplayPricing.shipCapacityLimits || {}),
+      },
     });
   } else {
     currentConfig.gameplayPricing = normalizeAdminGameplayPricingConfig(
@@ -3530,6 +3540,24 @@ export function updateAdminBlockchainDashboardConfig(params: {
     currentConfig.websocket2Enabled = params.websocket2Enabled;
   } else if (typeof currentConfig.websocket2Enabled !== 'boolean') {
     currentConfig.websocket2Enabled = DEFAULT_WEBSOCKET2_COMBAT_ENABLED;
+  }
+
+  if (typeof params.mobileAdaptiveModeEnabled === 'boolean') {
+    currentConfig.mobileAdaptiveModeEnabled = params.mobileAdaptiveModeEnabled;
+  } else if (typeof currentConfig.mobileAdaptiveModeEnabled !== 'boolean') {
+    currentConfig.mobileAdaptiveModeEnabled = DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED;
+  }
+
+  if (typeof params.websocket3Enabled === 'boolean') {
+    currentConfig.websocket3Enabled = params.websocket3Enabled;
+  } else if (typeof currentConfig.websocket3Enabled !== 'boolean') {
+    currentConfig.websocket3Enabled = DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED;
+  }
+
+  if (typeof params.arregloDisparosEnabled === 'boolean') {
+    currentConfig.arregloDisparosEnabled = params.arregloDisparosEnabled;
+  } else if (typeof currentConfig.arregloDisparosEnabled !== 'boolean') {
+    currentConfig.arregloDisparosEnabled = DEFAULT_ARREGLO_DISPAROS_ENABLED;
   }
 
   const finalNormalized = normalizeAdminBlockchainConfig(currentConfig);
@@ -3589,6 +3617,9 @@ export function getPublicActiveBlockchainConfig(
   render2DModeEnabled: boolean;
   performanceMonitorEnabled: boolean;
   websocket2Enabled: boolean;
+  mobileAdaptiveModeEnabled: boolean;
+  websocket3Enabled: boolean;
+  arregloDisparosEnabled: boolean;
   networks: AdminBlockchainNetworkItem[];
   tokens: AdminExchangeTokenItem[];
   enabledNetworks: AdminBlockchainNetworkItem[];
@@ -3700,6 +3731,18 @@ export function getPublicActiveBlockchainConfig(
       typeof cfg.websocket2Enabled === 'boolean'
         ? cfg.websocket2Enabled
         : DEFAULT_WEBSOCKET2_COMBAT_ENABLED,
+    mobileAdaptiveModeEnabled:
+      typeof cfg.mobileAdaptiveModeEnabled === 'boolean'
+        ? cfg.mobileAdaptiveModeEnabled
+        : DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED,
+    websocket3Enabled:
+      typeof cfg.websocket3Enabled === 'boolean'
+        ? cfg.websocket3Enabled
+        : DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED,
+    arregloDisparosEnabled:
+      typeof cfg.arregloDisparosEnabled === 'boolean'
+        ? cfg.arregloDisparosEnabled
+        : DEFAULT_ARREGLO_DISPAROS_ENABLED,
     networks: cfg.networks,
     tokens: cfg.tokens,
     enabledNetworks: catalog.enabledNetworks,

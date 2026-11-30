@@ -95,8 +95,6 @@ import {
   TITANUS_SUPER_RAY_CORE_POWER,
   TITANUS_SUPER_RAY_EDGE_POWER,
   TITANUS_TIMEOUT_FLEE_SPEED,
-  TOTAL_GALAXY_ZONES as TOTAL_GALACTIC_ZONES,
-  TOTAL_STAR_BASES,
   TRUCE_MAGNETIC_FIELD_DURATION_MS,
   WBLESS_TO_BLOCK_BUY_RATE,
   GALACTIC_JUMP_DURATION_SEC,
@@ -364,41 +362,37 @@ function drawBlockCurrency25D(ctx: CanvasRenderingContext2D, _nowMs: number) {
 
 function drawGalacticZonesDiagram25D(ctx: CanvasRenderingContext2D) {
   ctx.save();
-  // 6 interconnected Galactic Zone portals in 2 rows of 3
-  const cols = 3;
-  const spacingX = 56;
-  const spacingY = 48;
-  const startX = -((cols - 1) * spacingX) / 2;
-  const startY = -spacingY / 2 + 4;
+  // Symbolic Galactic Zone portals without disclosing total zone quantity
+  const portals = [
+    { x: -46, y: -12, label: 'ZONA', active: true },
+    { x: 0, y: 12, label: 'GALÁCTICA', active: true },
+    { x: 46, y: -12, label: 'ACTIVA', active: false },
+  ];
 
-  for (let z = 1; z <= TOTAL_GALACTIC_ZONES; z++) {
-    const col = (z - 1) % cols;
-    const row = Math.floor((z - 1) / cols);
-    const zx = startX + col * spacingX;
-    const zy = startY + row * spacingY;
-
-    const glow = ctx.createRadialGradient(zx, zy, 2, zx, zy, 20);
-    glow.addColorStop(0, z === 1 ? 'rgba(56, 189, 248, 0.95)' : 'rgba(125, 211, 252, 0.7)');
-    glow.addColorStop(0.6, z <= 3 ? 'rgba(14, 165, 233, 0.35)' : 'rgba(100, 116, 139, 0.25)');
+  for (let i = 0; i < portals.length; i++) {
+    const p = portals[i];
+    const glow = ctx.createRadialGradient(p.x, p.y, 2, p.x, p.y, 24);
+    glow.addColorStop(0, p.active ? 'rgba(56, 189, 248, 0.95)' : 'rgba(125, 211, 252, 0.7)');
+    glow.addColorStop(0.6, p.active ? 'rgba(14, 165, 233, 0.35)' : 'rgba(100, 116, 139, 0.25)');
     glow.addColorStop(1, 'rgba(14, 165, 233, 0)');
     ctx.fillStyle = glow;
     ctx.beginPath();
-    ctx.arc(zx, zy, 20, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, 24, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = z === 1 ? '#0c4a6e' : '#0f172a';
-    ctx.strokeStyle = z === 1 ? '#38bdf8' : '#64748b';
-    ctx.lineWidth = z === 1 ? 2 : 1.4;
+    ctx.fillStyle = p.active ? '#0c4a6e' : '#0f172a';
+    ctx.strokeStyle = p.active ? '#38bdf8' : '#64748b';
+    ctx.lineWidth = p.active ? 2 : 1.4;
     ctx.beginPath();
-    ctx.ellipse(zx, zy, 17, 13, 0, 0, Math.PI * 2);
+    ctx.ellipse(p.x, p.y, 21, 15, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = z === 1 ? '#e0f2fe' : '#cbd5e1';
-    ctx.font = '800 9px "Space Grotesk", sans-serif';
+    ctx.fillStyle = p.active ? '#e0f2fe' : '#cbd5e1';
+    ctx.font = '800 7px "Space Grotesk", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(`Z${z}`, zx, zy - 1);
+    ctx.fillText(p.label, p.x, p.y - 1);
   }
   ctx.restore();
 }
@@ -1028,15 +1022,15 @@ export const GameEncyclopediaModal: React.FC<GameEncyclopediaModalProps> = ({
                 height={185}
                 labelBadge={
                   isEn
-                    ? `${TOTAL_GALACTIC_ZONES} Zones · ${TOTAL_STAR_BASES} Bases`
-                    : `${TOTAL_GALACTIC_ZONES} Zonas · ${TOTAL_STAR_BASES} Bases`
+                    ? `Galactic Zones · ${BASES_PER_GALACTIC_ZONE} Bases / Zone`
+                    : `Zonas Galácticas · ${BASES_PER_GALACTIC_ZONE} Bases / Zona`
                 }
               />
               <div className="flex-1 space-y-2.5">
                 <div className="inline-block px-3 py-1 rounded-lg bg-[#E8D3B9] border border-[#B58554] text-[#4A290E] font-extrabold text-xs uppercase tracking-wider">
                   {isEn
-                    ? `Quick Overview · ${TOTAL_GALACTIC_ZONES} Galactic Zones (${BASES_PER_GALACTIC_ZONE} Bases per Zone)`
-                    : `Resumen Rápido · ${TOTAL_GALACTIC_ZONES} Zonas Galácticas (${BASES_PER_GALACTIC_ZONE} Bases por Zona)`}
+                    ? `Quick Overview · Galactic Zones (${BASES_PER_GALACTIC_ZONE} Bases per Zone)`
+                    : `Resumen Rápido · Zonas Galácticas (${BASES_PER_GALACTIC_ZONE} Bases por Zona)`}
                 </div>
                 <h3 className={textClasses.sectionTitle}>
                   {isEn
@@ -1045,9 +1039,8 @@ export const GameEncyclopediaModal: React.FC<GameEncyclopediaModalProps> = ({
                 </h3>
                 {isEn ? (
                   <p className={textClasses.storyText}>
-                    The universe is organized into <strong>{TOTAL_GALACTIC_ZONES} independent Galactic Zones</strong>{' '}
-                    (each acting as its own live battle room with <strong>{BASES_PER_GALACTIC_ZONE} Star Bases</strong>,{' '}
-                    for a total of <strong>{TOTAL_STAR_BASES} Citadels</strong>). Each base connects directly to its{' '}
+                    The universe is organized into <strong>independent Galactic Zones</strong>{' '}
+                    (each acting as its own live battle room with <strong>{BASES_PER_GALACTIC_ZONE} Star Bases</strong>). Each base connects directly to its{' '}
                     <strong>Blue Energy Crystal</strong> through an embedded{' '}
                     <strong>Cylindrical Nanobot Bridge</strong> where luminous spherical nanobots mine
                     crystals automatically. Build your fleet, deploy orbital defenses and Super Weapons,
@@ -1057,10 +1050,9 @@ export const GameEncyclopediaModal: React.FC<GameEncyclopediaModalProps> = ({
                   </p>
                 ) : (
                   <p className={textClasses.storyText}>
-                    El universo está organizado en <strong>{TOTAL_GALACTIC_ZONES} Zonas Galácticas independientes</strong>{' '}
+                    El universo está organizado en <strong>Zonas Galácticas independientes</strong>{' '}
                     (cada zona funciona como su propia sala en tiempo real con{' '}
-                    <strong>{BASES_PER_GALACTIC_ZONE} Bases Estelares</strong>, sumando{' '}
-                    <strong>{TOTAL_STAR_BASES} Ciudadelas</strong>). Cada base se conecta directamente a su{' '}
+                    <strong>{BASES_PER_GALACTIC_ZONE} Bases Estelares</strong>). Cada base se conecta directamente a su{' '}
                     <strong>Cristal Energético Azul</strong> mediante un{' '}
                     <strong>Puente Cilíndrico de Nanobots</strong> adherido e incrustado al cristal, donde
                     esferas nanobot luminosas extraen cristales de forma continua. ¡Construye tu flota,
@@ -1191,7 +1183,7 @@ export const GameEncyclopediaModal: React.FC<GameEncyclopediaModalProps> = ({
                   </div>
                 </div>
 
-                {/* Tarjeta 2: Las 8 Zonas Galácticas Independientes */}
+                {/* Tarjeta 2: Zonas Galácticas Independientes */}
                 <div className="rounded-2xl bg-[#FFFFFF] border-t-2 border-t-white border-x border-x-[#C89F72] border-b-[5px] border-b-[#8C5B30] p-4 shadow-sm flex flex-col sm:flex-row gap-4 items-center">
                   <Entity25DCanvasPreview
                     renderKind={{ type: 'galactic_zones' }}
@@ -1199,20 +1191,20 @@ export const GameEncyclopediaModal: React.FC<GameEncyclopediaModalProps> = ({
                     height={150}
                     labelBadge={
                       isEn
-                        ? `${TOTAL_GALACTIC_ZONES} Zones × ${BASES_PER_GALACTIC_ZONE} Bases`
-                        : `${TOTAL_GALACTIC_ZONES} Zonas × ${BASES_PER_GALACTIC_ZONE} Bases`
+                        ? `Galactic Zones · ${BASES_PER_GALACTIC_ZONE} Bases / Zone`
+                        : `Zonas Galácticas · ${BASES_PER_GALACTIC_ZONE} Bases / Zona`
                     }
                   />
                   <div className="space-y-1.5">
                     <h4 className={textClasses.cardTitle}>
                       {isEn
-                        ? `2. The ${TOTAL_GALACTIC_ZONES} Independent Galactic Zones (${BASES_PER_GALACTIC_ZONE} Bases per Zone)`
-                        : `2. Las ${TOTAL_GALACTIC_ZONES} Zonas Galácticas Independientes (${BASES_PER_GALACTIC_ZONE} Bases por Zona)`}
+                        ? `2. Independent Galactic Zones (${BASES_PER_GALACTIC_ZONE} Bases per Zone)`
+                        : `2. Zonas Galácticas Independientes (${BASES_PER_GALACTIC_ZONE} Bases por Zona)`}
                     </h4>
                     {isEn ? (
                       <p className={textClasses.body}>
-                        The galaxy is divided into <strong>{TOTAL_GALACTIC_ZONES} Zones</strong> (Zone 1 to
-                        Zone {TOTAL_GALACTIC_ZONES}), each with <strong>{BASES_PER_GALACTIC_ZONE} Star Bases</strong>.
+                        The galaxy is divided into <strong>independent Galactic Zones</strong>, each with{' '}
+                        <strong>{BASES_PER_GALACTIC_ZONE} Star Bases</strong>.
                         Each zone acts like a separate game room with its own map, fleets, pirates,
                         Titanus, and Bless events. New zones unlock progressively once all{' '}
                         {BASES_PER_GALACTIC_ZONE} bases in the current zone have owners. All user menus
@@ -1221,8 +1213,8 @@ export const GameEncyclopediaModal: React.FC<GameEncyclopediaModalProps> = ({
                       </p>
                     ) : (
                       <p className={textClasses.body}>
-                        La galaxia se divide en <strong>{TOTAL_GALACTIC_ZONES} Zonas</strong> (Zona 1 a
-                        Zona {TOTAL_GALACTIC_ZONES}) con <strong>{BASES_PER_GALACTIC_ZONE} Bases Estelares</strong>{' '}
+                        La galaxia se divide en <strong>Zonas Galácticas independientes</strong> con{' '}
+                        <strong>{BASES_PER_GALACTIC_ZONE} Bases Estelares</strong>{' '}
                         en cada una. Cada zona funciona como una sala independiente con su propio escenario,
                         flotas, piratas, Titanus y naves Bless. Las zonas se habilitan progresivamente a
                         medida que las {BASES_PER_GALACTIC_ZONE} bases de la zona anterior tienen dueño.
@@ -1401,7 +1393,7 @@ export const GameEncyclopediaModal: React.FC<GameEncyclopediaModalProps> = ({
                   </h4>
                   {isEn ? (
                     <p className={textClasses.body}>
-                      When all <strong>{TOTAL_STAR_BASES} Star Bases</strong> have owners, players without a
+                      When all <strong>available Star Bases</strong> have owners, players without a
                       base can buy a queue turn for{' '}
                       <strong>50% ({BASE_WAITLIST_TURN_COST_BLOCKS.toLocaleString()} BLOCK)</strong> and pay
                       the remaining{' '}
@@ -1415,7 +1407,7 @@ export const GameEncyclopediaModal: React.FC<GameEncyclopediaModalProps> = ({
                     </p>
                   ) : (
                     <p className={textClasses.body}>
-                      Cuando todas las <strong>{TOTAL_STAR_BASES} Bases Estelares</strong> tienen dueño, los
+                      Cuando todas las <strong>Bases Estelares disponibles</strong> tienen dueño, los
                       usuarios sin base pueden comprar su turno en la cola por el{' '}
                       <strong>50% ({BASE_WAITLIST_TURN_COST_BLOCKS.toLocaleString()} BLOCK)</strong> y pagar
                       el <strong>50% restante ({BASE_WAITLIST_REMAINING_BASE_COST_BLOCKS.toLocaleString()} BLOCK)</strong>{' '}
@@ -1932,11 +1924,12 @@ export const GameEncyclopediaModal: React.FC<GameEncyclopediaModalProps> = ({
                     const lv1 = getSuperWeaponStatsForLevel(sw.id, 1);
                     const lv3 = getSuperWeaponStatsForLevel(sw.id, 3);
                     const isAtomic = sw.id === 'atomic_plasma';
+                    const isAntiAtomicShield = sw.id === 'anti_atomic_shield';
                     return (
                       <div
                         key={sw.id}
                         className={`rounded-xl bg-[#FCF8F2] border border-[#C89F72] border-b-[4px] border-b-[#8C5B30] p-3.5 flex flex-col sm:flex-row gap-3.5 items-center ${
-                          isAtomic ? 'md:col-span-2' : ''
+                          isAtomic || isAntiAtomicShield ? 'md:col-span-2' : ''
                         }`}
                       >
                         <Entity25DCanvasPreview
@@ -1948,6 +1941,10 @@ export const GameEncyclopediaModal: React.FC<GameEncyclopediaModalProps> = ({
                               ? isEn
                                 ? '1 Use · 30,000u Dome'
                                 : '1 Uso · Cúpula 30,000u'
+                              : isAntiAtomicShield
+                              ? isEn
+                                ? '3 Uses · -40% Atomic Dmg'
+                                : '3 Activaciones · -40% Daño Atomic'
                               : isEn
                               ? '10 Uses · 2m Active'
                               : '10 Usos · 2m Activa'
@@ -1972,6 +1969,10 @@ export const GameEncyclopediaModal: React.FC<GameEncyclopediaModalProps> = ({
                             >
                               {sw.id === 'nano_repair_tower'
                                 ? `${isEn ? 'Repair Lv1–3' : 'Reparación Nv1–3'}: ${lv1.repairPerSecond} → ${lv3.repairPerSecond} HP/s`
+                                : isAntiAtomicShield
+                                ? isEn
+                                  ? 'Shield Effect: -40% Atomic Plasma Damage to Base'
+                                  : 'Protección: Disminuye en 40% cada daño de Atomic Plasma a la Base'
                                 : `${isEn ? 'Power Lv1–3' : 'Poder Nv1–3'}: ${lv1.power} → ${lv3.power}`}
                             </span>
                             <span
@@ -1981,6 +1982,10 @@ export const GameEncyclopediaModal: React.FC<GameEncyclopediaModalProps> = ({
                                 ? isEn
                                   ? '4s Charge · Comet 20→70→850 u/s · 5-Day Repurchase Cooldown'
                                   : 'Carga 4s · Cometa 20→70→850 u/s · Recompra cada 5 Días'
+                                : isAntiAtomicShield
+                                ? isEn
+                                  ? '3 Activations per Purchase · Manual or Auto on Atomic Plasma Launch'
+                                  : 'Hasta 3 Activaciones por Compra · Manual o Automático al dispararse Atomic Plasma'
                                 : isEn
                                 ? `Upgrade Lv2/Lv3: +25% Power per Level`
                                 : `Mejora Nv2/Nv3: +25% Poder por Nivel`}

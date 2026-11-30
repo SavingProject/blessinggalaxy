@@ -29,6 +29,9 @@ import {
   BASE_REBUILD_COST_BLOCKS,
   BASE_REBUILD_RECOVERY_DURATION_MS,
   buildGalaxyPlayerRankings,
+  buildZoneClanRankings,
+  BLESS2_CLAN_RANKING_REWARDS_BY_PLACE,
+  CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS,
   getDestroyedBaseReconstructionStatus,
   RankingCategoryTab,
   GalaxyMarketOrder,
@@ -70,6 +73,11 @@ import {
   ATOMIC_PLASMA_MAX_USES,
   ATOMIC_PLASMA_REPURCHASE_COOLDOWN_DAYS,
   ATOMIC_PLASMA_VISUAL_SIZE,
+  ANTI_ATOMIC_SHIELD_MAX_USES,
+  MIN_MENU_SECTION_FONT_SIZE,
+  MAX_MENU_SECTION_FONT_SIZE,
+  DEFAULT_MENU_SECTION_FONT_SIZE,
+  clampMenuSectionFontSize,
   getAtomicPlasmaRepurchaseCooldownRemainingMs,
   SuperWeaponId,
   buildGalaxyZoneSummaries,
@@ -300,6 +308,12 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
   const [awayModePaidHoursInput, setAwayModePaidHoursInput] = useState<number>(
     savedPrefs?.awayModePaidHoursInput ?? 1
   );
+  const [menuFontSize, setMenuFontSize] = useState<number>(
+    clampMenuSectionFontSize(savedPrefs?.menuFontSize ?? DEFAULT_MENU_SECTION_FONT_SIZE)
+  );
+  const [menuSectionFontSizes, setMenuSectionFontSizes] = useState<Record<string, number>>(
+    savedPrefs?.menuSectionFontSizes ?? {}
+  );
   const [newClanNameInput, setNewClanNameInput] = useState<string>('');
   const [renameClanNameInput, setRenameClanNameInput] = useState<string>('');
   const [clanJoinAuthorizeRestore, setClanJoinAuthorizeRestore] = useState<boolean>(true);
@@ -333,6 +347,12 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
       if (typeof prefs.awayModePaidHoursInput === 'number') {
         setAwayModePaidHoursInput(prefs.awayModePaidHoursInput);
       }
+      if (typeof prefs.menuFontSize === 'number') {
+        setMenuFontSize(clampMenuSectionFontSize(prefs.menuFontSize));
+      }
+      if (prefs.menuSectionFontSizes && typeof prefs.menuSectionFontSizes === 'object') {
+        setMenuSectionFontSizes(prefs.menuSectionFontSizes);
+      }
       window.setTimeout(() => {
         isHydratingDrawerRef.current = false;
       }, 0);
@@ -364,6 +384,8 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
       marketDefenseTypeFilter,
       marketOrderScalePercent,
       awayModePaidHoursInput,
+      menuFontSize,
+      menuSectionFontSizes,
     });
   }, [
     currentPlayer?.id,
@@ -380,6 +402,8 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
     marketDefenseTypeFilter,
     marketOrderScalePercent,
     awayModePaidHoursInput,
+    menuFontSize,
+    menuSectionFontSizes,
   ]);
 
   if (!activeTab) return null;
@@ -480,17 +504,86 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                   : 'Modo Ausente — Cúpula Protectora (4h/Día Gratis y Horas Extra hasta 5 Días)')}
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3 py-1.5 text-xs font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0"
-          >
-            {lang === 'en' ? 'Close Panel [Esc]' : 'Cerrar Panel [Esc]'}
-          </button>
+          <div className="flex items-center gap-2.5 shrink-0">
+            {(() => {
+              const currentSectionFontSize = clampMenuSectionFontSize(
+                menuSectionFontSizes[activeTab] ?? menuFontSize ?? DEFAULT_MENU_SECTION_FONT_SIZE
+              );
+              const handleAdjustSectionFontSize = (delta: number) => {
+                const nextSize = clampMenuSectionFontSize(currentSectionFontSize + delta);
+                setMenuFontSize(nextSize);
+                setMenuSectionFontSizes((prev) => ({
+                  ...prev,
+                  [activeTab]: nextSize,
+                }));
+              };
+              return (
+                <div
+                  data-testid={`menu-section-font-size-controls-${activeTab}`}
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900/95 border border-sky-500/35"
+                  title={
+                    lang === 'en'
+                      ? `Adjust text size for this section (max ${MAX_MENU_SECTION_FONT_SIZE})`
+                      : `Aumentar o disminuir el tamaño del texto en esta sección (límite hasta ${MAX_MENU_SECTION_FONT_SIZE})`
+                  }
+                >
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mr-0.5">
+                    {lang === 'en' ? 'Text' : 'Texto'}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={`menu-section-font-dec-${activeTab}`}
+                    disabled={currentSectionFontSize <= MIN_MENU_SECTION_FONT_SIZE}
+                    onClick={() => handleAdjustSectionFontSize(-1)}
+                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-extrabold text-sky-300 cursor-pointer"
+                  >
+                    A-
+                  </button>
+                  <span
+                    data-testid={`menu-section-font-value-${activeTab}`}
+                    className="px-1.5 text-xs font-mono-num font-extrabold text-amber-300"
+                  >
+                    {currentSectionFontSize}/{MAX_MENU_SECTION_FONT_SIZE}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid={`menu-section-font-inc-${activeTab}`}
+                    disabled={currentSectionFontSize >= MAX_MENU_SECTION_FONT_SIZE}
+                    onClick={() => handleAdjustSectionFontSize(1)}
+                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-extrabold text-sky-300 cursor-pointer"
+                  >
+                    A+
+                  </button>
+                </div>
+              );
+            })()}
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3 py-1.5 text-xs font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              {lang === 'en' ? 'Close Panel [Esc]' : 'Cerrar Panel [Esc]'}
+            </button>
+          </div>
         </div>
 
         {/* Scrollable Body */}
-        <div className="p-5 overflow-y-auto space-y-5 text-sm text-slate-200">
+        <div
+          data-testid={`menu-section-body-${activeTab}`}
+          style={{
+            fontSize: `${clampMenuSectionFontSize(
+              menuSectionFontSizes[activeTab] ?? menuFontSize ?? DEFAULT_MENU_SECTION_FONT_SIZE
+            )}px`,
+            zoom: Number(
+              (
+                clampMenuSectionFontSize(
+                  menuSectionFontSizes[activeTab] ?? menuFontSize ?? DEFAULT_MENU_SECTION_FONT_SIZE
+                ) / DEFAULT_MENU_SECTION_FONT_SIZE
+              ).toFixed(3)
+            ),
+          }}
+          className="p-5 overflow-y-auto space-y-5 text-sm text-slate-200"
+        >
           {/* TAB 1: BASE & DEFENSES */}
           {activeTab === 'base' && (
             <>
@@ -5727,6 +5820,8 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
           {/* TAB 10: RANKING DE JUGADORES (RANKING DE ZONA CON PREMIOS BLESS 2 + RANKING UNIVERSAL DE TODAS LAS ZONAS) */}
           {activeTab === 'ranking' &&
             (() => {
+              const playerRankKey: Exclude<RankingCategoryTab, 'clans'> =
+                rankingSectionTab === 'clans' ? 'battles' : rankingSectionTab;
               const zoneRankings = buildGalaxyPlayerRankings({
                 players: world.players,
                 bases: world.bases,
@@ -5735,7 +5830,7 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
               });
               const universalRankings =
                 world.universalRankings &&
-                Array.isArray(world.universalRankings[rankingSectionTab])
+                Array.isArray(world.universalRankings[playerRankKey])
                   ? world.universalRankings
                   : buildGalaxyPlayerRankings({
                       players: world.players,
@@ -5745,8 +5840,16 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                     });
               const activeList =
                 rankingScope === 'universal'
-                  ? universalRankings[rankingSectionTab] || []
-                  : zoneRankings[rankingSectionTab] || [];
+                  ? universalRankings[playerRankKey] || []
+                  : zoneRankings[playerRankKey] || [];
+
+              const clanRankingsForZone = buildZoneClanRankings({
+                clans: world.clans,
+                players: world.players,
+                bases: world.bases,
+                ships: world.ships,
+                zoneIdFilter: rankingScope === 'universal' ? null : effectiveZoneId,
+              });
 
               const tabs: Array<{
                 id: RankingCategoryTab;
@@ -5790,9 +5893,190 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                   unitEs: 'Destruidas',
                   unitEn: 'Destroyed',
                 },
+                {
+                  id: 'clans',
+                  labelEs: 'Ranking por Clanes',
+                  labelEn: 'Clan Ranking',
+                  unitEs: 'pts Clan',
+                  unitEn: 'Clan pts',
+                },
               ];
 
               const currentTabSpec = tabs.find((t) => t.id === rankingSectionTab) || tabs[0];
+
+              const renderClanRankingSection = () => (
+                <div
+                  data-testid="ranking-clans-section"
+                  className="rounded-xl bg-slate-950/95 border border-emerald-500/40 p-3.5 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-extrabold text-emerald-300 uppercase tracking-wide flex items-center gap-2">
+                        <span>🛡️ {lang === 'en' ? `Clan Ranking (Zone ${effectiveZoneId})` : `Ranking por Clanes (Zona ${effectiveZoneId})`}</span>
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-[10.5px] font-mono-num text-emerald-200">
+                          {lang === 'en'
+                            ? 'Bless 2 Top 3: 150 / 100 / 50 BLOCK'
+                            : 'Premio Bless 2 Top 3: 1º 150 · 2º 100 · 3º 50 BLOCK'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300 mt-1">
+                        {lang === 'en'
+                          ? `Each clan earns the sum of Battle Points gained by all its members after forming the clan, plus +${CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS[0]} to +${CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS[6]} bonus points for members ranked #1–#7 in Zone Destroyed Ships & Defenses. When Bless 2 appears, 1st (${BLESS2_CLAN_RANKING_REWARDS_BY_PLACE[0]} Block), 2nd (${BLESS2_CLAN_RANKING_REWARDS_BY_PLACE[1]} Block) and 3rd (${BLESS2_CLAN_RANKING_REWARDS_BY_PLACE[2]} Block) clans automatically distribute their Block equitably according to each member's position in the clan (including the creator).`
+                          : `Cada clan suma los Puntos de Batalla que ganen todos sus integrantes después de formar el clan + entre ${CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS[0]} y ${CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS[6]} puntos por integrantes ubicados entre las posiciones 1 y 7 de Naves y Defensas Destruidas de la zona (1º +10 pts ... 7º +1 pt). Cuando Bless 2 aparece, premia al 1er (${BLESS2_CLAN_RANKING_REWARDS_BY_PLACE[0]} Block), 2do (${BLESS2_CLAN_RANKING_REWARDS_BY_PLACE[1]} Block) y 3er lugar (${BLESS2_CLAN_RANKING_REWARDS_BY_PLACE[2]} Block), distribuidos automáticamente y equitativamente de acuerdo a la posición de cada miembro en el clan incluyendo al creador.`}
+                      </p>
+                    </div>
+                    <span className="px-2.5 py-0.5 rounded bg-emerald-950 border border-emerald-500/40 text-[11px] font-mono-num text-emerald-300 shrink-0">
+                      {lang === 'en'
+                        ? `Clans: ${clanRankingsForZone.length}`
+                        : `Clanes: ${clanRankingsForZone.length}`}
+                    </span>
+                  </div>
+
+                  {clanRankingsForZone.length === 0 ? (
+                    <div className="py-5 text-center text-xs text-slate-400 bg-slate-900/60 rounded-lg border border-slate-800">
+                      {lang === 'en'
+                        ? `No clans formed yet in Zone ${effectiveZoneId}. Form a clan in [3] Alliances & Clans to compete for Bless 2 Clan rewards!`
+                        : `Aún no hay clanes formados en la Zona ${effectiveZoneId}. ¡Forma un clan en [3] Alianzas y Clanes para competir por las recompensas de Bless 2!`}
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {clanRankingsForZone.map((clanEntry) => {
+                        const isMyClan =
+                          currentPlayer.clanId === clanEntry.clanId ||
+                          clanEntry.members.some((m) => m.playerId === currentPlayer.id);
+                        const rankBadgeColor =
+                          clanEntry.rank === 1
+                            ? 'bg-amber-400 text-slate-950 border-amber-200'
+                            : clanEntry.rank === 2
+                            ? 'bg-slate-300 text-slate-950 border-white'
+                            : clanEntry.rank === 3
+                            ? 'bg-amber-700 text-amber-100 border-amber-500'
+                            : 'bg-slate-800 text-slate-300 border-slate-700';
+
+                        return (
+                          <div
+                            key={`clan-rank-${clanEntry.clanId}`}
+                            data-testid={`clan-ranking-row-${clanEntry.clanId}`}
+                            className={`rounded-xl border p-3 transition-all ${
+                              isMyClan
+                                ? 'bg-emerald-950/35 border-emerald-400/60'
+                                : 'bg-slate-900/75 border-slate-800'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span
+                                  className={`w-7 h-7 rounded-lg border font-mono-num font-extrabold text-xs flex items-center justify-center shrink-0 ${rankBadgeColor}`}
+                                >
+                                  #{clanEntry.rank}
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="font-extrabold text-white text-xs sm:text-sm flex flex-wrap items-center gap-1.5">
+                                    <span>🛡️ {clanEntry.clanName}</span>
+                                    <span className="px-1.5 py-0.5 rounded bg-indigo-950 border border-indigo-400/50 text-[10px] font-mono-num text-indigo-200">
+                                      Z{clanEntry.zoneId}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono-num text-slate-300">
+                                      {clanEntry.memberCount}/{MAX_PLAYERS_PER_CLAN}{' '}
+                                      {lang === 'en' ? 'members' : 'integrantes'}
+                                    </span>
+                                    {isMyClan && (
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[10px] text-emerald-300 font-bold">
+                                        {lang === 'en' ? 'YOUR CLAN' : 'TU CLAN'}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
+                                    <span>
+                                      {lang === 'en' ? 'Creator/Owner:' : 'Creador/Dueño:'}{' '}
+                                      <strong className="text-slate-200">{clanEntry.ownerName}</strong>
+                                    </span>
+                                    <span>·</span>
+                                    <span className="text-sky-300 font-mono-num">
+                                      {lang === 'en' ? 'Post-Clan Battle Pts:' : 'Pts Batalla (post-clan):'}{' '}
+                                      <strong>+{clanEntry.postFormationBattlePointsSum}</strong>
+                                    </span>
+                                    <span>·</span>
+                                    <span className="text-amber-300 font-mono-num">
+                                      {lang === 'en' ? 'Top 1–7 Destroyed Bonus:' : 'Bono Top 1–7 Destruidas:'}{' '}
+                                      <strong>+{clanEntry.destroyedUnitsRankBonusSum}</strong>
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2.5 shrink-0">
+                                {clanEntry.bless2PotentialClanRewardBlocks > 0 && (
+                                  <div className="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/50 text-right">
+                                    <div className="text-[10px] uppercase font-bold text-amber-200">
+                                      {lang === 'en'
+                                        ? `Bless 2 #${clanEntry.rank} Prize`
+                                        : `Premio Bless 2 #${clanEntry.rank}`}
+                                    </div>
+                                    <div className="font-mono-num font-extrabold text-xs text-amber-300">
+                                      +{clanEntry.bless2PotentialClanRewardBlocks} BLOCK
+                                    </div>
+                                  </div>
+                                )}
+                                <div className="px-3 py-1 rounded-lg bg-slate-950 border border-emerald-500/40 text-right">
+                                  <div className="text-[10px] uppercase font-bold text-slate-400">
+                                    {lang === 'en' ? 'Clan Score' : 'Puntos del Clan'}
+                                  </div>
+                                  <div className="font-mono-num font-extrabold text-sm text-emerald-300">
+                                    {clanEntry.totalClanPoints.toLocaleString()} pts
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Posición de cada integrante dentro del clan y distribución equitativa de Block */}
+                            <div className="mt-2.5 pt-2 border-t border-slate-800/80 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-1.5">
+                              {clanEntry.members.map((member) => {
+                                const isMeMember = member.playerId === currentPlayer.id;
+                                return (
+                                  <div
+                                    key={`${clanEntry.clanId}-member-${member.playerId}`}
+                                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] flex flex-col justify-between ${
+                                      isMeMember
+                                        ? 'bg-sky-950/60 border-sky-400/50 text-sky-100'
+                                        : 'bg-slate-950/80 border-slate-800 text-slate-300'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-1">
+                                      <span className="font-bold truncate text-white">
+                                        #{member.positionInClan} {member.username}
+                                      </span>
+                                      {member.isOwner && (
+                                        <span className="px-1 py-0.2 rounded bg-amber-500/20 border border-amber-400/40 text-[9.5px] text-amber-300 font-bold shrink-0">
+                                          {lang === 'en' ? 'Creator' : 'Creador'}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="mt-1 flex items-center justify-between gap-1 text-[10px] font-mono-num text-slate-400">
+                                      <span>
+                                        {member.memberTotalPoints} pts ({member.postClanBattlePoints}B
+                                        {member.destroyedUnitsBonusPoints > 0
+                                          ? ` +${member.destroyedUnitsBonusPoints}D#${member.destroyedUnitsZoneRank}`
+                                          : ''}
+                                        )
+                                      </span>
+                                      {member.estimatedBless2ShareBlocks > 0 && (
+                                        <span className="text-emerald-300 font-bold">
+                                          +{member.estimatedBless2ShareBlocks} BLOCK
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
 
               return (
                 <div data-testid="ranking-drawer-section" className="space-y-3.5">
@@ -5834,7 +6118,7 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                   {/* Pestañas de Categoría una al lado de otra */}
                   <div
                     data-testid="ranking-tabs-row"
-                    className="grid grid-cols-2 sm:grid-cols-5 gap-2 p-1.5 rounded-xl bg-slate-950 border border-sky-500/35"
+                    className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 p-1.5 rounded-xl bg-slate-950 border border-sky-500/35"
                   >
                     {tabs.map((tab) => {
                       const isSelected = rankingSectionTab === tab.id;
@@ -5856,119 +6140,128 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                     })}
                   </div>
 
-                  {/* Descripción de la pestaña activa */}
-                  <div className="px-3.5 py-2.5 rounded-xl bg-slate-900/90 border border-slate-800 text-xs text-slate-300 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      {rankingScope === 'universal' && (
-                        <span className="inline-block mr-2 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 font-bold text-[10.5px]">
-                          {lang === 'en' ? 'UNIVERSAL (8 ZONES)' : 'UNIVERSAL (8 ZONAS)'}
-                        </span>
-                      )}
-                      {rankingScope === 'zone' && (
-                        <span className="inline-block mr-2 px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/50 text-sky-200 font-bold text-[10.5px]">
+                  {rankingSectionTab === 'clans' ? (
+                    renderClanRankingSection()
+                  ) : (
+                    <>
+                      {/* Descripción de la pestaña activa */}
+                      <div className="px-3.5 py-2.5 rounded-xl bg-slate-900/90 border border-slate-800 text-xs text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          {rankingScope === 'universal' && (
+                            <span className="inline-block mr-2 px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 font-bold text-[10.5px]">
+                              {lang === 'en' ? 'UNIVERSAL (8 ZONES)' : 'UNIVERSAL (8 ZONAS)'}
+                            </span>
+                          )}
+                          {rankingScope === 'zone' && (
+                            <span className="inline-block mr-2 px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/50 text-sky-200 font-bold text-[10.5px]">
+                              {lang === 'en'
+                                ? `ZONE ${effectiveZoneId} · BLESS 2 TOP 7`
+                                : `ZONA ${effectiveZoneId} · BLESS 2 TOP 7`}
+                            </span>
+                          )}
+                          {rankingSectionTab === 'battles' &&
+                            (lang === 'en'
+                              ? 'Battle Score (Rewarded by Bless 2 per zone every 24h): 1st +10 pts, 2nd +7 pts, 3rd +5 pts, 4th +3 pts, others +1 pt. Solo base destruction +20 pts.'
+                              : 'Puntuación de Batallas (Premiada por Bless 2 en cada zona cada 24h): 1º +10 pts, 2º +7 pts, 3º +5 pts, 4º +3 pts y demás +1 pt. Destrucción en solitario +20 pts.')}
+                          {rankingSectionTab === 'blocks' &&
+                            (lang === 'en'
+                              ? 'Players with an active Star Base ranked by total Block (Rewarded by Bless 2 per zone every 24h).'
+                              : 'Jugadores con Base Estelar clasificados por su Cantidad de Block (Premiada por Bless 2 en cada zona cada 24h).')}
+                          {rankingSectionTab === 'crystals' &&
+                            (lang === 'en'
+                              ? 'Players with an active Star Base ranked by total Energy Crystal.'
+                              : 'Jugadores con Base Estelar clasificados por su Cantidad de Crystal.')}
+                          {rankingSectionTab === 'warships' &&
+                            (lang === 'en'
+                              ? 'Players with an active Star Base ranked by active Warships (Rewarded by Bless 2 per zone every 24h).'
+                              : 'Jugadores con Base Estelar clasificados por su Cantidad de naves de batalla (Premiada por Bless 2 en cada zona cada 24h).')}
+                          {rankingSectionTab === 'destroyed_units' &&
+                            (lang === 'en'
+                              ? 'Players with an active Star Base ranked by Destroyed Ships & Defenses (Rewarded by Bless 2 per zone every 24h: Top 1–7 receive 15, 12, 10, 7, 5, 3, and 1 BLOCK; clan members in Top 1–7 also add +10 to +1 pts to their Clan).'
+                              : 'Jugadores con Base Estelar clasificados por Naves y defensas destruidas (Premiada por Bless 2 en cada zona cada 24h: puestos 1º al 7º reciben 15, 12, 10, 7, 5, 3 y 1 BLOCK, y suman entre +10 y +1 punto a su Clan).')}
+                        </div>
+                        <span className="px-2.5 py-0.5 rounded bg-sky-950 border border-sky-500/40 text-[11px] font-mono-num text-sky-300 shrink-0">
                           {lang === 'en'
-                            ? `ZONE ${effectiveZoneId} · BLESS 2 TOP 7`
-                            : `ZONA ${effectiveZoneId} · BLESS 2 TOP 7`}
+                            ? `Commanders: ${activeList.length}`
+                            : `Comandantes: ${activeList.length}`}
                         </span>
-                      )}
-                      {rankingSectionTab === 'battles' &&
-                        (lang === 'en'
-                          ? 'Battle Score (Rewarded by Bless 2 per zone every 24h): 1st +10 pts, 2nd +7 pts, 3rd +5 pts, 4th +3 pts, others +1 pt. Solo base destruction +20 pts.'
-                          : 'Puntuación de Batallas (Premiada por Bless 2 en cada zona cada 24h): 1º +10 pts, 2º +7 pts, 3º +5 pts, 4º +3 pts y demás +1 pt. Destrucción en solitario +20 pts.')}
-                      {rankingSectionTab === 'blocks' &&
-                        (lang === 'en'
-                          ? 'Players with an active Star Base ranked by total Block (Rewarded by Bless 2 per zone every 24h).'
-                          : 'Jugadores con Base Estelar clasificados por su Cantidad de Block (Premiada por Bless 2 en cada zona cada 24h).')}
-                      {rankingSectionTab === 'crystals' &&
-                        (lang === 'en'
-                          ? 'Players with an active Star Base ranked by total Energy Crystal.'
-                          : 'Jugadores con Base Estelar clasificados por su Cantidad de Crystal.')}
-                      {rankingSectionTab === 'warships' &&
-                        (lang === 'en'
-                          ? 'Players with an active Star Base ranked by active Warships (Rewarded by Bless 2 per zone every 24h).'
-                          : 'Jugadores con Base Estelar clasificados por su Cantidad de naves de batalla (Premiada por Bless 2 en cada zona cada 24h).')}
-                      {rankingSectionTab === 'destroyed_units' &&
-                        (lang === 'en'
-                          ? 'Players with an active Star Base ranked by Destroyed Ships & Defenses (Rewarded by Bless 2 per zone every 24h: Top 1–7 receive 15, 12, 10, 7, 5, 3, and 1 BLOCK).'
-                          : 'Jugadores con Base Estelar clasificados por Naves y defensas destruidas (Premiada por Bless 2 en cada zona cada 24h: puestos 1º al 7º reciben 15, 12, 10, 7, 5, 3 y 1 BLOCK).')}
-                    </div>
-                    <span className="px-2.5 py-0.5 rounded bg-sky-950 border border-sky-500/40 text-[11px] font-mono-num text-sky-300 shrink-0">
-                      {lang === 'en'
-                        ? `Commanders: ${activeList.length}`
-                        : `Comandantes: ${activeList.length}`}
-                    </span>
-                  </div>
-
-                  {/* Lista debajo de las pestañas con los usuarios y sus puntuaciones */}
-                  <div
-                    data-testid={`ranking-list-${rankingSectionTab}`}
-                    className="rounded-xl bg-slate-950/90 border border-slate-800 divide-y divide-slate-800/80 max-h-[34vh] overflow-y-auto"
-                  >
-                    {activeList.length === 0 ? (
-                      <div className="py-8 text-center text-xs text-slate-400">
-                        {lang === 'en'
-                          ? 'No players with a Star Base found in this ranking.'
-                          : 'No hay jugadores con Base Estelar registrados en esta lista.'}
                       </div>
-                    ) : (
-                      activeList.map((entry, idx) => {
-                        const rankPos = idx + 1;
-                        const isMe = entry.playerId === currentPlayer.id;
-                        const badgeColor =
-                          rankPos === 1
-                            ? 'bg-amber-400 text-slate-950 border-amber-200'
-                            : rankPos === 2
-                            ? 'bg-slate-300 text-slate-950 border-white'
-                            : rankPos === 3
-                            ? 'bg-amber-700 text-amber-100 border-amber-500'
-                            : 'bg-slate-800 text-slate-300 border-slate-700';
 
-                        return (
-                          <div
-                            key={`${rankingScope}-${entry.playerId}`}
-                            data-testid={`ranking-row-${entry.playerId}`}
-                            className={`flex items-center justify-between gap-3 px-4 py-2.5 text-xs ${
-                              isMe ? 'bg-sky-950/45' : 'hover:bg-slate-900/60'
-                            }`}
-                          >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <span
-                                className={`w-7 h-7 rounded-lg border font-mono-num font-extrabold text-xs flex items-center justify-center shrink-0 ${badgeColor}`}
+                      {/* Lista debajo de las pestañas con los usuarios y sus puntuaciones */}
+                      <div
+                        data-testid={`ranking-list-${rankingSectionTab}`}
+                        className="rounded-xl bg-slate-950/90 border border-slate-800 divide-y divide-slate-800/80 max-h-[30vh] overflow-y-auto"
+                      >
+                        {activeList.length === 0 ? (
+                          <div className="py-8 text-center text-xs text-slate-400">
+                            {lang === 'en'
+                              ? 'No players with a Star Base found in this ranking.'
+                              : 'No hay jugadores con Base Estelar registrados en esta lista.'}
+                          </div>
+                        ) : (
+                          activeList.map((entry, idx) => {
+                            const rankPos = idx + 1;
+                            const isMe = entry.playerId === currentPlayer.id;
+                            const badgeColor =
+                              rankPos === 1
+                                ? 'bg-amber-400 text-slate-950 border-amber-200'
+                                : rankPos === 2
+                                ? 'bg-slate-300 text-slate-950 border-white'
+                                : rankPos === 3
+                                ? 'bg-amber-700 text-amber-100 border-amber-500'
+                                : 'bg-slate-800 text-slate-300 border-slate-700';
+
+                            return (
+                              <div
+                                key={`${rankingScope}-${entry.playerId}`}
+                                data-testid={`ranking-row-${entry.playerId}`}
+                                className={`flex items-center justify-between gap-3 px-4 py-2.5 text-xs ${
+                                  isMe ? 'bg-sky-950/45' : 'hover:bg-slate-900/60'
+                                }`}
                               >
-                                #{rankPos}
-                              </span>
-                              <div className="min-w-0">
-                                <div className="font-bold text-white truncate flex items-center gap-1.5">
-                                  <span>{entry.username}</span>
-                                  {typeof entry.zoneId === 'number' && (
-                                    <span className="px-1.5 py-0.2 rounded bg-indigo-950 border border-indigo-400/50 text-[10px] font-mono-num text-indigo-200">
-                                      Z{entry.zoneId}
-                                    </span>
-                                  )}
-                                  {isMe && (
-                                    <span className="px-1.5 py-0.2 rounded bg-sky-500/20 border border-sky-400/40 text-[10px] text-sky-300">
-                                      {lang === 'en' ? 'YOU' : 'TÚ'}
-                                    </span>
-                                  )}
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <span
+                                    className={`w-7 h-7 rounded-lg border font-mono-num font-extrabold text-xs flex items-center justify-center shrink-0 ${badgeColor}`}
+                                  >
+                                    #{rankPos}
+                                  </span>
+                                  <div className="min-w-0">
+                                    <div className="font-bold text-white truncate flex items-center gap-1.5">
+                                      <span>{entry.username}</span>
+                                      {typeof entry.zoneId === 'number' && (
+                                        <span className="px-1.5 py-0.2 rounded bg-indigo-950 border border-indigo-400/50 text-[10px] font-mono-num text-indigo-200">
+                                          Z{entry.zoneId}
+                                        </span>
+                                      )}
+                                      {isMe && (
+                                        <span className="px-1.5 py-0.2 rounded bg-sky-500/20 border border-sky-400/40 text-[10px] text-sky-300">
+                                          {lang === 'en' ? 'YOU' : 'TÚ'}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[11px] text-slate-400 truncate">
+                                      {entry.baseName} · {lang === 'en' ? 'Lv.' : 'Nv.'}
+                                      {entry.baseLevel}
+                                    </div>
+                                  </div>
                                 </div>
-                                <div className="text-[11px] text-slate-400 truncate">
-                                  {entry.baseName} · {lang === 'en' ? 'Lv.' : 'Nv.'}
-                                  {entry.baseLevel}
+
+                                <div className="font-mono-num font-extrabold text-sm text-amber-300 shrink-0">
+                                  {entry.score.toLocaleString()}{' '}
+                                  <span className="text-xs text-slate-400 font-semibold">
+                                    {lang === 'en' ? currentTabSpec.unitEn : currentTabSpec.unitEs}
+                                  </span>
                                 </div>
                               </div>
-                            </div>
+                            );
+                          })
+                        )}
+                      </div>
 
-                            <div className="font-mono-num font-extrabold text-sm text-amber-300 shrink-0">
-                              {entry.score.toLocaleString()}{' '}
-                              <span className="text-xs text-slate-400 font-semibold">
-                                {lang === 'en' ? currentTabSpec.unitEn : currentTabSpec.unitEs}
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
+                      {/* Sección de Ranking por Clanes siempre visible debajo en el Ranking */}
+                      {renderClanRankingSection()}
+                    </>
+                  )}
                 </div>
               );
             })()}
@@ -7846,6 +8139,40 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                     );
                   })()}
 
+                  {/* Estado si el Escudo Anti Atomic está activo recubriendo la Base */}
+                  {myBase?.activeAntiAtomicShield &&
+                    myBase.activeAntiAtomicShield.expiresAt > Date.now() && (() => {
+                      const shield = myBase.activeAntiAtomicShield!;
+                      const remSec = Math.max(0, Math.ceil((shield.expiresAt - Date.now()) / 1000));
+                      return (
+                        <div
+                          data-testid="active-anti-atomic-shield-banner"
+                          className="p-3.5 rounded-xl border bg-emerald-950/65 border-emerald-400/75 flex flex-wrap items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-3">
+                            <SuperWeapon25DPreviewCanvas
+                              typeId="anti_atomic_shield"
+                              level={1}
+                              width={72}
+                              height={56}
+                            />
+                            <div>
+                              <div className="text-sm font-extrabold text-emerald-300 flex items-center gap-2">
+                                <span>
+                                  🛡 {lang === 'en' ? 'Anti-Atomic Shield Active on Your Base' : 'Escudo Anti Atomic Activo Recubriendo tu Base'} ({remSec}s)
+                                </span>
+                              </div>
+                              <div className="text-xs text-emerald-100/90">
+                                {lang === 'en'
+                                  ? 'Transparent green plasma shield coating your base · Reduces every Atomic Plasma damage tick by 40% for the entire impact duration.'
+                                  : 'Escudo de plasma color verde y transparente que recubre tu base · Disminuye en un 40% cada daño sufrido por el disparo de Atomic Plasma a la base.'}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
                   {/* Mis Super Armas Almacenadas en la Base (Mejorar hasta Nivel 3 o Activar) */}
                   <div className="p-4 rounded-xl bg-slate-900/95 border border-sky-500/35 space-y-3">
                     <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
@@ -7877,10 +8204,14 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                           );
                           const stats = getSuperWeaponStatsForLevel(sw.typeId, sw.level);
                           const isAtomicPlasma = sw.typeId === 'atomic_plasma';
+                          const isAntiAtomicShield = sw.typeId === 'anti_atomic_shield';
                           const maxUsesForSw = isAtomicPlasma
                             ? ATOMIC_PLASMA_MAX_USES
+                            : isAntiAtomicShield
+                            ? ANTI_ATOMIC_SHIELD_MAX_USES
                             : SUPER_WEAPON_MAX_USES;
-                          const canUpgrade = sw.level < SUPER_WEAPON_MAX_LEVEL;
+                          const canUpgrade =
+                            !isAntiAtomicShield && sw.level < SUPER_WEAPON_MAX_LEVEL;
                           const nextLv = sw.level + 1;
                           const upgBlocks = Math.round(effSwPricing.upgradeCostBlocks * sw.level);
                           const upgCrystals = Math.round(effSwPricing.upgradeCostCrystals * sw.level);
@@ -7897,13 +8228,19 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                             sw.cooldownUntil,
                             Date.now()
                           );
-                          const isThisWeaponActive = activeSw?.id === sw.id;
+                          const isThisShieldActive = Boolean(
+                            isAntiAtomicShield &&
+                              myBase?.activeAntiAtomicShield &&
+                              myBase.activeAntiAtomicShield.expiresAt > Date.now()
+                          );
+                          const isThisWeaponActive =
+                            activeSw?.id === sw.id || isThisShieldActive;
                           const isThisAtomicReady =
                             isAtomicPlasma &&
-                            isThisWeaponActive &&
+                            activeSw?.id === sw.id &&
                             activeSw?.atomicPlasmaState === 'ready_to_aim';
                           const isSwOnIndividualCooldown =
-                            !isThisWeaponActive && swCooldownRemMs > 0;
+                            !isThisWeaponActive && !isAntiAtomicShield && swCooldownRemMs > 0;
                           const swCooldownRemSec = Math.ceil(swCooldownRemMs / 1000);
 
                           return (
@@ -7913,6 +8250,8 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                               className={`p-3 rounded-xl border flex items-center justify-between gap-3 ${
                                 isAtomicPlasma
                                   ? 'bg-gradient-to-br from-slate-950 via-[#0d1a33] to-slate-950 border-sky-400/55'
+                                  : isAntiAtomicShield
+                                  ? 'bg-gradient-to-br from-slate-950 via-emerald-950/45 to-slate-950 border-emerald-400/60'
                                   : 'bg-slate-950 border-slate-800'
                               }`}
                             >
@@ -7928,11 +8267,13 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                     <span className="truncate">
                                       {lang === 'en' ? spec.nameEn : spec.name}
                                     </span>
-                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-[10px] font-mono-num text-amber-300">
-                                      Nv. {sw.level}/{SUPER_WEAPON_MAX_LEVEL}
-                                    </span>
+                                    {!isAntiAtomicShield && (
+                                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-[10px] font-mono-num text-amber-300">
+                                        Nv. {sw.level}/{SUPER_WEAPON_MAX_LEVEL}
+                                      </span>
+                                    )}
                                     <span className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/50 text-[10px] font-mono-num text-sky-300">
-                                      {lang === 'en' ? 'Uses' : 'Usos'}: {remUses}/{maxUsesForSw}
+                                      {lang === 'en' ? 'Uses' : 'Activaciones'}: {remUses}/{maxUsesForSw}
                                     </span>
                                     {isSwOnIndividualCooldown && (
                                       <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/50 text-[10px] font-mono-num text-rose-300">
@@ -7961,6 +8302,10 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                       (lang === 'en'
                                         ? `Impact: ${stats.power} · Dome ≤20k: ${Math.round(700 * stats.powerMultiplier)} · >20k–30k: ${Math.round(400 * stats.powerMultiplier)} (every 3s · 1 single use · Manual)`
                                         : `Impacto: ${stats.power} · Cúpula ≤20k: ${Math.round(700 * stats.powerMultiplier)} · >20k–30k: ${Math.round(400 * stats.powerMultiplier)} (cada 3s · 1 solo uso · Manual)`)}
+                                    {sw.typeId === 'anti_atomic_shield' &&
+                                      (lang === 'en'
+                                        ? 'Green transparent plasma shield · -40% Atomic Plasma damage · Manual or Auto on Atomic launch (3 activations)'
+                                        : 'Escudo de plasma verde y transparente · -40% daño de Atomic Plasma · Manual o Auto al lanzarse Atomic Plasma (3 activaciones)')}
                                   </div>
                                 </div>
                               </div>
@@ -7993,7 +8338,7 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                     type="button"
                                     data-testid={`activate-super-weapon-btn-${sw.id}`}
                                     disabled={
-                                      Boolean(activeSw) ||
+                                      (isAntiAtomicShield ? isThisShieldActive : Boolean(activeSw)) ||
                                       isSwOnIndividualCooldown ||
                                       remUses <= 0 ||
                                       baseLevel < SUPER_WEAPON_MIN_BASE_LEVEL ||
@@ -8007,7 +8352,15 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                     }
                                     className="px-3 py-1.5 rounded-lg bg-gradient-to-b from-emerald-400 to-emerald-600 hover:from-emerald-300 hover:to-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 text-xs font-extrabold shadow cursor-pointer"
                                   >
-                                    {activeSw
+                                    {isAntiAtomicShield
+                                      ? isThisShieldActive
+                                        ? lang === 'en'
+                                          ? 'Shield Active'
+                                          : 'Escudo Activo'
+                                        : lang === 'en'
+                                        ? `Activate Shield (${remUses}/${maxUsesForSw})`
+                                        : `Activar Escudo (${remUses}/${maxUsesForSw})`
+                                      : activeSw
                                       ? lang === 'en'
                                         ? '1 Active Limit'
                                         : '1 Activa en Curso'
@@ -8025,7 +8378,13 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                   </button>
                                 )}
 
-                                {canUpgrade ? (
+                                {isAntiAtomicShield ? (
+                                  <span className="px-2 py-0.5 rounded bg-emerald-950/90 border border-emerald-500/45 text-[10px] font-bold text-emerald-300">
+                                    {lang === 'en'
+                                      ? 'AUTO-ACTIVATES ON ATOMIC LAUNCH IF AUTO IS ON'
+                                      : 'SE ACTIVA SÍ O SÍ ANTE ATOMIC PLASMA SI AUTO ESTÁ ACTIVO'}
+                                  </span>
+                                ) : canUpgrade ? (
                                   <button
                                     type="button"
                                     data-testid={`upgrade-super-weapon-btn-${sw.id}`}
@@ -8279,12 +8638,26 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                       const lv2Stats = getSuperWeaponStatsForLevel(spec.id, 2);
                       const lv3Stats = getSuperWeaponStatsForLevel(spec.id, 3);
                       const isAtomicSpec = spec.id === 'atomic_plasma';
+                      const isAntiAtomicShieldSpec = spec.id === 'anti_atomic_shield';
                       const ownedOfType = storedSuperWeapons.filter(
                         (w) => w.typeId === spec.id
                       ).length;
+                      const ownedShieldUsesRemaining = isAntiAtomicShieldSpec
+                        ? storedSuperWeapons
+                            .filter((w) => w.typeId === 'anti_atomic_shield')
+                            .reduce(
+                              (sum, w) => sum + Math.max(0, Number(w.remainingUses ?? ANTI_ATOMIC_SHIELD_MAX_USES)),
+                              0
+                            )
+                        : 0;
+                      const hasActiveAntiAtomicShieldNow = Boolean(
+                        myBase?.activeAntiAtomicShield &&
+                          myBase.activeAntiAtomicShield.expiresAt > Date.now()
+                      );
                       const atomicCooldownMs = isAtomicSpec
                         ? getAtomicPlasmaRepurchaseCooldownRemainingMs(
-                            currentPlayer.lastAtomicPlasmaPurchasedAt,
+                            currentPlayer.lastAtomicPlasmaUsedAt ??
+                              currentPlayer.lastAtomicPlasmaPurchasedAt,
                             Date.now()
                           )
                         : 0;
@@ -8293,16 +8666,23 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                           baseLevel,
                           currentStoredSuperWeaponsCount: storedSuperWeapons.length,
                           typeId: spec.id,
+                          lastAtomicPlasmaUsedAt: currentPlayer.lastAtomicPlasmaUsedAt,
                           lastAtomicPlasmaPurchasedAt: currentPlayer.lastAtomicPlasmaPurchasedAt,
+                          storedSuperWeapons,
+                          activeAntiAtomicShield: myBase?.activeAntiAtomicShield ?? null,
                           nowMs: Date.now(),
                         },
                         undefined,
                         world.gameplayPricing
                       );
                       const alreadyOwnsAtomic = isAtomicSpec && ownedOfType > 0;
+                      const alreadyHasActiveOrRemainingShield =
+                        isAntiAtomicShieldSpec &&
+                        (ownedShieldUsesRemaining > 0 || hasActiveAntiAtomicShieldNow);
                       const canAfford =
                         specPurchaseCheck.allowed &&
                         !alreadyOwnsAtomic &&
+                        !alreadyHasActiveOrRemainingShield &&
                         currentPlayer.blocks >= effSpecPricing.costBlocks &&
                         currentPlayer.crystals >= effSpecPricing.costCrystals;
                       const atomicCooldownHours = Math.ceil(atomicCooldownMs / 3_600_000);
@@ -8316,6 +8696,8 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                           className={`p-4 rounded-xl border flex flex-col justify-between gap-3 transition-all ${
                             isAtomicSpec
                               ? 'md:col-span-2 bg-gradient-to-br from-[#0e1b38]/95 via-[#091229]/98 to-[#1a0b1c]/95 border-sky-300/70 shadow-[0_0_24px_rgba(56,189,248,0.28)]'
+                              : isAntiAtomicShieldSpec
+                              ? 'md:col-span-2 bg-gradient-to-br from-[#052e16]/95 via-[#091b16]/98 to-[#062419]/95 border-emerald-400/75 shadow-[0_0_24px_rgba(74,222,128,0.25)]'
                               : 'bg-slate-900/95 border-slate-700/80 hover:border-sky-500/50'
                           }`}
                         >
@@ -8323,8 +8705,8 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                             <SuperWeapon25DPreviewCanvas
                               typeId={spec.id}
                               level={1}
-                              width={isAtomicSpec ? 140 : 124}
-                              height={isAtomicSpec ? 108 : 96}
+                              width={isAtomicSpec || isAntiAtomicShieldSpec ? 140 : 124}
+                              height={isAtomicSpec || isAntiAtomicShieldSpec ? 108 : 96}
                             />
                             <div className="space-y-1.5 min-w-0 flex-1">
                               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -8339,10 +8721,23 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                         : 'MÁS LETAL · 1 SOLO USO · RECOMPRA CADA 5 DÍAS'}
                                     </span>
                                   )}
+                                  {isAntiAtomicShieldSpec && (
+                                    <span className="px-2 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/70 text-[10px] font-black uppercase tracking-wider text-emerald-200">
+                                      {lang === 'en'
+                                        ? 'GREEN TRANSPARENT PLASMA · -40% ATOMIC DAMAGE · 3 ACTIVATIONS'
+                                        : 'PLASMA VERDE TRANSPARENTE · -40% DAÑO ATOMIC · 3 ACTIVACIONES'}
+                                    </span>
+                                  )}
                                 </div>
                                 {ownedOfType > 0 && (
                                   <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-xs font-extrabold text-emerald-300">
-                                    {lang === 'en' ? `In Base: ${ownedOfType}` : `En Base: ${ownedOfType}`}
+                                    {isAntiAtomicShieldSpec
+                                      ? lang === 'en'
+                                        ? `Remaining Activations: ${ownedShieldUsesRemaining}/${ANTI_ATOMIC_SHIELD_MAX_USES}`
+                                        : `Activaciones Restantes: ${ownedShieldUsesRemaining}/${ANTI_ATOMIC_SHIELD_MAX_USES}`
+                                      : lang === 'en'
+                                      ? `In Base: ${ownedOfType}`
+                                      : `En Base: ${ownedOfType}`}
                                   </span>
                                 )}
                               </div>
@@ -8355,6 +8750,10 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                     ? lang === 'en'
                                       ? `Size: ${ATOMIC_PLASMA_VISUAL_SIZE} (+12% W/H) · Global Aim · Dome ${ATOMIC_PLASMA_MAX_DOME_RADIUS.toLocaleString()} u`
                                       : `Tamaño: ${ATOMIC_PLASMA_VISUAL_SIZE} (+12% Alto/Ancho) · Mira Global · Cúpula ${ATOMIC_PLASMA_MAX_DOME_RADIUS.toLocaleString()} u`
+                                    : isAntiAtomicShieldSpec
+                                    ? lang === 'en'
+                                      ? 'Full Base Coating · Manual or Auto on Atomic Plasma Launch'
+                                      : 'Recubre toda la Base · Activación Manual o Automática al lanzarse Atomic Plasma'
                                     : lang === 'en'
                                     ? `Size: ${SUPER_WEAPON_VISUAL_SIZE} · Reach: ${superWeaponReach} u (+10%)`
                                     : `Tamaño: ${SUPER_WEAPON_VISUAL_SIZE} · Alcance: ${superWeaponReach} u (+10%)`}
@@ -8370,6 +8769,10 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                     ? lang === 'en'
                                       ? `Impact Nv.1: ${lv1Stats.power} · Nv.2: ${lv2Stats.power} · Nv.3: ${lv3Stats.power} | Dome: 700 / 400 (every 3s) | 4s Charge`
                                       : `Impacto Nv.1: ${lv1Stats.power} · Nv.2: ${lv2Stats.power} · Nv.3: ${lv3Stats.power} | Cúpula: 700 / 400 (cada 3s) | Carga 4s`
+                                    : spec.id === 'anti_atomic_shield'
+                                    ? lang === 'en'
+                                      ? '-40% Atomic Plasma Damage · 3 Activations per Purchase · Lasts Full Impact Duration'
+                                      : '-40% Daño de Atomic Plasma a la Base · Hasta 3 Activaciones por Compra · Dura todo el impacto'
                                     : `Poder Nv.1: ${lv1Stats.power} · Nv.2: ${lv2Stats.power} · Nv.3: ${lv3Stats.power}`}
                                 </span>
                                 {(effSpecPricing.useCostCrystals > 0 ||
@@ -8400,6 +8803,13 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                     {lang === 'en'
                                       ? `Repurchase wait (${ATOMIC_PLASMA_REPURCHASE_COOLDOWN_DAYS}d): ${atomicCooldownDays}d ${atomicCooldownRemHours}h left`
                                       : `Espera recompra (${ATOMIC_PLASMA_REPURCHASE_COOLDOWN_DAYS} días): faltan ${atomicCooldownDays}d ${atomicCooldownRemHours}h`}
+                                  </span>
+                                )}
+                                {alreadyHasActiveOrRemainingShield && (
+                                  <span className="px-2 py-0.5 rounded bg-amber-950/85 border border-amber-400/65 text-amber-200">
+                                    {lang === 'en'
+                                      ? `Cannot buy more until all ${ANTI_ATOMIC_SHIELD_MAX_USES} activations are finished (${ownedShieldUsesRemaining}/${ANTI_ATOMIC_SHIELD_MAX_USES} left)`
+                                      : `No puedes comprar más hasta culminar las ${ANTI_ATOMIC_SHIELD_MAX_USES} veces que se active el escudo (${ownedShieldUsesRemaining}/${ANTI_ATOMIC_SHIELD_MAX_USES} restantes)`}
                                   </span>
                                 )}
                               </div>
@@ -8437,6 +8847,8 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                               className={`px-4 py-2 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed text-xs font-extrabold shadow-md cursor-pointer transition-all ${
                                 isAtomicSpec
                                   ? 'bg-gradient-to-b from-sky-200 via-sky-400 to-indigo-500 hover:from-white hover:to-sky-400 text-slate-950'
+                                  : isAntiAtomicShieldSpec
+                                  ? 'bg-gradient-to-b from-emerald-300 via-emerald-400 to-emerald-600 hover:from-white hover:to-emerald-400 text-slate-950'
                                   : 'bg-gradient-to-b from-amber-400 to-amber-600 hover:from-amber-300 hover:to-amber-500 text-slate-950'
                               }`}
                             >
@@ -8448,6 +8860,10 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                 ? lang === 'en'
                                   ? '1 Owned (Max 1)'
                                   : 'Ya posees 1 (Máx. 1)'
+                                : alreadyHasActiveOrRemainingShield
+                                ? lang === 'en'
+                                  ? `Finish 3 Uses First (${ownedShieldUsesRemaining}/3)`
+                                  : `Culmina las 3 Activaciones (${ownedShieldUsesRemaining}/3)`
                                 : isAtomicSpec && atomicCooldownMs > 0
                                 ? lang === 'en'
                                   ? `Wait ${atomicCooldownDays}d ${atomicCooldownRemHours}h`
