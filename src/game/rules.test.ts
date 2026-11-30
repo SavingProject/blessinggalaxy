@@ -165,6 +165,17 @@ import {
   getEffectiveBless2IntervalMs,
   getEffectiveBless2ActiveDurationMs,
   getBless2CooldownForNextAppearanceMs,
+  DEFAULT_RAFAGAS_DISPAROS_ENABLED,
+  ADMIN_BURST_SHIP_KEYS,
+  createDefaultAdminRafagasDisparosConfig,
+  normalizeAdminRafagasDisparosConfig,
+  setGlobalAdminRafagasDisparosConfig,
+  getGlobalAdminRafagasDisparosConfig,
+  getEffectiveShipBurstFireProfile,
+  evaluateShipBurstFireTick,
+  syncActiveVisualShotPool,
+  ActiveVisualShotPoolEntry,
+  CombatEventFXLike,
 } from './rules';
 import {
   createBless2CarrierShipInstance,
@@ -8249,5 +8260,217 @@ test('Admin can edit and save appearancesCount, intervalMinutes, and activeDurat
     setGlobalAdminSpecialShipsSchedule(defaults);
   }
 });
+
+test('Admin Ráfagas disparos is disabled by default, supports per-ship burst/reload/interval config, preserves all visual shots in dense ship-vs-ship and ship-vs-defense battles, and persists in Admin Vault', () => {
+  const defaults = createDefaultAdminRafagasDisparosConfig();
+  assert.equal(DEFAULT_RAFAGAS_DISPAROS_ENABLED, false);
+  assert.equal(defaults.enabled, false);
+  assert.equal(ADMIN_BURST_SHIP_KEYS.length, 6);
+  for (const key of ADMIN_BURST_SHIP_KEYS) {
+    const profile = defaults.ships[key];
+    assert.ok(profile.shotsPerBurst >= 1 && profile.shotsPerBurst <= 25);
+    assert.ok(profile.reloadTimeMs >= 200);
+    assert.ok(profile.shotIntervalMs >= 50);
+  }
+
+  // Default admin blockchain config also includes rafagasDisparos disabled by default
+  const defaultAdminCfg = createDefaultAdminBlockchainConfig();
+  assert.equal(defaultAdminCfg.rafagasDisparos?.enabled, false);
+
+  try {
+    // 1. Normalization clamps extreme values and preserves valid per-ship overrides
+    const customConfig = normalizeAdminRafagasDisparosConfig({
+      enabled: true,
+      ships: {
+        interceptor: { shotsPerBurst: 4, reloadTimeMs: 1200, shotIntervalMs: 140 },
+        solar_fighter: { shotsPerBurst: 3, reloadTimeMs: 1500, shotIntervalMs: 180 },
+        emerald_frigate: { shotsPerBurst: 2, reloadTimeMs: 1800, shotIntervalMs: 220 },
+        nebula_destroyer: { shotsPerBurst: 3, reloadTimeMs: 2100, shotIntervalMs: 200 },
+        cruser: { shotsPerBurst: 5, reloadTimeMs: 2600, shotIntervalMs: 120 },
+        pirate: { shotsPerBurst: 4, reloadTimeMs: 1600, shotIntervalMs: 150 },
+      },
+    });
+    assert.equal(customConfig.enabled, true);
+    setGlobalAdminRafagasDisparosConfig(customConfig);
+    assert.deepEqual(getGlobalAdminRafagasDisparosConfig(), customConfig);
+    assert.deepEqual(getEffectiveShipBurstFireProfile('interceptor'), {
+      shotsPerBurst: 4,
+      reloadTimeMs: 1200,
+      shotIntervalMs: 140,
+    });
+
+    // 2. Burst firing state machine: fires exact shotsPerBurst separated by shotIntervalMs, then reloads for reloadTimeMs
+    const interceptorProfile = getEffectiveShipBurstFireProfile('interceptor', customConfig);
+    let shipState = { lastAttackAt: 0, burstShotsRemaining: undefined as number | undefined, burstReloadUntil: 0 };
+
+    // Shot 1 at t = 1000
+    const s1 = evaluateShipBurstFireTick({ nowMs: 1000, shipState, profile: interceptorProfile });
+    assert.equal(s1.canFireNow, true);
+    assert.equal(s1.shotIndexInBurst, 1);
+    assert.equal(s1.nextBurstShotsRemaining, 3);
+    assert.equal(s1.completedBurst, false);
+    shipState = {
+      lastAttackAt: s1.nextLastAttackAt,
+      burstShotsRemaining: s1.nextBurstShotsRemaining,
+      burstReloadUntil: s1.nextBurstReloadUntil,
+    };
+
+    // Too soon (t = 1100, < 140ms interval) -> must NOT fire
+    const tooSoon = evaluateShipBurstFireTick({ nowMs: 1100, shipState, profile: interceptorProfile });
+    assert.equal(tooSoon.canFireNow, false);
+
+    // Shot 2 at t = 1140, Shot 3 at t = 1280, Shot 4 (final shot of burst) at t = 1420
+    const s2 = evaluateShipBurstFireTick({ nowMs: 1140, shipState, profile: interceptorProfile });
+    assert.equal(s2.canFireNow, true);
+    assert.equal(s2.shotIndexInBurst, 2);
+    shipState = { lastAttackAt: s2.nextLastAttackAt, burstShotsRemaining: s2.nextBurstShotsRemaining, burstReloadUntil: s2.nextBurstReloadUntil };
+
+    const s3 = evaluateShipBurstFireTick({ nowMs: 1280, shipState, profile: interceptorProfile });
+    assert.equal(s3.canFireNow, true);
+    assert.equal(s3.shotIndexInBurst, 3);
+    shipState = { lastAttackAt: s3.nextLastAttackAt, burstShotsRemaining: s3.nextBurstShotsRemaining, burstReloadUntil: s3.nextBurstReloadUntil };
+
+    const s4 = evaluateShipBurstFireTick({ nowMs: 1420, shipState, profile: interceptorProfile });
+    assert.equal(s4.canFireNow, true);
+    assert.equal(s4.shotIndexInBurst, 4);
+    assert.equal(s4.completedBurst, true);
+    assert.equal(s4.nextBurstShotsRemaining, 0);
+    assert.equal(s4.nextBurstReloadUntil, 1420 + 1200);
+    shipState = { lastAttackAt: s4.nextLastAttackAt, burstShotsRemaining: s4.nextBurstShotsRemaining, burstReloadUntil: s4.nextBurstReloadUntil };
+
+    // During reload (t = 2000 < 2620) -> must NOT fire
+    const reloading = evaluateShipBurstFireTick({ nowMs: 2000, shipState, profile: interceptorProfile });
+    assert.equal(reloading.canFireNow, false);
+
+    // Reload complete (t = 2620) -> new burst starts cleanly at shot 1
+    const nextBurstS1 = evaluateShipBurstFireTick({ nowMs: 2620, shipState, profile: interceptorProfile });
+    assert.equal(nextBurstS1.canFireNow, true);
+    assert.equal(nextBurstS1.shotIndexInBurst, 1);
+    assert.equal(nextBurstS1.nextBurstShotsRemaining, 3);
+
+    // Cryo/slowdown multiplier (0.5x speed) doubles interval & reload smoothly
+    const slowS1 = evaluateShipBurstFireTick({
+      nowMs: 5000,
+      shipState: { lastAttackAt: 0, burstShotsRemaining: undefined, burstReloadUntil: 0 },
+      profile: { shotsPerBurst: 2, reloadTimeMs: 1000, shotIntervalMs: 150 },
+      speedMultiplier: 0.5,
+    });
+    assert.equal(slowS1.canFireNow, true);
+    const slowTooSoon = evaluateShipBurstFireTick({
+      nowMs: 5200, // only 200ms elapsed, needs 300ms at 0.5x speed
+      shipState: { lastAttackAt: slowS1.nextLastAttackAt, burstShotsRemaining: slowS1.nextBurstShotsRemaining, burstReloadUntil: 0 },
+      profile: { shotsPerBurst: 2, reloadTimeMs: 1000, shotIntervalMs: 150 },
+      speedMultiplier: 0.5,
+    });
+    assert.equal(slowTooSoon.canFireNow, false);
+    const slowS2 = evaluateShipBurstFireTick({
+      nowMs: 5300,
+      shipState: { lastAttackAt: slowS1.nextLastAttackAt, burstShotsRemaining: slowS1.nextBurstShotsRemaining, burstReloadUntil: 0 },
+      profile: { shotsPerBurst: 2, reloadTimeMs: 1000, shotIntervalMs: 150 },
+      speedMultiplier: 0.5,
+    });
+    assert.equal(slowS2.canFireNow, true);
+    assert.equal(slowS2.completedBurst, true);
+    assert.equal(slowS2.nextBurstReloadUntil, 5300 + 2000);
+
+    // 3. Resilient active visual shot pool: dense ship-vs-ship & ship-vs-defense battles NEVER drop in-flight shots
+    const pool = new Map<string, ActiveVisualShotPoolEntry<CombatEventFXLike>>();
+    const seen = new Map<string, number>();
+
+    const batch1: CombatEventFXLike[] = Array.from({ length: 450 }, (_, idx) => ({
+      id: `fx-ship-vs-def-${idx + 1}`,
+      type: idx % 3 === 0 ? 'defense_turret' : idx % 3 === 1 ? 'laser' : 'plasma',
+      fromX: 1000 + (idx % 30) * 10,
+      fromY: 2000 + Math.floor(idx / 30) * 10,
+      toX: 1400,
+      toY: 2200,
+      color: idx % 3 === 0 ? '#38bdf8' : '#f43f5e',
+      timestamp: 900_000, // deliberately skewed server clock vs client clock
+    }));
+
+    syncActiveVisualShotPool({
+      pool,
+      seenTimestamps: seen,
+      incomingEvents: batch1,
+      nowClientMs: 10_000,
+    });
+    assert.equal(pool.size, 450);
+
+    // Simulate periodic world:tick snapshot replacing incomingEvents with an empty array 200ms later:
+    // all 450 in-flight shots MUST remain visible in the pool!
+    syncActiveVisualShotPool({
+      pool,
+      seenTimestamps: seen,
+      incomingEvents: [],
+      nowClientMs: 10_200,
+    });
+    assert.equal(pool.size, 450);
+
+    // Re-delivering duplicate IDs must not duplicate entries or reset clientStartMs
+    syncActiveVisualShotPool({
+      pool,
+      seenTimestamps: seen,
+      incomingEvents: batch1.slice(0, 50),
+      nowClientMs: 10_300,
+    });
+    assert.equal(pool.size, 450);
+    assert.equal(pool.get('fx-ship-vs-def-1')?.clientStartMs, 10_000);
+
+    // Adding a second massive wave of 400 shots at t = 10_400 keeps all 850 active shots visible simultaneously
+    const batch2: CombatEventFXLike[] = Array.from({ length: 400 }, (_, idx) => ({
+      id: `fx-wave2-${idx + 1}`,
+      type: 'missile',
+      fromX: 1500,
+      fromY: 2200,
+      toX: 1100,
+      toY: 2050,
+      color: '#a855f7',
+      timestamp: 900_400,
+    }));
+    syncActiveVisualShotPool({
+      pool,
+      seenTimestamps: seen,
+      incomingEvents: batch2,
+      nowClientMs: 10_400,
+    });
+    assert.equal(pool.size, 850);
+
+    // At t = 10_900 (> 780ms after wave 1, < 780ms after wave 2), wave 1 expires cleanly while wave 2 stays intact
+    syncActiveVisualShotPool({
+      pool,
+      seenTimestamps: seen,
+      incomingEvents: [],
+      nowClientMs: 10_900,
+    });
+    assert.equal(pool.size, 400);
+    assert.equal(pool.has('fx-ship-vs-def-1'), false);
+    assert.equal(pool.has('fx-wave2-1'), true);
+
+    // 4. Encrypted Admin Vault persistence
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'admin-rafagas-disparos-test-'));
+    try {
+      const auth = setupOrAuthenticateSingleAdmin({
+        dataDir: tmpDir,
+        username: 'admin',
+        password: 'TestAdminPassword123!',
+      });
+      assert.equal(auth.authenticated, true);
+
+      const updateRes = updateAdminBlockchainDashboardConfig({
+        dataDir: tmpDir,
+        sessionToken: auth.sessionToken!,
+        rafagasDisparos: customConfig,
+      });
+      assert.equal(updateRes.ok, true);
+      assert.deepEqual(updateRes.config.rafagasDisparos, customConfig);
+      assert.deepEqual(getGlobalAdminRafagasDisparosConfig(), customConfig);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  } finally {
+    setGlobalAdminRafagasDisparosConfig(defaults);
+  }
+});
+
 
 

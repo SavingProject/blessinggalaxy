@@ -47,9 +47,12 @@ import {
   stepBufferedShipKinematics,
   computeOptimizedSpaceBackgroundMetrics,
   normalizeSpaceBgWeightReductionPercent,
+  ActiveVisualShotPoolEntry,
+  syncActiveVisualShotPool,
 } from '../game/rules';
 import {
   ActiveBaseSuperWeaponInstance,
+  CombatEventFX,
   GalaxyWorldState,
   ShipInstance,
   StarBaseInstance,
@@ -70,6 +73,7 @@ import {
   draw25DTitanusSuperRay,
   setGlobalRender2DMode,
   WEAPON_SHOT_FLIGHT_DURATION_MS,
+  WEAPON_SHOT_IMPACT_DURATION_MS,
 } from './render25DModels';
 import { drawCountryFlagOnCanvas } from '../game/flags';
 import { getSharedWebsocket3Coordinator } from '../game/websocket3Workers';
@@ -436,6 +440,8 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
     const seenFxIds = new Set<string>();
     const fxImpactSpawnedIds = new Set<string>();
     const fxClientStartMap = new Map<string, number>();
+    const rafagasActiveFxPool = new Map<string, ActiveVisualShotPoolEntry<CombatEventFX>>();
+    const rafagasSeenFxTimestamps = new Map<string, number>();
     const baseLastImpactClientMs = new Map<string, number>();
     const visualShipState = activeMovementBufferRef.current;
     const shipThrusterAudioState = new Map<
@@ -1474,9 +1480,28 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
           movingShipsCount;
 
         // Process newly arrived Combat FX into +30% enhanced particles & distance-attenuated context-specific sounds
-        // Con Websocket2, Websocket3 o Arreglo Disparos activo, aplicamos cola fluida de efectos por frame para que combates masivos no pausen el hilo de renderizado
+        // Con Websocket2, Websocket3, Arreglo Disparos o Ráfagas disparos activo, aplicamos cola fluida de efectos por frame para que combates masivos no pausen el hilo de renderizado
+        const rafagasDisparosActive = Boolean(world.rafagasDisparos?.enabled);
+        if (rafagasDisparosActive) {
+          syncActiveVisualShotPool({
+            pool: rafagasActiveFxPool,
+            seenTimestamps: rafagasSeenFxTimestamps,
+            incomingEvents: world.recentCombatFX,
+            nowClientMs: nowMs,
+            maxPoolSize: 2000,
+            defaultShotLifetimeMs:
+              WEAPON_SHOT_FLIGHT_DURATION_MS + WEAPON_SHOT_IMPACT_DURATION_MS + 140,
+            longEffectLifetimeMs: 2300,
+          });
+        } else if (rafagasActiveFxPool.size > 0) {
+          rafagasActiveFxPool.clear();
+          rafagasSeenFxTimestamps.clear();
+        }
         const ws2CombatActive = Boolean(
-          world.websocket2Enabled || world.websocket3Enabled || world.arregloDisparosEnabled
+          world.websocket2Enabled ||
+            world.websocket3Enabled ||
+            world.arregloDisparosEnabled ||
+            rafagasDisparosActive
         );
         let ws2NewShotSoundsThisFrame = 0;
         let ws2NewExplosionSoundsThisFrame = 0;
@@ -1484,11 +1509,21 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         const ws2MaxShotSoundsPerFrame = ws2CombatActive ? 6 : 999;
         const ws2MaxExplosionSoundsPerFrame = ws2CombatActive ? 4 : 999;
         const ws2MaxParticleBurstsPerFrame = ws2CombatActive ? 28 : 999;
+        const activeCombatFxList: CombatEventFX[] = rafagasDisparosActive
+          ? Array.from(rafagasActiveFxPool.values(), (entry) => entry.fx)
+          : world.recentCombatFX;
         const ws2ParticleScale =
-          ws2CombatActive && world.recentCombatFX.length > 36 ? 0.55 : 1;
+          ws2CombatActive && activeCombatFxList.length > 36 ? 0.55 : 1;
 
-        for (const fx of world.recentCombatFX) {
-          if (!fxClientStartMap.has(fx.id)) {
+        for (const fx of activeCombatFxList) {
+          if (rafagasDisparosActive) {
+            const poolEntry = rafagasActiveFxPool.get(fx.id);
+            if (poolEntry) {
+              fxClientStartMap.set(fx.id, poolEntry.clientStartMs);
+            } else if (!fxClientStartMap.has(fx.id)) {
+              fxClientStartMap.set(fx.id, nowMs);
+            }
+          } else if (!fxClientStartMap.has(fx.id)) {
             fxClientStartMap.set(fx.id, nowMs);
           }
           if (!seenFxIds.has(fx.id)) {
@@ -1701,7 +1736,19 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
             }
           }
         }
-        if (seenFxIds.size > 1400) {
+        if (rafagasDisparosActive) {
+          // Con Ráfagas disparos activo, NUNCA borramos en bloque los IDs de disparos aún en vuelo;
+          // solo depuramos registros vencidos que ya no están en el pool visual activo.
+          if (seenFxIds.size > 2400) {
+            for (const id of seenFxIds) {
+              if (!rafagasActiveFxPool.has(id) && !rafagasSeenFxTimestamps.has(id)) {
+                seenFxIds.delete(id);
+                fxImpactSpawnedIds.delete(id);
+                fxClientStartMap.delete(id);
+              }
+            }
+          }
+        } else if (seenFxIds.size > 1400) {
           seenFxIds.clear();
           fxImpactSpawnedIds.clear();
           fxClientStartMap.clear();
@@ -2911,13 +2958,28 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         }
 
         // Render Volumetric 2.5D Combat FX using client-relative elapsed time (immune to multi-PC clock skew)
-        for (const fx of world.recentCombatFX) {
-          const clientStart = fxClientStartMap.get(fx.id) ?? nowMs;
-          const elapsedOnClient = Math.max(0, nowMs - clientStart);
-          if ((world.arregloDisparosEnabled || world.websocket3Enabled) && elapsedOnClient > 1100) {
-            continue;
+        if (rafagasDisparosActive) {
+          const cullMarginX = viewHalfW + 800;
+          const cullMarginY = viewHalfH + 800;
+          for (const entry of rafagasActiveFxPool.values()) {
+            const fx = entry.fx;
+            const inView =
+              (Math.abs(fx.fromX - cam.x) <= cullMarginX &&
+                Math.abs(fx.fromY - cam.y) <= cullMarginY) ||
+              (Math.abs(fx.toX - cam.x) <= cullMarginX && Math.abs(fx.toY - cam.y) <= cullMarginY);
+            if (!inView) continue;
+            const elapsedOnClient = Math.max(0, nowMs - entry.clientStartMs);
+            draw25DCombatFX(ctx, fx, fx.timestamp + elapsedOnClient);
           }
-          draw25DCombatFX(ctx, fx, fx.timestamp + elapsedOnClient);
+        } else {
+          for (const fx of world.recentCombatFX) {
+            const clientStart = fxClientStartMap.get(fx.id) ?? nowMs;
+            const elapsedOnClient = Math.max(0, nowMs - clientStart);
+            if ((world.arregloDisparosEnabled || world.websocket3Enabled) && elapsedOnClient > 1100) {
+              continue;
+            }
+            draw25DCombatFX(ctx, fx, fx.timestamp + elapsedOnClient);
+          }
         }
 
         // Si websocket3 está activo, sincronizar Worker 2 (Simulación) y Worker 3 (OffscreenCanvas)

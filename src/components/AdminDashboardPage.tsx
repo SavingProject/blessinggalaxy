@@ -102,6 +102,13 @@ import {
   createDefaultAdminSpecialShipsScheduleConfig,
   normalizeAdminSpecialShipsScheduleConfig,
   setGlobalAdminSpecialShipsSchedule,
+  AdminBurstShipKey,
+  ADMIN_BURST_SHIP_KEYS,
+  AdminRafagasDisparosConfig,
+  createDefaultAdminRafagasDisparosConfig,
+  normalizeAdminRafagasDisparosConfig,
+  setGlobalAdminRafagasDisparosConfig,
+  SHIP_CATALOG,
 } from '../game/rules';
 import { DynamicAssetIcon } from './DynamicAssetIcon';
 
@@ -320,6 +327,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   );
   const [specialShipsSchedule, setSpecialShipsSchedule] =
     useState<AdminSpecialShipsScheduleConfig>(() => createDefaultAdminSpecialShipsScheduleConfig());
+  const [rafagasDisparos, setRafagasDisparos] = useState<AdminRafagasDisparosConfig>(() =>
+    createDefaultAdminRafagasDisparosConfig()
+  );
 
   // Estado para el Gestor Multi-Red / Multi-Token del Exchange y Checklists de usuarios
   const [tokenList, setTokenList] = useState<AdminExchangeTokenItem[]>([]);
@@ -444,6 +454,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     );
     setSpecialShipsSchedule(normalizedSpecialShips);
     setGlobalAdminSpecialShipsSchedule(normalizedSpecialShips);
+    const normalizedRafagas = normalizeAdminRafagasDisparosConfig(cfg.rafagasDisparos);
+    setRafagasDisparos(normalizedRafagas);
+    setGlobalAdminRafagasDisparosConfig(normalizedRafagas);
     setTokenList(cfg.tokens);
 
     const netMap: Record<string, boolean> = {};
@@ -1037,6 +1050,79 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     const defaults = createDefaultAdminSpecialShipsScheduleConfig();
     setSpecialShipsSchedule(defaults);
     await handleSaveSpecialShipsSchedule(defaults);
+  };
+
+  const handleSaveRafagasDisparos = async (
+    nextConfigOverride?: AdminRafagasDisparosConfig,
+    customFeedback?: string
+  ) => {
+    if (!sessionToken) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setSavingBusy(true);
+    try {
+      const normalized = normalizeAdminRafagasDisparosConfig(
+        nextConfigOverride ?? rafagasDisparos
+      );
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          rafagasDisparos: normalized,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(
+          data.error || 'No se pudo guardar la configuración de la sección Ráfagas disparos.'
+        );
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      setFeedbackMsg(
+        customFeedback ||
+          (normalized.enabled
+            ? 'Ráfagas disparos guardado y ACTIVO: los disparos en batallas grupales y contra defensas se muestran siempre sin desaparecer, aplicando las ráfagas, recargas e intervalos configurados por nave.'
+            : 'Configuración de Ráfagas disparos guardada (actualmente deshabilitado). Actívalo cuando desees aplicar el sistema de ráfagas y visibilidad total.')
+      );
+    } catch (err) {
+      setErrorMsg(
+        (err as Error)?.message || 'Error al guardar la configuración de Ráfagas disparos.'
+      );
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleToggleRafagasDisparos = async (nextEnabled?: boolean) => {
+    const targetEnabled = typeof nextEnabled === 'boolean' ? nextEnabled : !rafagasDisparos.enabled;
+    const updatedCfg: AdminRafagasDisparosConfig = {
+      ...rafagasDisparos,
+      enabled: targetEnabled,
+    };
+    setRafagasDisparos(updatedCfg);
+    await handleSaveRafagasDisparos(
+      updatedCfg,
+      targetEnabled
+        ? 'Ráfagas disparos ACTIVADO: todos los disparos en combates de grupos de naves y contra defensas permanecen visibles hasta su impacto con las ráfagas y recargas configuradas.'
+        : 'Ráfagas disparos DESACTIVADO: el combate regresó al comportamiento estándar.'
+    );
+  };
+
+  const handleResetRafagasDisparosDefaults = async () => {
+    const defaults = createDefaultAdminRafagasDisparosConfig();
+    const preserved: AdminRafagasDisparosConfig = {
+      ...defaults,
+      enabled: rafagasDisparos.enabled,
+    };
+    setRafagasDisparos(preserved);
+    await handleSaveRafagasDisparos(
+      preserved,
+      'Valores por defecto de ráfagas, recarga e intervalo entre disparos restaurados y guardados.'
+    );
   };
 
   // Suscripción en vivo a las métricas de diagnóstico cuando el admin está autenticado
@@ -2224,6 +2310,19 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </button>
             <button
               type="button"
+              data-testid="admin-nav-rafagas-disparos-btn"
+              onClick={() => scrollToAdminSection('admin-section-rafagas-disparos')}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-extrabold transition cursor-pointer inline-flex items-center gap-1.5 ${
+                rafagasDisparos.enabled
+                  ? 'border-emerald-300 bg-emerald-600/35 text-emerald-100 shadow-lg'
+                  : 'border-orange-500/45 bg-orange-950/55 hover:bg-orange-900/60 text-orange-200'
+              }`}
+              title="Ir a la sección Ráfagas disparos (Soluciona disparos invisibles en batallas grupales/defensas y edita ráfagas, recarga e intervalo por nave · Deshabilitado por defecto)"
+            >
+              Ráfagas disparos {rafagasDisparos.enabled ? '(ON)' : '(OFF)'}
+            </button>
+            <button
+              type="button"
               data-testid="admin-nav-graphic-optimization-btn"
               disabled={savingBusy}
               onClick={() => {
@@ -2959,6 +3058,260 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                 </span>
               </button>
             </div>
+          </div>
+        </div>
+
+        {/* Sección Ráfagas disparos (Deshabilitado por defecto): Soluciona desaparición visual de disparos en batallas grupales/defensas y permite editar ráfagas, recarga e intervalo entre disparos por nave */}
+        <div
+          id="admin-section-rafagas-disparos"
+          data-testid="admin-rafagas-disparos-section"
+          className={`scroll-mt-16 rounded-2xl border p-5 shadow-xl space-y-5 transition ${
+            rafagasDisparos.enabled
+              ? 'border-emerald-400 bg-gradient-to-br from-slate-900/95 via-emerald-950/20 to-slate-900/95 ring-1 ring-emerald-400/40'
+              : 'border-orange-500/45 bg-slate-900/92'
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-4">
+            <div className="flex items-start gap-2.5">
+              <div
+                className={`p-2.5 rounded-xl border shrink-0 ${
+                  rafagasDisparos.enabled
+                    ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
+                    : 'bg-orange-500/15 border-orange-400/40 text-orange-300'
+                }`}
+              >
+                <Activity className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                    Ráfagas disparos
+                  </h2>
+                  <span
+                    data-testid="admin-rafagas-disparos-status-badge"
+                    className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                      rafagasDisparos.enabled
+                        ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                        : 'border-slate-600 bg-slate-800/80 text-slate-300'
+                    }`}
+                  >
+                    {rafagasDisparos.enabled ? 'ACTIVO' : 'DESHABILITADO POR DEFECTO'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300 mt-1 max-w-3xl leading-relaxed">
+                  Cuando está activo, soluciona el problema en batallas de{' '}
+                  <strong className="text-orange-200">grupos de naves entre sí o contra defensas</strong>{' '}
+                  donde los disparos dejaban de verse aunque seguían haciendo efecto (mediante pool visual
+                  dedicado inmune a recortes y desfase de reloj + entrega completa sin descartes), y
+                  permite configurar para cada nave la{' '}
+                  <strong className="text-amber-300">cantidad de disparos por ráfaga</strong>,{' '}
+                  <strong className="text-cyan-300">cada qué tiempo recarga</strong> para volver a
+                  disparar y{' '}
+                  <strong className="text-emerald-300">
+                    cada qué tiempo sale un disparo después del otro
+                  </strong>
+                  .
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="admin-toggle-rafagas-disparos-btn"
+                disabled={savingBusy}
+                onClick={() => void handleToggleRafagasDisparos(!rafagasDisparos.enabled)}
+                className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-xs font-extrabold transition cursor-pointer shadow-md disabled:opacity-50 ${
+                  rafagasDisparos.enabled
+                    ? 'border-emerald-300 bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                    : 'border-orange-400/60 bg-orange-600 hover:bg-orange-500 text-white'
+                }`}
+              >
+                <span>Ráfagas disparos</span>
+                <span className="px-1.5 py-0.5 rounded bg-black/25 text-[0.66rem] font-mono">
+                  {rafagasDisparos.enabled ? 'ON' : 'OFF'}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="admin-reset-rafagas-disparos-btn"
+                disabled={savingBusy}
+                onClick={() => void handleResetRafagasDisparosDefaults()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/90 hover:bg-slate-800 px-3 py-2 text-xs font-bold text-slate-300 transition cursor-pointer disabled:opacity-50"
+                title="Restaurar valores por defecto de ráfagas, recarga e intervalo entre disparos"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Restaurar por Defecto</span>
+              </button>
+              <button
+                type="button"
+                data-testid="admin-save-rafagas-disparos-btn"
+                disabled={savingBusy}
+                onClick={() => void handleSaveRafagasDisparos()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/70 bg-gradient-to-r from-orange-600 via-amber-600 to-emerald-600 hover:from-orange-500 hover:to-emerald-500 px-4 py-2 text-xs font-extrabold uppercase tracking-wider text-white shadow-lg transition cursor-pointer disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Guardar y Aplicar</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {ADMIN_BURST_SHIP_KEYS.map((shipKey: AdminBurstShipKey) => {
+              const profile = rafagasDisparos.ships[shipKey];
+              const isPirate = shipKey === 'pirate';
+              const shipLabel = isPirate
+                ? 'Naves Piratas'
+                : SHIP_CATALOG[shipKey]?.name || shipKey;
+              const shipRole = isPirate
+                ? 'Cañones de plasma pirata'
+                : SHIP_CATALOG[shipKey]?.weaponName || 'Armamento de combate';
+              const accentColor = isPirate
+                ? '#fb923c'
+                : SHIP_CATALOG[shipKey]?.primaryColor || '#38bdf8';
+              const totalBurstSpanMs =
+                Math.max(0, profile.shotsPerBurst - 1) * profile.shotIntervalMs;
+              return (
+                <div
+                  key={shipKey}
+                  data-testid={`admin-rafagas-ship-card-${shipKey}`}
+                  className="rounded-xl border border-slate-700/80 bg-slate-950/75 p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: accentColor }}
+                      />
+                      <div className="min-w-0">
+                        <h3 className="text-xs font-extrabold uppercase tracking-wider text-white truncate">
+                          {shipLabel}
+                        </h3>
+                        <p className="text-[10px] text-slate-400 truncate">{shipRole}</p>
+                      </div>
+                    </div>
+                    <span className="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-mono text-amber-300 shrink-0">
+                      {profile.shotsPerBurst}x / {(profile.reloadTimeMs / 1000).toFixed(1)}s
+                    </span>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                        Cantidad de disparos por ráfaga
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={25}
+                        step={1}
+                        data-testid={`admin-rafagas-shots-${shipKey}`}
+                        value={profile.shotsPerBurst}
+                        onChange={(e) => {
+                          const val = Math.max(
+                            1,
+                            Math.min(25, Math.round(Number(e.target.value) || 1))
+                          );
+                          setRafagasDisparos((prev) => ({
+                            ...prev,
+                            ships: {
+                              ...prev.ships,
+                              [shipKey]: {
+                                ...prev.ships[shipKey],
+                                shotsPerBurst: val,
+                              },
+                            },
+                          }));
+                        }}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-amber-400 focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                          Recarga (segundos)
+                        </label>
+                        <input
+                          type="number"
+                          min={0.2}
+                          max={30}
+                          step={0.1}
+                          data-testid={`admin-rafagas-reload-${shipKey}`}
+                          value={Number((profile.reloadTimeMs / 1000).toFixed(2))}
+                          onChange={(e) => {
+                            const sec = Math.max(
+                              0.2,
+                              Math.min(30, Number(e.target.value) || 0.2)
+                            );
+                            setRafagasDisparos((prev) => ({
+                              ...prev,
+                              ships: {
+                                ...prev.ships,
+                                [shipKey]: {
+                                  ...prev.ships[shipKey],
+                                  reloadTimeMs: Math.round(sec * 1000),
+                                },
+                              },
+                            }));
+                          }}
+                          className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono font-bold text-white focus:border-cyan-400 focus:outline-none"
+                        />
+                        <span className="block text-[10px] text-slate-400 mt-0.5">
+                          {profile.reloadTimeMs} ms para recargar
+                        </span>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                          Entre disparos (ms)
+                        </label>
+                        <input
+                          type="number"
+                          min={50}
+                          max={3000}
+                          step={10}
+                          data-testid={`admin-rafagas-interval-${shipKey}`}
+                          value={profile.shotIntervalMs}
+                          onChange={(e) => {
+                            const ms = Math.max(
+                              50,
+                              Math.min(3000, Math.round(Number(e.target.value) || 50))
+                            );
+                            setRafagasDisparos((prev) => ({
+                              ...prev,
+                              ships: {
+                                ...prev.ships,
+                                [shipKey]: {
+                                  ...prev.ships[shipKey],
+                                  shotIntervalMs: ms,
+                                },
+                              },
+                            }));
+                          }}
+                          className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-mono font-bold text-white focus:border-emerald-400 focus:outline-none"
+                        />
+                        <span className="block text-[10px] text-slate-400 mt-0.5">
+                          {(profile.shotIntervalMs / 1000).toFixed(2)} s por disparo
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-1.5 text-[10px] text-slate-300">
+                      Ráfaga: <strong className="text-amber-300">{profile.shotsPerBurst}</strong>{' '}
+                      disparos en{' '}
+                      <strong className="text-emerald-300">
+                        {(totalBurstSpanMs / 1000).toFixed(2)}s
+                      </strong>{' '}
+                      · Recarga:{' '}
+                      <strong className="text-cyan-300">
+                        {(profile.reloadTimeMs / 1000).toFixed(2)}s
+                      </strong>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
 

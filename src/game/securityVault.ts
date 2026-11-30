@@ -12,6 +12,9 @@ import {
   AdminGameplayPricingConfig,
   AdminRenderFpsOption,
   AdminSpecialShipsScheduleConfig,
+  AdminRafagasDisparosConfig,
+  normalizeAdminRafagasDisparosConfig,
+  setGlobalAdminRafagasDisparosConfig,
   BLESSING_CHAIN_ID,
   BLESSING_DEFAULT_RPC_URL,
   BLOCK_TO_WBLESS_SELL_RATE,
@@ -2986,6 +2989,7 @@ export function updateAdminBlockchainDashboardConfig(params: {
   deleteAdminBroadcastMessageId?: string | null;
   adminBroadcastMessages?: AdminBroadcastMessageItem[] | null;
   specialShipsSchedule?: Partial<AdminSpecialShipsScheduleConfig> | null;
+  rafagasDisparos?: Partial<AdminRafagasDisparosConfig> | null;
 }): {
   ok: boolean;
   config: AdminBlockchainDashboardConfig;
@@ -3744,6 +3748,38 @@ export function updateAdminBlockchainDashboardConfig(params: {
   }
   setGlobalAdminSpecialShipsSchedule(currentConfig.specialShipsSchedule);
 
+  if (params.rafagasDisparos && typeof params.rafagasDisparos === 'object') {
+    const prevRafagas = normalizeAdminRafagasDisparosConfig(currentConfig.rafagasDisparos);
+    const incomingShips = (params.rafagasDisparos.ships || {}) as Partial<
+      AdminRafagasDisparosConfig['ships']
+    >;
+    currentConfig.rafagasDisparos = normalizeAdminRafagasDisparosConfig({
+      enabled:
+        typeof params.rafagasDisparos.enabled === 'boolean'
+          ? params.rafagasDisparos.enabled
+          : prevRafagas.enabled,
+      ships: {
+        interceptor: { ...prevRafagas.ships.interceptor, ...(incomingShips.interceptor || {}) },
+        solar_fighter: { ...prevRafagas.ships.solar_fighter, ...(incomingShips.solar_fighter || {}) },
+        emerald_frigate: {
+          ...prevRafagas.ships.emerald_frigate,
+          ...(incomingShips.emerald_frigate || {}),
+        },
+        nebula_destroyer: {
+          ...prevRafagas.ships.nebula_destroyer,
+          ...(incomingShips.nebula_destroyer || {}),
+        },
+        cruser: { ...prevRafagas.ships.cruser, ...(incomingShips.cruser || {}) },
+        pirate: { ...prevRafagas.ships.pirate, ...(incomingShips.pirate || {}) },
+      },
+    });
+  } else {
+    currentConfig.rafagasDisparos = normalizeAdminRafagasDisparosConfig(
+      currentConfig.rafagasDisparos
+    );
+  }
+  setGlobalAdminRafagasDisparosConfig(currentConfig.rafagasDisparos);
+
   const finalNormalized = normalizeAdminBlockchainConfig(currentConfig);
   finalNormalized.updatedAt = Date.now();
   const saved = saveEncryptedAdminVault(params.dataDir, {
@@ -3875,6 +3911,7 @@ export function getPublicActiveBlockchainConfig(
   spaceBgWeightReductionPercent: number;
   adminBroadcastMessages: AdminBroadcastMessageItem[];
   specialShipsSchedule: AdminSpecialShipsScheduleConfig;
+  rafagasDisparos: AdminRafagasDisparosConfig;
   networks: AdminBlockchainNetworkItem[];
   tokens: AdminExchangeTokenItem[];
   enabledNetworks: AdminBlockchainNetworkItem[];
@@ -4010,6 +4047,7 @@ export function getPublicActiveBlockchainConfig(
     ),
     adminBroadcastMessages: normalizeAdminBroadcastMessages(cfg.adminBroadcastMessages),
     specialShipsSchedule: normalizeAdminSpecialShipsScheduleConfig(cfg.specialShipsSchedule),
+    rafagasDisparos: normalizeAdminRafagasDisparosConfig(cfg.rafagasDisparos),
     networks: cfg.networks,
     tokens: cfg.tokens,
     enabledNetworks: catalog.enabledNetworks,

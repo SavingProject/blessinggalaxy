@@ -93,6 +93,8 @@ import {
   setGlobalAdminShipCapacityLimits,
   setGlobalAdminSpecialShipsSchedule,
   normalizeAdminSpecialShipsScheduleConfig,
+  setGlobalAdminRafagasDisparosConfig,
+  normalizeAdminRafagasDisparosConfig,
   getAccessCountdownStatus,
   normalizeAdminAccessCountdownConfig,
   normalizeSpaceBgWeightReductionPercent,
@@ -653,6 +655,7 @@ export default function App() {
           mobileAdaptiveModeEnabled?: GalaxyWorldState['mobileAdaptiveModeEnabled'];
           websocket3Enabled?: GalaxyWorldState['websocket3Enabled'];
           arregloDisparosEnabled?: GalaxyWorldState['arregloDisparosEnabled'];
+          rafagasDisparos?: GalaxyWorldState['rafagasDisparos'];
           accessCountdown?: GalaxyWorldState['accessCountdown'];
           graphicOptimizationEnabled?: GalaxyWorldState['graphicOptimizationEnabled'];
           spaceBgWeightReductionPercent?: GalaxyWorldState['spaceBgWeightReductionPercent'];
@@ -752,6 +755,35 @@ export default function App() {
         worldSyncCoordinatorRef.current = evalRes.nextCoordinator;
         lastPacketPerfTime = performance.now();
         const prevWorld = worldRef.current;
+        if (msg.world.rafagasDisparos) {
+          setGlobalAdminRafagasDisparosConfig(msg.world.rafagasDisparos);
+        }
+        // Con Ráfagas disparos activo, preservar disparos recientes al recibir un snapshot completo periódico
+        if (
+          msg.world.rafagasDisparos?.enabled &&
+          prevWorld &&
+          prevWorld.activeZoneId === msg.world.activeZoneId &&
+          Array.isArray(prevWorld.recentCombatFX) &&
+          prevWorld.recentCombatFX.length > 0
+        ) {
+          const snapIds = new Set((msg.world.recentCombatFX || []).map((fx) => fx.id));
+          const mergedSnapFx = [...(msg.world.recentCombatFX || [])];
+          const refSnapNow =
+            typeof msg.serverTime === 'number' && msg.serverTime > 0
+              ? msg.serverTime
+              : Date.now();
+          for (let i = 0; i < prevWorld.recentCombatFX.length; i++) {
+            const pfx = prevWorld.recentCombatFX[i];
+            if (!snapIds.has(pfx.id) && refSnapNow - pfx.timestamp <= 2200) {
+              mergedSnapFx.push(pfx);
+              snapIds.add(pfx.id);
+            }
+          }
+          msg.world.recentCombatFX =
+            mergedSnapFx.length > 1600
+              ? mergedSnapFx.slice(mergedSnapFx.length - 1600)
+              : mergedSnapFx;
+        }
         worldRef.current = msg.world;
         setGlobalAdminShipCapacityLimits(msg.world.gameplayPricing?.shipCapacityLimits);
         if (msg.world.specialShipsSchedule) {
@@ -834,21 +866,34 @@ export default function App() {
             ? d.arregloDisparosEnabled
             : cur.arregloDisparosEnabled
         );
-        const maxFxAgeClientMs = isArregloDisparosActive || isWs3Active ? 1400 : 2600;
+        const nextRafagasDisparos = d.rafagasDisparos
+          ? normalizeAdminRafagasDisparosConfig(d.rafagasDisparos)
+          : cur.rafagasDisparos;
+        const isRafagasDisparosActive = Boolean(nextRafagasDisparos?.enabled);
+        const refServerNow =
+          typeof msg.serverTime === 'number' && msg.serverTime > 0 ? msg.serverTime : nowWall;
+        const maxFxAgeClientMs = isRafagasDisparosActive
+          ? 2400
+          : isArregloDisparosActive || isWs3Active
+          ? 1400
+          : 2600;
         let mergedCombatFX = cur.recentCombatFX;
         if (Array.isArray(d.recentCombatFX) && d.recentCombatFX.length > 0) {
-          const kept = cur.recentCombatFX.filter((fx) => nowWall - fx.timestamp <= maxFxAgeClientMs);
+          const kept = isRafagasDisparosActive
+            ? cur.recentCombatFX.filter((fx) => refServerNow - fx.timestamp <= maxFxAgeClientMs)
+            : cur.recentCombatFX.filter((fx) => nowWall - fx.timestamp <= maxFxAgeClientMs);
           const existingFxIds = new Set(kept.map((fx) => fx.id));
-          const incomingBatch =
-            isArregloDisparosActive || isWs3Active
-              ? processArregloDisparosFluidCombatBatch(d.recentCombatFX, {
-                  nowMs: nowWall,
-                  maxAgeMs: maxFxAgeClientMs,
-                  maxBatchSize: 360,
-                })
-              : isWs2Active
-              ? coalesceAndDeduplicateCombatFXBatch(d.recentCombatFX, 96)
-              : d.recentCombatFX;
+          const incomingBatch = isRafagasDisparosActive
+            ? d.recentCombatFX
+            : isArregloDisparosActive || isWs3Active
+            ? processArregloDisparosFluidCombatBatch(d.recentCombatFX, {
+                nowMs: nowWall,
+                maxAgeMs: maxFxAgeClientMs,
+                maxBatchSize: 360,
+              })
+            : isWs2Active
+            ? coalesceAndDeduplicateCombatFXBatch(d.recentCombatFX, 96)
+            : d.recentCombatFX;
           for (let i = 0; i < incomingBatch.length; i++) {
             const nfx = incomingBatch[i];
             if (!existingFxIds.has(nfx.id)) {
@@ -856,11 +901,19 @@ export default function App() {
               existingFxIds.add(nfx.id);
             }
           }
-          const maxClientFxCap = isArregloDisparosActive || isWs3Active ? 360 : isWs2Active ? 160 : 220;
+          const maxClientFxCap = isRafagasDisparosActive
+            ? 1600
+            : isArregloDisparosActive || isWs3Active
+            ? 360
+            : isWs2Active
+            ? 160
+            : 220;
           mergedCombatFX =
             kept.length > maxClientFxCap ? kept.slice(kept.length - maxClientFxCap) : kept;
         } else if (cur.recentCombatFX.length > 0) {
-          const filtered = cur.recentCombatFX.filter((fx) => nowWall - fx.timestamp <= maxFxAgeClientMs);
+          const filtered = isRafagasDisparosActive
+            ? cur.recentCombatFX.filter((fx) => refServerNow - fx.timestamp <= maxFxAgeClientMs)
+            : cur.recentCombatFX.filter((fx) => nowWall - fx.timestamp <= maxFxAgeClientMs);
           if (filtered.length !== cur.recentCombatFX.length) {
             mergedCombatFX = filtered;
           }
@@ -915,6 +968,7 @@ export default function App() {
             typeof d.arregloDisparosEnabled === 'boolean'
               ? d.arregloDisparosEnabled
               : cur.arregloDisparosEnabled,
+          rafagasDisparos: nextRafagasDisparos,
           accessCountdown: d.accessCountdown
             ? normalizeAdminAccessCountdownConfig(d.accessCountdown)
             : cur.accessCountdown,
@@ -963,6 +1017,9 @@ export default function App() {
         if (d.specialShipsSchedule) {
           setGlobalAdminSpecialShipsSchedule(d.specialShipsSchedule);
         }
+        if (d.rafagasDisparos) {
+          setGlobalAdminRafagasDisparosConfig(d.rafagasDisparos);
+        }
         const ws3Coord = getSharedWebsocket3Coordinator();
         if (nextWorld.websocket3Enabled) {
           ws3Coord.start();
@@ -996,6 +1053,8 @@ export default function App() {
             d.websocket3Enabled !== Boolean(cur.websocket3Enabled)) ||
           (typeof d.arregloDisparosEnabled === 'boolean' &&
             d.arregloDisparosEnabled !== Boolean(cur.arregloDisparosEnabled)) ||
+          (d.rafagasDisparos !== undefined &&
+            JSON.stringify(d.rafagasDisparos) !== JSON.stringify(cur.rafagasDisparos)) ||
           (typeof d.graphicOptimizationEnabled === 'boolean' &&
             d.graphicOptimizationEnabled !== Boolean(cur.graphicOptimizationEnabled)) ||
           (typeof d.spaceBgWeightReductionPercent === 'number' &&

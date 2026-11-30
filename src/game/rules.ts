@@ -6322,6 +6322,36 @@ export const DEFAULT_BLESS2_APPEARANCES_COUNT = 1; // 1 aparición por ciclo
 export const DEFAULT_BLESS2_INTERVAL_MINUTES = 1440; // 24 horas = 1,440 minutos
 export const DEFAULT_BLESS2_ACTIVE_DURATION_MINUTES = 5; // 5 minutos
 
+export const DEFAULT_RAFAGAS_DISPAROS_ENABLED = false; // Sección Ráfagas disparos en Admin (deshabilitado por defecto)
+
+export type AdminBurstShipKey =
+  | 'interceptor'
+  | 'solar_fighter'
+  | 'emerald_frigate'
+  | 'nebula_destroyer'
+  | 'cruser'
+  | 'pirate';
+
+export const ADMIN_BURST_SHIP_KEYS: readonly AdminBurstShipKey[] = [
+  'interceptor',
+  'solar_fighter',
+  'emerald_frigate',
+  'nebula_destroyer',
+  'cruser',
+  'pirate',
+] as const;
+
+export interface AdminShipBurstFireProfile {
+  shotsPerBurst: number; // Cantidad de disparos que lanza cada nave en un determinado tiempo (ráfaga)
+  reloadTimeMs: number; // Cada qué tiempo recarga para volver a disparar (ms)
+  shotIntervalMs: number; // Cada qué tiempo sale un disparo después del otro dentro de la ráfaga (ms)
+}
+
+export interface AdminRafagasDisparosConfig {
+  enabled: boolean; // Deshabilitado por defecto (false)
+  ships: Record<AdminBurstShipKey, AdminShipBurstFireProfile>;
+}
+
 export type AdminZoneActivationOverrides = Record<number, boolean | null | undefined>;
 
 export interface AdminBlockchainDashboardConfig {
@@ -6349,6 +6379,7 @@ export interface AdminBlockchainDashboardConfig {
   mobileAdaptiveModeEnabled?: boolean; // Si es true, el juego se adapta automáticamente a pantallas de celular, tablet o semejantes (por defecto false)
   websocket3Enabled?: boolean; // Si es true, activa la Arquitectura Multihilo Websocket3 con Web Workers (Worker 1 Comunicaciones, Worker 2 Simulación/Movimiento, Worker 3 Renderizado OffscreenCanvas, por defecto false)
   arregloDisparosEnabled?: boolean; // Si es true, activa Arreglo Disparos que soluciona la fluidez en las batallas para que los disparos y lo que sucede no tenga pausas (por defecto false)
+  rafagasDisparos?: AdminRafagasDisparosConfig; // Sección Ráfagas disparos en Admin (deshabilitado por defecto): soluciona disparos invisibles en batallas grupales/defensas y permite editar ráfagas, recarga e intervalo entre disparos por nave
   accessCountdown?: AdminAccessCountdownConfig; // Segmento de conteo regresivo en Admin (por defecto desactivado; bloquea acceso hasta finalizar y se deshabilita automáticamente al terminar)
   graphicOptimizationEnabled?: boolean; // Botón de optimización gráfico en Admin (por defecto false = inactivo) para reducir el peso de la imagen de fondo del espacio
   spaceBgWeightReductionPercent?: number; // Porcentaje editable de reducción de peso de la imagen de fondo del espacio cuando Optimización Gráfico está activo (por defecto 85%)
@@ -6573,6 +6604,7 @@ export function createDefaultAdminBlockchainConfig(): AdminBlockchainDashboardCo
     mobileAdaptiveModeEnabled: DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED,
     websocket3Enabled: DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED,
     arregloDisparosEnabled: DEFAULT_ARREGLO_DISPAROS_ENABLED,
+    rafagasDisparos: createDefaultAdminRafagasDisparosConfig(),
     accessCountdown: createDefaultAdminAccessCountdownConfig(),
     graphicOptimizationEnabled: DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
     spaceBgWeightReductionPercent: DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT,
@@ -6823,6 +6855,7 @@ export function normalizeAdminBlockchainConfig(
       typeof base.arregloDisparosEnabled === 'boolean'
         ? base.arregloDisparosEnabled
         : DEFAULT_ARREGLO_DISPAROS_ENABLED,
+    rafagasDisparos: normalizeAdminRafagasDisparosConfig(base.rafagasDisparos),
     accessCountdown: normalizeAdminAccessCountdownConfig(base.accessCountdown),
     graphicOptimizationEnabled:
       typeof base.graphicOptimizationEnabled === 'boolean'
@@ -16254,4 +16287,316 @@ export function getBless2CooldownForNextAppearanceMs(nextAppearanceIndex: number
     ? intervalMs
     : Math.min(BLESS_SUBSEQUENT_UNIT_COOLDOWN_MS, intervalMs);
 }
+
+// ============================================================================
+// SECCIÓN ADMIN: RÁFAGAS DISPAROS (DESHABILITADO POR DEFECTO)
+// - Soluciona la desaparición visual de disparos cuando grupos de naves batallan
+//   entre sí o contra defensas, manteniendo todos los proyectiles visibles hasta
+//   completar su vuelo e impacto.
+// - Permite al Admin editar para cada nave:
+//   1. Cantidad de disparos que lanza en un determinado tiempo (ráfaga)
+//   2. Cada qué tiempo recarga para volver a disparar (ms)
+//   3. Cada qué tiempo sale un disparo después del otro dentro de la ráfaga (ms)
+// ============================================================================
+
+export function createDefaultAdminRafagasDisparosConfig(): AdminRafagasDisparosConfig {
+  return {
+    enabled: DEFAULT_RAFAGAS_DISPAROS_ENABLED,
+    ships: {
+      interceptor: {
+        shotsPerBurst: 3,
+        reloadTimeMs: 2200,
+        shotIntervalMs: 140,
+      },
+      solar_fighter: {
+        shotsPerBurst: 3,
+        reloadTimeMs: 2400,
+        shotIntervalMs: 180,
+      },
+      emerald_frigate: {
+        shotsPerBurst: 4,
+        reloadTimeMs: 2800,
+        shotIntervalMs: 200,
+      },
+      nebula_destroyer: {
+        shotsPerBurst: 4,
+        reloadTimeMs: 3000,
+        shotIntervalMs: 220,
+      },
+      cruser: {
+        shotsPerBurst: 5,
+        reloadTimeMs: 3600,
+        shotIntervalMs: 240,
+      },
+      pirate: {
+        shotsPerBurst: 3,
+        reloadTimeMs: 2600,
+        shotIntervalMs: 200,
+      },
+    },
+  };
+}
+
+function normalizeSingleShipBurstProfile(
+  raw: Partial<AdminShipBurstFireProfile> | null | undefined,
+  fallback: AdminShipBurstFireProfile
+): AdminShipBurstFireProfile {
+  if (!raw || typeof raw !== 'object') {
+    return { ...fallback };
+  }
+  const parsedShots = Number(raw.shotsPerBurst);
+  const shotsPerBurst =
+    Number.isFinite(parsedShots) && parsedShots >= 1
+      ? Math.max(1, Math.min(25, Math.floor(parsedShots)))
+      : fallback.shotsPerBurst;
+
+  const parsedReload = Number(raw.reloadTimeMs);
+  const reloadTimeMs =
+    Number.isFinite(parsedReload) && parsedReload >= 200
+      ? Math.max(200, Math.min(30000, Math.round(parsedReload)))
+      : fallback.reloadTimeMs;
+
+  const parsedInterval = Number(raw.shotIntervalMs);
+  const shotIntervalMs =
+    Number.isFinite(parsedInterval) && parsedInterval >= 50
+      ? Math.max(50, Math.min(3000, Math.round(parsedInterval)))
+      : fallback.shotIntervalMs;
+
+  return {
+    shotsPerBurst,
+    reloadTimeMs,
+    shotIntervalMs,
+  };
+}
+
+export function normalizeAdminRafagasDisparosConfig(
+  raw?: Partial<AdminRafagasDisparosConfig> | null
+): AdminRafagasDisparosConfig {
+  const defaults = createDefaultAdminRafagasDisparosConfig();
+  if (!raw || typeof raw !== 'object') {
+    return defaults;
+  }
+  const rawShips = (raw.ships && typeof raw.ships === 'object' ? raw.ships : {}) as Partial<
+    Record<AdminBurstShipKey, Partial<AdminShipBurstFireProfile>>
+  >;
+  return {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_RAFAGAS_DISPAROS_ENABLED,
+    ships: {
+      interceptor: normalizeSingleShipBurstProfile(rawShips.interceptor, defaults.ships.interceptor),
+      solar_fighter: normalizeSingleShipBurstProfile(
+        rawShips.solar_fighter,
+        defaults.ships.solar_fighter
+      ),
+      emerald_frigate: normalizeSingleShipBurstProfile(
+        rawShips.emerald_frigate,
+        defaults.ships.emerald_frigate
+      ),
+      nebula_destroyer: normalizeSingleShipBurstProfile(
+        rawShips.nebula_destroyer,
+        defaults.ships.nebula_destroyer
+      ),
+      cruser: normalizeSingleShipBurstProfile(rawShips.cruser, defaults.ships.cruser),
+      pirate: normalizeSingleShipBurstProfile(rawShips.pirate, defaults.ships.pirate),
+    },
+  };
+}
+
+let globalAdminRafagasDisparosConfig: AdminRafagasDisparosConfig =
+  createDefaultAdminRafagasDisparosConfig();
+
+export function setGlobalAdminRafagasDisparosConfig(
+  raw?: Partial<AdminRafagasDisparosConfig> | null
+): AdminRafagasDisparosConfig {
+  globalAdminRafagasDisparosConfig = normalizeAdminRafagasDisparosConfig(raw);
+  return normalizeAdminRafagasDisparosConfig(globalAdminRafagasDisparosConfig);
+}
+
+export function getGlobalAdminRafagasDisparosConfig(): AdminRafagasDisparosConfig {
+  return normalizeAdminRafagasDisparosConfig(globalAdminRafagasDisparosConfig);
+}
+
+export function getEffectiveShipBurstFireProfile(
+  shipKey: AdminBurstShipKey | ShipTypeId | string,
+  config?: AdminRafagasDisparosConfig | null
+): AdminShipBurstFireProfile {
+  const cfg = config
+    ? normalizeAdminRafagasDisparosConfig(config)
+    : globalAdminRafagasDisparosConfig;
+  if (shipKey in cfg.ships) {
+    return { ...cfg.ships[shipKey as AdminBurstShipKey] };
+  }
+  return { ...cfg.ships.interceptor };
+}
+
+export interface ShipBurstFireState {
+  lastAttackAt: number;
+  burstShotsRemaining?: number;
+  burstReloadUntil?: number;
+}
+
+export interface ShipBurstFireTickResult {
+  canFireNow: boolean;
+  nextBurstShotsRemaining: number;
+  nextBurstReloadUntil: number;
+  nextLastAttackAt: number;
+  shotIndexInBurst: number;
+  completedBurst: boolean;
+}
+
+/**
+ * Evalúa el disparo por ráfagas de una nave cuando la sección "Ráfagas disparos" está activa:
+ * - Lanza `shotsPerBurst` disparos consecutivos separados cada `shotIntervalMs` ms.
+ * - Al completar la ráfaga, entra en recarga durante `reloadTimeMs` ms antes de iniciar la siguiente ráfaga.
+ */
+export function evaluateShipBurstFireTick(params: {
+  nowMs: number;
+  shipState: ShipBurstFireState;
+  profile: AdminShipBurstFireProfile;
+  speedMultiplier?: number;
+}): ShipBurstFireTickResult {
+  const nowMs = params.nowMs;
+  const speedMult = Math.max(0.25, Math.min(2.0, Number(params.speedMultiplier ?? 1) || 1));
+  const shotsPerBurst = Math.max(1, Math.min(25, Math.floor(params.profile.shotsPerBurst || 1)));
+  const effectiveShotIntervalMs = Math.max(
+    40,
+    Math.round(Math.max(50, params.profile.shotIntervalMs || 150) / speedMult)
+  );
+  const effectiveReloadTimeMs = Math.max(
+    150,
+    Math.round(Math.max(200, params.profile.reloadTimeMs || 2000) / speedMult)
+  );
+
+  const reloadUntil =
+    typeof params.shipState.burstReloadUntil === 'number' &&
+    Number.isFinite(params.shipState.burstReloadUntil)
+      ? params.shipState.burstReloadUntil
+      : 0;
+
+  if (reloadUntil > 0 && nowMs < reloadUntil) {
+    return {
+      canFireNow: false,
+      nextBurstShotsRemaining: 0,
+      nextBurstReloadUntil: reloadUntil,
+      nextLastAttackAt: params.shipState.lastAttackAt,
+      shotIndexInBurst: 0,
+      completedBurst: false,
+    };
+  }
+
+  const prevRemaining =
+    typeof params.shipState.burstShotsRemaining === 'number' &&
+    Number.isFinite(params.shipState.burstShotsRemaining) &&
+    params.shipState.burstShotsRemaining > 0
+      ? Math.min(shotsPerBurst, Math.floor(params.shipState.burstShotsRemaining))
+      : shotsPerBurst;
+
+  const isFirstShotOfNewBurst = prevRemaining === shotsPerBurst;
+  const elapsedSinceLastShot = nowMs - (params.shipState.lastAttackAt || 0);
+  const canFireNow = isFirstShotOfNewBurst
+    ? reloadUntil > 0
+      ? nowMs >= reloadUntil
+      : elapsedSinceLastShot >= effectiveShotIntervalMs
+    : elapsedSinceLastShot >= effectiveShotIntervalMs;
+
+  if (!canFireNow) {
+    return {
+      canFireNow: false,
+      nextBurstShotsRemaining: prevRemaining,
+      nextBurstReloadUntil: 0,
+      nextLastAttackAt: params.shipState.lastAttackAt,
+      shotIndexInBurst: 0,
+      completedBurst: false,
+    };
+  }
+
+  const shotIndexInBurst = shotsPerBurst - prevRemaining + 1;
+  const nextRemaining = prevRemaining - 1;
+  const completedBurst = nextRemaining <= 0;
+  return {
+    canFireNow: true,
+    nextBurstShotsRemaining: completedBurst ? 0 : nextRemaining,
+    nextBurstReloadUntil: completedBurst ? nowMs + effectiveReloadTimeMs : 0,
+    nextLastAttackAt: nowMs,
+    shotIndexInBurst,
+    completedBurst,
+  };
+}
+
+export interface ActiveVisualShotPoolEntry<T extends CombatEventFXLike> {
+  fx: T;
+  clientStartMs: number;
+  maxLifetimeMs: number;
+}
+
+/**
+ * Pool visual resiliente para Ráfagas disparos:
+ * - Inserta cada disparo/efecto único recibido por `id` usando el reloj local monotónico (`nowClientMs`),
+ *   inmunizándolo contra desfase de reloj servidor/cliente, reemplazos de snapshot `world:tick` y recortes
+ *   de búfer cuando grandes grupos de naves combaten entre sí o contra defensas.
+ * - Solo elimina proyectiles cuando su animación visual completa ha terminado.
+ */
+export function syncActiveVisualShotPool<T extends CombatEventFXLike>(params: {
+  pool: Map<string, ActiveVisualShotPoolEntry<T>>;
+  seenTimestamps: Map<string, number>;
+  incomingEvents: ReadonlyArray<T>;
+  nowClientMs: number;
+  maxPoolSize?: number;
+  defaultShotLifetimeMs?: number;
+  longEffectLifetimeMs?: number;
+}): void {
+  const { pool, seenTimestamps, incomingEvents, nowClientMs } = params;
+  const maxPoolSize = Math.max(400, params.maxPoolSize ?? 2000);
+  const defaultShotLifetimeMs = Math.max(500, params.defaultShotLifetimeMs ?? 780);
+  const longEffectLifetimeMs = Math.max(1200, params.longEffectLifetimeMs ?? 2300);
+
+  for (let i = 0; i < incomingEvents.length; i++) {
+    const fx = incomingEvents[i];
+    if (!fx || typeof fx.id !== 'string') continue;
+    if (seenTimestamps.has(fx.id)) continue;
+
+    seenTimestamps.set(fx.id, nowClientMs);
+    const isLongFx =
+      fx.type === 'base_destruction' ||
+      fx.type === 'explosion' ||
+      fx.type === 'defense_destruction' ||
+      fx.type === 'nova_blast' ||
+      fx.type === 'super_laser_beam' ||
+      fx.type === 'super_freezing_wave' ||
+      fx.type === 'super_nano_repair_deploy' ||
+      fx.type === 'super_weapon_vanish_flash' ||
+      fx.type === 'super_atomic_plasma_charge' ||
+      fx.type === 'super_atomic_plasma_launch' ||
+      fx.type === 'super_atomic_plasma_impact';
+    pool.set(fx.id, {
+      fx,
+      clientStartMs: nowClientMs,
+      maxLifetimeMs: isLongFx ? longEffectLifetimeMs : defaultShotLifetimeMs,
+    });
+  }
+
+  for (const [id, entry] of pool.entries()) {
+    if (nowClientMs - entry.clientStartMs > entry.maxLifetimeMs) {
+      pool.delete(id);
+    }
+  }
+
+  if (pool.size > maxPoolSize) {
+    let overflow = pool.size - maxPoolSize;
+    for (const id of pool.keys()) {
+      pool.delete(id);
+      overflow--;
+      if (overflow <= 0) break;
+    }
+  }
+
+  // Limpiar solo IDs vistos antiguos (> 8s) sin borrar nunca los disparos activos en vuelo
+  if (seenTimestamps.size > 2400) {
+    for (const [id, seenAt] of seenTimestamps.entries()) {
+      if (nowClientMs - seenAt > 8000 && !pool.has(id)) {
+        seenTimestamps.delete(id);
+      }
+    }
+  }
+}
+
 

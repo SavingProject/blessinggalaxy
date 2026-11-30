@@ -92,6 +92,8 @@ import {
   TITANUS_SOLAR_PLASMA_COUNT,
   TITANUS_SPHERE_DURATION_MS,
   TOTAL_STAR_BASES,
+  AdminRafagasDisparosConfig,
+  createDefaultAdminRafagasDisparosConfig,
 } from './rules';
 
 export interface StoredSuperWeaponInstance {
@@ -253,6 +255,9 @@ export interface ShipInstance {
   upgradeTargetLevel?: number | null;
   // Efecto criogénico de Torre de Congelación (30% más lento en todo lo que hace, incluyendo lo que dispara, durante 5 segundos)
   frozenUntil?: number | null;
+  // Estado de disparo por ráfagas (cuando la sección Admin "Ráfagas disparos" está activa)
+  burstShotsRemaining?: number;
+  burstReloadUntil?: number;
   // Campos exclusivos de Naves Piratas (no pertenecen a ningún jugador)
   isPirate?: boolean;
   pirateSlotIndex?: number;
@@ -732,6 +737,8 @@ export interface GalaxyWorldState {
   websocket3Enabled?: boolean;
   // Botón arreglo disparos en el Admin para solucionar la fluidez en las batallas para que los disparos y lo que sucede no tenga pausas (por defecto false)
   arregloDisparosEnabled?: boolean;
+  // Sección Ráfagas disparos en Admin (deshabilitado por defecto): soluciona disparos invisibles en batallas grupales/defensas y permite editar ráfagas, recarga e intervalo entre disparos por nave
+  rafagasDisparos?: AdminRafagasDisparosConfig;
   // Segmento de conteo regresivo en Admin (por defecto desactivado; cuando está activado nadie puede acceder al juego hasta terminar, y al terminar se deshabilita automáticamente)
   accessCountdown?: AdminAccessCountdownConfig;
   // Botón para optimización gráfico en el Admin (por defecto false = inactivo; reduce el peso de la imagen de fondo del espacio hasta un 85% menos o porcentaje editable)
@@ -1660,5 +1667,6 @@ export function createInitialGalaxyWorld(): GalaxyWorldState {
     spaceBgWeightReductionPercent: DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT,
     adminBroadcastMessages: [],
     specialShipsSchedule: createDefaultAdminSpecialShipsScheduleConfig(),
+    rafagasDisparos: createDefaultAdminRafagasDisparosConfig(),
   };
 }

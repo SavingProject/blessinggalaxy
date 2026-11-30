@@ -394,6 +394,11 @@ import {
   processDueAdminBroadcastMessages,
   setGlobalAdminShipCapacityLimits,
   setGlobalAdminSpecialShipsSchedule,
+  AdminRafagasDisparosConfig,
+  evaluateShipBurstFireTick,
+  getEffectiveShipBurstFireProfile,
+  normalizeAdminRafagasDisparosConfig,
+  setGlobalAdminRafagasDisparosConfig,
   computeStaggeredAttackCooldownTimestamp,
   processArregloDisparosFluidCombatBatch,
   ANTI_ATOMIC_SHIELD_MAX_USES,
@@ -1503,6 +1508,8 @@ function migrateAndNormalizeWorld(parsed: GalaxyWorldState): GalaxyWorldState {
     activeAdminCfg.specialShipsSchedule
   );
   setGlobalAdminSpecialShipsSchedule(parsed.specialShipsSchedule);
+  parsed.rafagasDisparos = normalizeAdminRafagasDisparosConfig(activeAdminCfg.rafagasDisparos);
+  setGlobalAdminRafagasDisparosConfig(parsed.rafagasDisparos);
   setGlobalAdminShipCapacityLimits(activeAdminCfg.gameplayPricing?.shipCapacityLimits);
   parsed.clans = reconcileClansAndSyncAlliances({
     clans: Array.isArray(parsed.clans) ? parsed.clans : [],
@@ -1597,6 +1604,8 @@ function loadOrCreateWorld(): GalaxyWorldState {
         activeCfg.specialShipsSchedule
       );
       setGlobalAdminSpecialShipsSchedule(normalized.specialShipsSchedule);
+      normalized.rafagasDisparos = normalizeAdminRafagasDisparosConfig(activeCfg.rafagasDisparos);
+      setGlobalAdminRafagasDisparosConfig(normalized.rafagasDisparos);
       setGlobalAdminShipCapacityLimits(normalized.gameplayPricing?.shipCapacityLimits);
       normalized.clans = reconcileClansAndSyncAlliances({
         clans: Array.isArray(normalized.clans) ? normalized.clans : [],
@@ -1672,6 +1681,8 @@ function loadOrCreateWorld(): GalaxyWorldState {
     activeCfg.specialShipsSchedule
   );
   setGlobalAdminSpecialShipsSchedule(fresh.specialShipsSchedule);
+  fresh.rafagasDisparos = normalizeAdminRafagasDisparosConfig(activeCfg.rafagasDisparos);
+  setGlobalAdminRafagasDisparosConfig(fresh.rafagasDisparos);
   setGlobalAdminShipCapacityLimits(fresh.gameplayPricing?.shipCapacityLimits);
   fresh.clans = reconcileClansAndSyncAlliances({
     clans: Array.isArray(fresh.clans) ? fresh.clans : [],
@@ -2417,19 +2428,26 @@ function ensureStarterAttackHistoryForPlayer(
   }
 }
 
+let combatFxSequenceCounter = 0;
+
 function pushCombatFX(fx: Omit<CombatEventFX, 'id' | 'timestamp'>): void {
+  const fxNow = Date.now();
+  const isRafagasActive = Boolean(world.rafagasDisparos?.enabled);
   world.recentCombatFX.push({
     ...fx,
     zoneId: fx.zoneId ?? getZoneIdForPoint(fx.fromX, fx.fromY),
-    id: `fx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    timestamp: Date.now(),
+    id: isRafagasActive
+      ? `fx-${fxNow}-${++combatFxSequenceCounter}`
+      : `fx-${fxNow}-${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: fxNow,
   });
-  const maxBuffer =
-    world.arregloDisparosEnabled || world.websocket3Enabled
-      ? 640
-      : world.websocket2Enabled
-      ? 320
-      : 180;
+  const maxBuffer = isRafagasActive
+    ? 1800
+    : world.arregloDisparosEnabled || world.websocket3Enabled
+    ? 640
+    : world.websocket2Enabled
+    ? 320
+    : 180;
   if (world.recentCombatFX.length > maxBuffer) {
     world.recentCombatFX.splice(0, world.recentCombatFX.length - maxBuffer);
   }
@@ -5849,8 +5867,26 @@ function simulateWorldTick(dtSec: number): void {
       }
 
       // Disparo 1: Dos cañones lanza plasma en forma de bolas azules con plasma (Poder base 55 + 15% por nivel) en arco de 280°
-      if ((pirateTargetShip || pirateTargetDef) && now - ship.lastAttackAt >= 1150) {
-        ship.lastAttackAt = now;
+      const pirateRafagasActive = Boolean(world.rafagasDisparos?.enabled);
+      const pirateBurstEval = pirateRafagasActive
+        ? evaluateShipBurstFireTick({
+            nowMs: now,
+            shipState: ship,
+            profile: getEffectiveShipBurstFireProfile('pirate', world.rafagasDisparos),
+            speedMultiplier: 1,
+          })
+        : null;
+      const pirateCanFirePlasma = pirateRafagasActive
+        ? Boolean(pirateBurstEval?.canFireNow)
+        : now - ship.lastAttackAt >= 1150;
+      if ((pirateTargetShip || pirateTargetDef) && pirateCanFirePlasma) {
+        if (pirateRafagasActive && pirateBurstEval) {
+          ship.lastAttackAt = pirateBurstEval.nextLastAttackAt;
+          ship.burstShotsRemaining = pirateBurstEval.nextBurstShotsRemaining;
+          ship.burstReloadUntil = pirateBurstEval.nextBurstReloadUntil;
+        } else {
+          ship.lastAttackAt = now;
+        }
         const muzzle = getShipWeaponMuzzleWorldPoint(ship);
         const preferDefForPlasma =
           pirateTargetDef !== null &&
@@ -6849,9 +6885,21 @@ function simulateWorldTick(dtSec: number): void {
     }
 
     // 3. Warship Combat Logic (Fire whenever target ship or target base/defense is within weapon reach)
+    const rafagasActiveForShip = Boolean(world.rafagasDisparos?.enabled);
+    const shipBurstEval = rafagasActiveForShip
+      ? evaluateShipBurstFireTick({
+          nowMs: now,
+          shipState: ship,
+          profile: getEffectiveShipBurstFireProfile(ship.typeId, world.rafagasDisparos),
+          speedMultiplier: cryoSpeedMult,
+        })
+      : null;
     const baseAttackCooldownMs = spec.isCruiser ? 1250 : 950;
     const attackCooldownMs = Math.round(baseAttackCooldownMs / cryoSpeedMult);
-    if (now - ship.lastAttackAt >= attackCooldownMs) {
+    const shipReadyToFireNow = rafagasActiveForShip
+      ? Boolean(shipBurstEval?.canFireNow)
+      : now - ship.lastAttackAt >= attackCooldownMs;
+    if (shipReadyToFireNow) {
       const rawDistToBestShip = bestTargetShip
         ? Math.hypot(bestTargetShip.x - ship.x, bestTargetShip.y - ship.y)
         : Infinity;
@@ -6871,10 +6919,16 @@ function simulateWorldTick(dtSec: number): void {
         closestBasePt.dist <= spec.attackRange + 240;
 
       if (canFireAtShip && bestTargetShip) {
-        ship.lastAttackAt =
-          world.arregloDisparosEnabled || world.websocket3Enabled
-            ? computeStaggeredAttackCooldownTimestamp(ship.id, now, 180)
-            : now;
+        if (rafagasActiveForShip && shipBurstEval) {
+          ship.lastAttackAt = shipBurstEval.nextLastAttackAt;
+          ship.burstShotsRemaining = shipBurstEval.nextBurstShotsRemaining;
+          ship.burstReloadUntil = shipBurstEval.nextBurstReloadUntil;
+        } else {
+          ship.lastAttackAt =
+            world.arregloDisparosEnabled || world.websocket3Enabled
+              ? computeStaggeredAttackCooldownTimestamp(ship.id, now, 180)
+              : now;
+        }
         bestTargetShip.lastUnderFireAt = now;
         bestTargetShip.lastAttackerShipId = ship.id;
         recordPvpCombatActivity(ship.ownerId, bestTargetShip.ownerId, now);
@@ -7009,10 +7063,16 @@ function simulateWorldTick(dtSec: number): void {
         });
       } else if (canFireAtBase && bestTargetBase) {
         const targetBase = bestTargetBase;
-        ship.lastAttackAt =
-          world.arregloDisparosEnabled || world.websocket3Enabled
-            ? computeStaggeredAttackCooldownTimestamp(ship.id, now, 180)
-            : now;
+        if (rafagasActiveForShip && shipBurstEval) {
+          ship.lastAttackAt = shipBurstEval.nextLastAttackAt;
+          ship.burstShotsRemaining = shipBurstEval.nextBurstShotsRemaining;
+          ship.burstReloadUntil = shipBurstEval.nextBurstReloadUntil;
+        } else {
+          ship.lastAttackAt =
+            world.arregloDisparosEnabled || world.websocket3Enabled
+              ? computeStaggeredAttackCooldownTimestamp(ship.id, now, 180)
+              : now;
+        }
         recordPvpCombatActivity(ship.ownerId, targetBase.ownerId, now);
         const shipHitDamage = getDamageInflictedByPower(effectivePower);
         if (
@@ -8986,6 +9046,7 @@ async function startServer() {
         typeof world.arregloDisparosEnabled === 'boolean'
           ? world.arregloDisparosEnabled
           : DEFAULT_ARREGLO_DISPAROS_ENABLED,
+      rafagasDisparos: normalizeAdminRafagasDisparosConfig(world.rafagasDisparos),
       accessCountdown: normalizeAdminAccessCountdownConfig(world.accessCountdown, nowMs),
       graphicOptimizationEnabled:
         typeof world.graphicOptimizationEnabled === 'boolean'
@@ -9159,7 +9220,11 @@ async function startServer() {
     for (const [k, p] of Object.entries(world.players)) {
       lastBroadcastPlayerSig.set(k, getPlayerBroadcastSignature(p));
     }
-    if (!world.arregloDisparosEnabled && !world.websocket3Enabled) {
+    if (
+      !world.arregloDisparosEnabled &&
+      !world.websocket3Enabled &&
+      !world.rafagasDisparos?.enabled
+    ) {
       broadcastedCombatFxIds.clear();
       for (let i = 0; i < world.recentCombatFX.length; i++) {
         broadcastedCombatFxIds.add(world.recentCombatFX[i].id);
@@ -9315,14 +9380,21 @@ async function startServer() {
           deltaCombatFX.push(fx);
         }
       }
-      if (broadcastedCombatFxIds.size > 1200) {
+      const maxTrackedBroadcastFxIds = world.rafagasDisparos?.enabled ? 3200 : 1200;
+      if (broadcastedCombatFxIds.size > maxTrackedBroadcastFxIds) {
         const activeFxIds = new Set(world.recentCombatFX.map((fx) => fx.id));
         for (const id of broadcastedCombatFxIds) {
           if (!activeFxIds.has(id)) broadcastedCombatFxIds.delete(id);
         }
       }
     }
-    if (
+    if (world.rafagasDisparos?.enabled) {
+      // Con Ráfagas disparos activo, entregamos TODOS los disparos reales de naves y defensas
+      // sin descartarlos por agrupación espacial ni recortes agresivos de lote.
+      if (deltaCombatFX.length > 1200) {
+        deltaCombatFX = deltaCombatFX.slice(deltaCombatFX.length - 1200);
+      }
+    } else if (
       (world.arregloDisparosEnabled || world.websocket3Enabled) &&
       deltaCombatFX.length > 0
     ) {
@@ -9472,6 +9544,7 @@ async function startServer() {
               typeof world.arregloDisparosEnabled === 'boolean'
                 ? world.arregloDisparosEnabled
                 : DEFAULT_ARREGLO_DISPAROS_ENABLED,
+            rafagasDisparos: normalizeAdminRafagasDisparosConfig(world.rafagasDisparos),
             accessCountdown: normalizeAdminAccessCountdownConfig(world.accessCountdown, nowMs),
             graphicOptimizationEnabled:
               typeof world.graphicOptimizationEnabled === 'boolean'
@@ -9526,8 +9599,11 @@ async function startServer() {
         saveWorldToDisk(world);
       }
     }
-    const maxFxRetentionMs =
-      world.arregloDisparosEnabled || world.websocket3Enabled ? 1200 : 2600;
+    const maxFxRetentionMs = world.rafagasDisparos?.enabled
+      ? 1800
+      : world.arregloDisparosEnabled || world.websocket3Enabled
+      ? 1200
+      : 2600;
     world.recentCombatFX = world.recentCombatFX.filter((fx) => now - fx.timestamp <= maxFxRetentionMs);
 
     const hasActiveWsClients = clients.size > 0;
@@ -11074,6 +11150,7 @@ async function startServer() {
         mobileAdaptiveModeEnabled,
         websocket3Enabled,
         arregloDisparosEnabled,
+        rafagasDisparos,
         accessCountdown,
         graphicOptimizationEnabled,
         spaceBgWeightReductionPercent,
@@ -11132,6 +11209,10 @@ async function startServer() {
           typeof websocket3Enabled === 'boolean' ? websocket3Enabled : undefined,
         arregloDisparosEnabled:
           typeof arregloDisparosEnabled === 'boolean' ? arregloDisparosEnabled : undefined,
+        rafagasDisparos:
+          rafagasDisparos && typeof rafagasDisparos === 'object'
+            ? (rafagasDisparos as Partial<AdminRafagasDisparosConfig>)
+            : undefined,
         accessCountdown:
           accessCountdown && typeof accessCountdown === 'object' ? accessCountdown : undefined,
         graphicOptimizationEnabled:
@@ -11248,6 +11329,19 @@ async function startServer() {
       const arregloDisparosChanged =
         Boolean(world.arregloDisparosEnabled) !== nextArregloDisparosEnabled;
       world.arregloDisparosEnabled = nextArregloDisparosEnabled;
+      const nextRafagasDisparos = normalizeAdminRafagasDisparosConfig(
+        updated.config?.rafagasDisparos
+      );
+      const rafagasDisparosChanged =
+        JSON.stringify(world.rafagasDisparos || null) !== JSON.stringify(nextRafagasDisparos);
+      world.rafagasDisparos = nextRafagasDisparos;
+      setGlobalAdminRafagasDisparosConfig(nextRafagasDisparos);
+      if (rafagasDisparosChanged) {
+        for (const s of world.ships) {
+          s.burstShotsRemaining = undefined;
+          s.burstReloadUntil = 0;
+        }
+      }
       const nextAccessCountdown = normalizeAdminAccessCountdownConfig(
         updated.config?.accessCountdown
       );
@@ -11336,6 +11430,7 @@ async function startServer() {
         mobileAdaptiveModeChanged ||
         websocket3Changed ||
         arregloDisparosChanged ||
+        rafagasDisparosChanged ||
         accessCountdownChanged ||
         graphicOptimizationChanged ||
         spaceBgReductionChanged ||
