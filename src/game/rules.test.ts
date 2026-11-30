@@ -146,6 +146,25 @@ import {
   selectShipsForGalacticJump,
   isShipInGalacticJumpTransit,
   computeGalacticJumpDestinations,
+  createDefaultAdminSpecialShipsScheduleConfig,
+  normalizeAdminSpecialShipsScheduleConfig,
+  setGlobalAdminSpecialShipsSchedule,
+  getGlobalAdminSpecialShipsSchedule,
+  getEffectiveTitanusAppearancesCount,
+  getEffectiveTitanusIntervalMs,
+  getEffectiveTitanusActiveDurationMs,
+  getEffectivePirateMaxCount,
+  getEffectivePirateIntervalMs,
+  getEffectivePirateActiveDurationMs,
+  getEffectiveBlessFleetCount,
+  getEffectiveBlessIntervalMs,
+  getEffectiveBlessActiveDurationMs,
+  getEffectiveBlessStopWaitDurationMs,
+  getEffectiveBlessTravelBetweenStopsMs,
+  getEffectiveBless2AppearancesCount,
+  getEffectiveBless2IntervalMs,
+  getEffectiveBless2ActiveDurationMs,
+  getBless2CooldownForNextAppearanceMs,
 } from './rules';
 import {
   createBless2CarrierShipInstance,
@@ -320,6 +339,11 @@ import {
   formatAccessCountdownTimer,
   normalizeSpaceBgWeightReductionPercent,
   computeOptimizedSpaceBackgroundMetrics,
+  ADMIN_BROADCAST_DEFAULT_TITLE,
+  createAdminBroadcastMessageItem,
+  normalizeAdminBroadcastMessages,
+  processDueAdminBroadcastMessages,
+  getPendingUnreadAdminBroadcastsForUser,
 } from './rules';
 import { DEFAULT_GAME_LANGUAGE, GAME_TRANSLATIONS } from './i18n';
 import {
@@ -351,6 +375,7 @@ import {
   verifyAdminSessionToken,
   processEmptyPlayersWarningAndAutoPurge,
   autoDisableExpiredAdminAccessCountdownIfNeeded,
+  processDueAdminBroadcastMessagesInVault,
 } from './securityVault';
 
 test('galaxy constants match specification (180 bases across 6 zones, 0 initial Block coin, 5000 crystals, 5 min regen, 7s harvester mining, 2s close-up deposit, max 5 orbiting warships)', () => {
@@ -7997,3 +8022,232 @@ test('Admin Conteo Regresivo (default disabled, blocks access with custom durati
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Admin Segmento Mensaje: real-time and scheduled date/time informative messages ("Mensaje Informativo del Administrador") to all users', () => {
+  assert.equal(ADMIN_BROADCAST_DEFAULT_TITLE, 'Mensaje Informativo del Administrador');
+
+  const baseNow = 1_700_000_000_000;
+
+  // 1. Real-time message is immediately marked as 'sent'
+  const realtimeMsg = createAdminBroadcastMessageItem({
+    id: 'msg-rt-1',
+    body: 'Mantenimiento preventivo completado. ¡Buen combate a todos los comandantes!',
+    scheduledFor: null,
+    nowMs: baseNow,
+  });
+  assert.ok(realtimeMsg);
+  assert.equal(realtimeMsg.title, 'Mensaje Informativo del Administrador');
+  assert.equal(realtimeMsg.status, 'sent');
+  assert.equal(realtimeMsg.sentAt, baseNow);
+
+  // 2. Scheduled messages with future date & time remain 'pending' until their configured time arrives
+  const scheduledMsg1 = createAdminBroadcastMessageItem({
+    id: 'msg-sched-1',
+    body: 'Evento galáctico de clanes inicia hoy a las 18:00 UTC.',
+    scheduledFor: baseNow + 60_000, // +1 min
+    nowMs: baseNow,
+  });
+  const scheduledMsg2 = createAdminBroadcastMessageItem({
+    id: 'msg-sched-2',
+    body: 'Doble recompensa en Bless2 mañana a las 20:00 UTC.',
+    scheduledFor: baseNow + 3_600_000, // +1 hour
+    nowMs: baseNow,
+  });
+  assert.ok(scheduledMsg1 && scheduledMsg2);
+  assert.equal(scheduledMsg1.status, 'pending');
+  assert.equal(scheduledMsg1.sentAt, null);
+  assert.equal(scheduledMsg2.status, 'pending');
+
+  // Only sent messages appear to users before the scheduled timestamps arrive
+  const listAtStart = [scheduledMsg2, scheduledMsg1, realtimeMsg];
+  const unreadAtStart = getPendingUnreadAdminBroadcastsForUser(listAtStart, [], baseNow);
+  assert.equal(unreadAtStart.length, 1);
+  assert.equal(unreadAtStart[0].id, 'msg-rt-1');
+  assert.equal(unreadAtStart[0].title, 'Mensaje Informativo del Administrador');
+
+  // When user closes/acknowledges the real-time popup window, it no longer appears for that user
+  const unreadAfterDismissRt = getPendingUnreadAdminBroadcastsForUser(
+    listAtStart,
+    ['msg-rt-1'],
+    baseNow
+  );
+  assert.equal(unreadAfterDismissRt.length, 0);
+
+  // 3. When time reaches baseNow + 60_000, scheduledMsg1 transitions automatically to 'sent' and appears to users
+  const dueStep1 = processDueAdminBroadcastMessages(listAtStart, baseNow + 60_000);
+  assert.equal(dueStep1.anyNewlySent, true);
+  assert.equal(dueStep1.newlySentMessages.length, 1);
+  assert.equal(dueStep1.newlySentMessages[0].id, 'msg-sched-1');
+
+  const unreadAtStep1 = getPendingUnreadAdminBroadcastsForUser(
+    dueStep1.messages,
+    ['msg-rt-1'],
+    baseNow + 60_000
+  );
+  assert.equal(unreadAtStep1.length, 1);
+  assert.equal(unreadAtStep1[0].id, 'msg-sched-1');
+  assert.equal(
+    unreadAtStep1[0].body,
+    'Evento galáctico de clanes inicia hoy a las 18:00 UTC.'
+  );
+
+  // 4. Vault integration: Admin can send real-time and multiple scheduled messages and delete/cancel them
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'admin-broadcast-msg-test-'));
+  try {
+    const auth = setupOrAuthenticateSingleAdmin({
+      dataDir: tmpDir,
+      username: 'admin',
+      password: 'TestAdminPassword123!',
+    });
+    assert.equal(auth.authenticated, true);
+
+    const sendRtRes = updateAdminBlockchainDashboardConfig({
+      dataDir: tmpDir,
+      sessionToken: auth.sessionToken!,
+      addAdminBroadcastMessage: {
+        body: 'Comunicado en tiempo real para todos los usuarios.',
+        scheduledFor: null,
+      },
+    });
+    assert.equal(sendRtRes.ok, true);
+    assert.equal(sendRtRes.config.adminBroadcastMessages?.length, 1);
+    assert.equal(sendRtRes.config.adminBroadcastMessages?.[0].status, 'sent');
+    assert.equal(
+      sendRtRes.config.adminBroadcastMessages?.[0].title,
+      'Mensaje Informativo del Administrador'
+    );
+
+    const futureTime = Date.now() + 120_000;
+    const sendSchedRes = updateAdminBlockchainDashboardConfig({
+      dataDir: tmpDir,
+      sessionToken: auth.sessionToken!,
+      addAdminBroadcastMessage: {
+        body: 'Comunicado programado con fecha y hora.',
+        scheduledFor: futureTime,
+      },
+    });
+    assert.equal(sendSchedRes.ok, true);
+    assert.equal(sendSchedRes.config.adminBroadcastMessages?.length, 2);
+    const pendingItem = sendSchedRes.config.adminBroadcastMessages?.find(
+      (m) => m.scheduledFor === futureTime
+    );
+    assert.ok(pendingItem);
+    assert.equal(pendingItem.status, 'pending');
+
+    // Simulate time reaching futureTime -> processDueAdminBroadcastMessagesInVault transitions it to 'sent'
+    const vaultDueRes = processDueAdminBroadcastMessagesInVault(tmpDir, futureTime + 1000);
+    assert.equal(vaultDueRes.anyNewlySent, true);
+    assert.equal(vaultDueRes.newlySentMessages.length, 1);
+    assert.equal(vaultDueRes.newlySentMessages[0].id, pendingItem.id);
+
+    // Delete message
+    const delRes = updateAdminBlockchainDashboardConfig({
+      dataDir: tmpDir,
+      sessionToken: auth.sessionToken!,
+      deleteAdminBroadcastMessageId: pendingItem.id,
+    });
+    assert.equal(delRes.ok, true);
+    assert.equal(delRes.config.adminBroadcastMessages?.length, 1);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Admin can edit and save appearancesCount, intervalMinutes, and activeDurationMinutes for Titanus, Naves Piratas, Nave Bless, and Nave Bless 2', () => {
+  const defaults = createDefaultAdminSpecialShipsScheduleConfig();
+  assert.equal(defaults.titanus.appearancesCount, 2);
+  assert.equal(defaults.titanus.intervalMinutes, 5760);
+  assert.equal(defaults.titanus.activeDurationMinutes, 20);
+  assert.equal(defaults.pirates.appearancesCount, 15);
+  assert.equal(defaults.pirates.intervalMinutes, 360);
+  assert.equal(defaults.pirates.activeDurationMinutes, 30);
+  assert.equal(defaults.bless.appearancesCount, 3);
+  assert.equal(defaults.bless.intervalMinutes, 1440);
+  assert.equal(defaults.bless.activeDurationMinutes, 13);
+  assert.equal(defaults.bless2.appearancesCount, 1);
+  assert.equal(defaults.bless2.intervalMinutes, 1440);
+  assert.equal(defaults.bless2.activeDurationMinutes, 5);
+
+  try {
+    const customSchedule = normalizeAdminSpecialShipsScheduleConfig({
+      titanus: {
+        appearancesCount: 3,
+        intervalMinutes: 120,
+        activeDurationMinutes: 45,
+      },
+      pirates: {
+        appearancesCount: 20,
+        intervalMinutes: 5,
+        activeDurationMinutes: 30,
+      },
+      bless: {
+        appearancesCount: 8,
+        intervalMinutes: 60,
+        activeDurationMinutes: 26,
+      },
+      bless2: {
+        appearancesCount: 2,
+        intervalMinutes: 360,
+        activeDurationMinutes: 40,
+      },
+    });
+    setGlobalAdminSpecialShipsSchedule(customSchedule);
+
+    // Titanus effective getters
+    assert.equal(getEffectiveTitanusAppearancesCount(), 3);
+    assert.equal(getEffectiveTitanusIntervalMs(), 120 * 60 * 1000);
+    assert.equal(getEffectiveTitanusActiveDurationMs(), 45 * 60 * 1000);
+    assert.equal(getTitanusRespawnDelayMs(1), 120 * 60 * 1000);
+
+    // Pirates effective getters
+    assert.equal(getEffectivePirateMaxCount(), 20);
+    assert.equal(getEffectivePirateIntervalMs(), 5 * 60 * 1000);
+    assert.equal(getEffectivePirateActiveDurationMs(), 30 * 60 * 1000);
+    const pirateSched = createInitialPirateSchedule(1000);
+    assert.equal(pirateSched.length, 20);
+
+    // Bless effective getters (activeDurationMinutes = 26 -> 2x default 13 min)
+    assert.equal(getEffectiveBlessFleetCount(), 8);
+    assert.equal(getEffectiveBlessIntervalMs(), 60 * 60 * 1000);
+    assert.equal(getEffectiveBlessActiveDurationMs(), 26 * 60 * 1000);
+    assert.equal(getBlessCooldownForNextUnitMs(0), 60 * 60 * 1000);
+    // 5 stops + 4 travels sum to activeDurationMs (26 minutes)
+    assert.equal(
+      getEffectiveBlessStopWaitDurationMs() * 5 + getEffectiveBlessTravelBetweenStopsMs() * 4,
+      26 * 60 * 1000
+    );
+
+    // Bless 2 effective getters
+    assert.equal(getEffectiveBless2AppearancesCount(), 2);
+    assert.equal(getEffectiveBless2IntervalMs(), 360 * 60 * 1000);
+    assert.equal(getEffectiveBless2ActiveDurationMs(), 40 * 60 * 1000);
+    assert.equal(getBless2CooldownForNextAppearanceMs(0), 360 * 60 * 1000);
+
+    // Verify encrypted Admin Vault persistence
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'admin-special-ships-schedule-test-'));
+    try {
+      const auth = setupOrAuthenticateSingleAdmin({
+        dataDir: tmpDir,
+        username: 'admin',
+        password: 'TestAdminPassword123!',
+      });
+      assert.equal(auth.authenticated, true);
+
+      const updateRes = updateAdminBlockchainDashboardConfig({
+        dataDir: tmpDir,
+        sessionToken: auth.sessionToken!,
+        specialShipsSchedule: customSchedule,
+      });
+      assert.equal(updateRes.ok, true);
+      assert.deepEqual(updateRes.config.specialShipsSchedule, customSchedule);
+      assert.deepEqual(getGlobalAdminSpecialShipsSchedule(), customSchedule);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  } finally {
+    // Always restore default schedule after test so subsequent tests see factory defaults
+    setGlobalAdminSpecialShipsSchedule(defaults);
+  }
+});
+
+

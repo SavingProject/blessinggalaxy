@@ -24,8 +24,17 @@ import {
   Image as ImageIcon,
   Type,
   Activity,
+  MessageSquare,
+  Send,
+  Calendar,
+  Clock,
+  RotateCcw,
 } from 'lucide-react';
 import {
+  ADMIN_BROADCAST_DEFAULT_TITLE,
+  AdminBroadcastMessageItem,
+  normalizeAdminBroadcastMessages,
+  processDueAdminBroadcastMessages,
   ADMIN_DASHBOARD_DEFAULT_FONT_SIZE,
   ADMIN_DASHBOARD_MAX_FONT_SIZE,
   ADMIN_DASHBOARD_MIN_FONT_SIZE,
@@ -89,6 +98,10 @@ import {
   createDefaultPerformanceDiagnosticMetrics,
   normalizePerformanceDiagnosticMetrics,
   setGlobalAdminShipCapacityLimits,
+  AdminSpecialShipsScheduleConfig,
+  createDefaultAdminSpecialShipsScheduleConfig,
+  normalizeAdminSpecialShipsScheduleConfig,
+  setGlobalAdminSpecialShipsSchedule,
 } from '../game/rules';
 import { DynamicAssetIcon } from './DynamicAssetIcon';
 
@@ -274,6 +287,27 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [spaceBgWeightReductionPercent, setSpaceBgWeightReductionPercent] = useState<number>(
     DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT
   );
+  // Estado para el Segmento Mensaje (envío de Mensajes Informativos del Administrador en tiempo real o programados por fecha y hora)
+  const [adminBroadcastMessages, setAdminBroadcastMessages] = useState<AdminBroadcastMessageItem[]>(
+    []
+  );
+  const [broadcastBodyInput, setBroadcastBodyInput] = useState<string>('');
+  const [broadcastDeliveryMode, setBroadcastDeliveryMode] = useState<'realtime' | 'scheduled'>(
+    'realtime'
+  );
+  const [broadcastScheduleDateInput, setBroadcastScheduleDateInput] = useState<string>(() => {
+    const d = new Date(Date.now() + 10 * 60 * 1000);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  });
+  const [broadcastScheduleTimeInput, setBroadcastScheduleTimeInput] = useState<string>(() => {
+    const d = new Date(Date.now() + 10 * 60 * 1000);
+    const hh = String(d.getHours()).padStart(2, '0');
+    const min = String(d.getMinutes()).padStart(2, '0');
+    return `${hh}:${min}`;
+  });
   const [activeAdminTab, setActiveAdminTab] = useState<'general' | 'monitoreo'>('general');
   const [perfMetrics, setPerfMetrics] = useState<AdminPerformanceDiagnosticMetrics>(() =>
     createDefaultPerformanceDiagnosticMetrics()
@@ -284,6 +318,8 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [gameplayPricing, setGameplayPricing] = useState<AdminGameplayPricingConfig>(() =>
     createDefaultAdminGameplayPricingConfig()
   );
+  const [specialShipsSchedule, setSpecialShipsSchedule] =
+    useState<AdminSpecialShipsScheduleConfig>(() => createDefaultAdminSpecialShipsScheduleConfig());
 
   // Estado para el Gestor Multi-Red / Multi-Token del Exchange y Checklists de usuarios
   const [tokenList, setTokenList] = useState<AdminExchangeTokenItem[]>([]);
@@ -396,12 +432,18 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     setSpaceBgWeightReductionPercent(
       normalizeSpaceBgWeightReductionPercent(cfg.spaceBgWeightReductionPercent)
     );
+    setAdminBroadcastMessages(normalizeAdminBroadcastMessages(cfg.adminBroadcastMessages));
     setZoneActivationOverrides(
       normalizeAdminZoneActivationOverrides(cfg.zoneActivationOverrides)
     );
     const normalizedGameplay = normalizeAdminGameplayPricingConfig(cfg.gameplayPricing);
     setGameplayPricing(normalizedGameplay);
     setGlobalAdminShipCapacityLimits(normalizedGameplay.shipCapacityLimits);
+    const normalizedSpecialShips = normalizeAdminSpecialShipsScheduleConfig(
+      cfg.specialShipsSchedule
+    );
+    setSpecialShipsSchedule(normalizedSpecialShips);
+    setGlobalAdminSpecialShipsSchedule(normalizedSpecialShips);
     setTokenList(cfg.tokens);
 
     const netMap: Record<string, boolean> = {};
@@ -831,6 +873,170 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     } finally {
       setSavingBusy(false);
     }
+  };
+
+  // Reloj en vivo para actualizar el estado de mensajes informativos programados cuando llega su fecha y hora
+  useEffect(() => {
+    const hasPending = adminBroadcastMessages.some((m) => m.status === 'pending');
+    if (!hasPending) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setAdminBroadcastMessages((prev) => {
+        const res = processDueAdminBroadcastMessages(prev, now);
+        return res.anyNewlySent ? res.messages : prev;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [adminBroadcastMessages]);
+
+  const handleSendOrScheduleAdminBroadcast = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!sessionToken) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    const cleanBody = broadcastBodyInput.trim();
+    if (!cleanBody) {
+      setErrorMsg('Escribe la información que deseas enviar a todos los usuarios.');
+      return;
+    }
+
+    let scheduledForMs: number | null = null;
+    if (broadcastDeliveryMode === 'scheduled') {
+      if (!broadcastScheduleDateInput || !broadcastScheduleTimeInput) {
+        setErrorMsg('Selecciona la fecha y la hora en la que se enviará el mensaje informativo.');
+        return;
+      }
+      const parsedDate = new Date(`${broadcastScheduleDateInput}T${broadcastScheduleTimeInput}`);
+      const ts = parsedDate.getTime();
+      if (!Number.isFinite(ts) || ts <= 0) {
+        setErrorMsg('La fecha u hora seleccionada no es válida.');
+        return;
+      }
+      scheduledForMs = ts;
+    }
+
+    setSavingBusy(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          addAdminBroadcastMessage: {
+            title: ADMIN_BROADCAST_DEFAULT_TITLE,
+            body: cleanBody,
+            scheduledFor: scheduledForMs,
+          },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(
+          data.error || 'No se pudo enviar o programar el Mensaje Informativo del Administrador.'
+        );
+        return;
+      }
+      setBroadcastBodyInput('');
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      if (scheduledForMs && scheduledForMs > Date.now()) {
+        setFeedbackMsg(
+          `Mensaje Informativo del Administrador programado para enviarse automáticamente a todos los usuarios el ${new Date(
+            scheduledForMs
+          ).toLocaleString('es-ES')}.`
+        );
+      } else {
+        setFeedbackMsg(
+          'Mensaje Informativo del Administrador enviado en tiempo real a todos los usuarios.'
+        );
+      }
+    } catch (err) {
+      setErrorMsg(
+        (err as Error)?.message || 'Error al enviar el Mensaje Informativo del Administrador.'
+      );
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleDeleteAdminBroadcastMessage = async (messageId: string) => {
+    if (!sessionToken || !messageId) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setSavingBusy(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          deleteAdminBroadcastMessageId: messageId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(data.error || 'No se pudo eliminar el mensaje informativo.');
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      setFeedbackMsg('Mensaje informativo eliminado del registro.');
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || 'Error al eliminar el mensaje informativo.');
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleSaveSpecialShipsSchedule = async (
+    nextScheduleOverride?: AdminSpecialShipsScheduleConfig
+  ) => {
+    if (!sessionToken) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setSavingBusy(true);
+    try {
+      const normalized = normalizeAdminSpecialShipsScheduleConfig(
+        nextScheduleOverride ?? specialShipsSchedule
+      );
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          specialShipsSchedule: normalized,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(
+          data.error ||
+            'No se pudo guardar la configuración de apariciones de Titanus, Piratas, Bless y Bless 2.'
+        );
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      setFeedbackMsg(
+        'Configuración de apariciones, intervalos y tiempos de duración guardada y aplicada inmediatamente para Titanus, Naves Piratas, Nave Bless y Nave Bless 2.'
+      );
+    } catch (err) {
+      setErrorMsg(
+        (err as Error)?.message ||
+          'Error al guardar la configuración de apariciones de naves especiales.'
+      );
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleResetSpecialShipsScheduleDefaults = async () => {
+    const defaults = createDefaultAdminSpecialShipsScheduleConfig();
+    setSpecialShipsSchedule(defaults);
+    await handleSaveSpecialShipsSchedule(defaults);
   };
 
   // Suscripción en vivo a las métricas de diagnóstico cuando el admin está autenticado
@@ -2051,6 +2257,27 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </button>
             <button
               type="button"
+              data-testid="admin-nav-broadcast-message-btn"
+              onClick={() => scrollToAdminSection('admin-section-broadcast-message')}
+              className="rounded-lg border border-sky-400/60 bg-sky-950/65 hover:bg-sky-900/75 px-3 py-1.5 text-xs font-extrabold text-sky-100 transition cursor-pointer inline-flex items-center gap-1.5 shadow-md"
+              title="Ir al segmento Mensaje para enviar o programar Mensajes Informativos del Administrador a todos los usuarios"
+            >
+              <MessageSquare className="w-3.5 h-3.5 text-sky-300" />
+              Mensaje{' '}
+              {adminBroadcastMessages.length > 0 ? `(${adminBroadcastMessages.length})` : ''}
+            </button>
+            <button
+              type="button"
+              data-testid="admin-nav-special-ships-schedule-btn"
+              onClick={() => scrollToAdminSection('admin-section-special-ships-schedule')}
+              className="rounded-lg border border-amber-400/60 bg-amber-950/65 hover:bg-amber-900/75 px-3 py-1.5 text-xs font-extrabold text-amber-100 transition cursor-pointer inline-flex items-center gap-1.5 shadow-md"
+              title="Ir a editar las veces que aparecen, cada qué tiempo y tiempo de duración de Titanus, Naves Piratas, Nave Bless y Nave Bless 2"
+            >
+              <Clock className="w-3.5 h-3.5 text-amber-300" />
+              Apariciones (Titanus / Piratas / Bless / Bless2)
+            </button>
+            <button
+              type="button"
               data-testid="admin-nav-ship-capacity-limits-btn"
               onClick={() => scrollToAdminSection('admin-section-ship-capacity-limits')}
               className="rounded-lg border border-cyan-500/45 bg-cyan-950/55 hover:bg-cyan-900/60 px-3 py-1.5 text-xs font-extrabold text-cyan-200 transition cursor-pointer"
@@ -3106,6 +3333,773 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </div>
           );
         })()}
+
+        {/* Segmento Mensaje: Envío de Mensajes Informativos del Administrador a Todos los Usuarios (Tiempo Real o Fecha y Hora Programada) */}
+        <div
+          id="admin-section-broadcast-message"
+          data-testid="admin-broadcast-message-section"
+          className="scroll-mt-16 rounded-2xl border border-sky-500/45 bg-slate-900/95 p-5 shadow-xl space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
+            <div className="flex items-start gap-2.5">
+              <div className="p-2.5 rounded-xl bg-sky-500/15 border border-sky-400/50 text-sky-300 shrink-0">
+                <MessageSquare className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                    Segmento Mensaje · {ADMIN_BROADCAST_DEFAULT_TITLE}
+                  </h2>
+                  <span
+                    data-testid="admin-broadcast-message-count-badge"
+                    className="px-2 py-0.5 rounded text-[0.68rem] font-extrabold border bg-sky-500/20 border-sky-400/50 text-sky-200"
+                  >
+                    {adminBroadcastMessages.filter((m) => m.status === 'sent').length} ENVIADOS ·{' '}
+                    {adminBroadcastMessages.filter((m) => m.status === 'pending').length}{' '}
+                    PROGRAMADOS
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Envía información oficial a todos los usuarios del juego. Puedes enviarla en{' '}
+                  <strong className="text-emerald-300">tiempo real</strong> o escoger una{' '}
+                  <strong className="text-sky-300">fecha y hora definida</strong> para programar
+                  varios mensajes informativos. Cuando cada mensaje se envía, aparece a todos los
+                  usuarios en una ventana dentro del juego titulada{' '}
+                  <strong className="text-white">“{ADMIN_BROADCAST_DEFAULT_TITLE}”</strong>.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <form onSubmit={handleSendOrScheduleAdminBroadcast} className="space-y-4">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              {/* Columna izquierda: Modo de envío (Tiempo Real vs Fecha y Hora Definida) */}
+              <div className="lg:col-span-5 rounded-xl bg-slate-950/90 border border-slate-800 p-4 space-y-3">
+                <div className="text-xs font-extrabold text-sky-200 uppercase tracking-wider">
+                  1. Modalidad y Tiempo de Envío
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    data-testid="admin-broadcast-mode-realtime-btn"
+                    onClick={() => setBroadcastDeliveryMode('realtime')}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-extrabold transition cursor-pointer ${
+                      broadcastDeliveryMode === 'realtime'
+                        ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200 shadow-md'
+                        : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    Tiempo Real (Ahora)
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="admin-broadcast-mode-scheduled-btn"
+                    onClick={() => setBroadcastDeliveryMode('scheduled')}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-extrabold transition cursor-pointer ${
+                      broadcastDeliveryMode === 'scheduled'
+                        ? 'border-sky-400 bg-sky-500/20 text-sky-200 shadow-md'
+                        : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <Calendar className="w-3.5 h-3.5" />
+                    Fecha y Hora Definida
+                  </button>
+                </div>
+
+                <div
+                  className={`rounded-xl border p-3 space-y-2.5 transition ${
+                    broadcastDeliveryMode === 'scheduled'
+                      ? 'border-sky-500/50 bg-sky-950/30'
+                      : 'border-slate-800 bg-slate-900/50 opacity-85'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-[11px] font-bold text-slate-300">
+                    <span className="inline-flex items-center gap-1 text-sky-300">
+                      <Clock className="w-3.5 h-3.5" />
+                      Configurar Fecha y Hora de Envío:
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      {broadcastDeliveryMode === 'scheduled'
+                        ? 'Envío Programado Activo'
+                        : 'Opcional (Clic para programar)'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label
+                        htmlFor="admin-broadcast-schedule-date-input"
+                        className="block text-[10px] font-bold text-slate-400 mb-1"
+                      >
+                        Fecha de Envío
+                      </label>
+                      <input
+                        id="admin-broadcast-schedule-date-input"
+                        data-testid="admin-broadcast-schedule-date-input"
+                        type="date"
+                        value={broadcastScheduleDateInput}
+                        onFocus={() => setBroadcastDeliveryMode('scheduled')}
+                        onChange={(e) => {
+                          setBroadcastScheduleDateInput(e.target.value);
+                          setBroadcastDeliveryMode('scheduled');
+                        }}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-white focus:border-sky-400 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="admin-broadcast-schedule-time-input"
+                        className="block text-[10px] font-bold text-slate-400 mb-1"
+                      >
+                        Hora de Envío
+                      </label>
+                      <input
+                        id="admin-broadcast-schedule-time-input"
+                        data-testid="admin-broadcast-schedule-time-input"
+                        type="time"
+                        value={broadcastScheduleTimeInput}
+                        onFocus={() => setBroadcastDeliveryMode('scheduled')}
+                        onChange={(e) => {
+                          setBroadcastScheduleTimeInput(e.target.value);
+                          setBroadcastDeliveryMode('scheduled');
+                        }}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-white focus:border-sky-400 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Columna derecha: Redacción del Mensaje Informativo */}
+              <div className="lg:col-span-7 rounded-xl bg-slate-950/90 border border-slate-800 p-4 space-y-3 flex flex-col justify-between">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      htmlFor="admin-broadcast-message-body-input"
+                      className="text-xs font-extrabold text-sky-200 uppercase tracking-wider"
+                    >
+                      2. Redactar Información para Todos los Usuarios
+                    </label>
+                    <span className="text-[11px] font-semibold text-slate-400">
+                      Encabezado oficial:{' '}
+                      <strong className="text-sky-300">{ADMIN_BROADCAST_DEFAULT_TITLE}</strong>
+                    </span>
+                  </div>
+
+                  <textarea
+                    id="admin-broadcast-message-body-input"
+                    data-testid="admin-broadcast-message-body-input"
+                    rows={4}
+                    maxLength={2400}
+                    value={broadcastBodyInput}
+                    onChange={(e) => setBroadcastBodyInput(e.target.value)}
+                    placeholder="Escribe aquí el comunicado o información que deseas enviar a todos los usuarios del juego..."
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-xs text-white leading-relaxed focus:border-sky-400 focus:outline-none resize-y"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <span className="text-[11px] text-slate-400">
+                    {broadcastDeliveryMode === 'realtime'
+                      ? 'Se mostrará inmediatamente en una ventana dentro del juego a todos los usuarios.'
+                      : `Se enviará automáticamente en la fecha y hora configurada (${broadcastScheduleDateInput || '--'} ${broadcastScheduleTimeInput || '--'}).`}
+                  </span>
+
+                  <button
+                    type="submit"
+                    data-testid="admin-send-broadcast-message-btn"
+                    disabled={savingBusy}
+                    className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-extrabold transition cursor-pointer shadow-lg ${
+                      broadcastDeliveryMode === 'realtime'
+                        ? 'border-emerald-300 bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                        : 'border-sky-300 bg-sky-500 hover:bg-sky-400 text-slate-950'
+                    }`}
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>
+                      {broadcastDeliveryMode === 'realtime'
+                        ? 'Enviar Mensaje en Tiempo Real'
+                        : 'Programar Mensaje Informativo'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </form>
+
+          {/* Cola e Historial de Mensajes Informativos (Programados y Enviados) */}
+          <div className="rounded-xl bg-slate-950/85 border border-slate-800 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-extrabold uppercase tracking-wider text-slate-200">
+                Mensajes Informativos Configurados y Enviados ({adminBroadcastMessages.length})
+              </div>
+              <span className="text-[11px] text-slate-400">
+                Puedes configurar varios mensajes informativos con distintos tiempos de envío.
+              </span>
+            </div>
+
+            {adminBroadcastMessages.length === 0 ? (
+              <div
+                data-testid="admin-broadcast-messages-empty"
+                className="rounded-lg border border-slate-800/80 bg-slate-900/60 px-4 py-4 text-center text-xs text-slate-400"
+              >
+                No hay mensajes informativos enviados ni programados actualmente.
+              </div>
+            ) : (
+              <div
+                data-testid="admin-broadcast-messages-list"
+                className="space-y-2.5 max-h-80 overflow-y-auto pr-1"
+              >
+                {adminBroadcastMessages.map((msg) => {
+                  const isSent = msg.status === 'sent';
+                  const timeLabel =
+                    msg.scheduledFor !== null
+                      ? new Date(msg.scheduledFor).toLocaleString('es-ES')
+                      : new Date(msg.sentAt || msg.createdAt).toLocaleString('es-ES');
+                  return (
+                    <div
+                      key={msg.id}
+                      data-testid={`admin-broadcast-message-item-${msg.id}`}
+                      className={`rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${
+                        isSent
+                          ? 'border-emerald-500/35 bg-emerald-950/15'
+                          : 'border-sky-500/45 bg-sky-950/20'
+                      }`}
+                    >
+                      <div className="space-y-1.5 flex-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-extrabold text-white">
+                            {msg.title || ADMIN_BROADCAST_DEFAULT_TITLE}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-extrabold border ${
+                              isSent
+                                ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                                : 'bg-sky-500/20 border-sky-400/50 text-sky-300'
+                            }`}
+                          >
+                            {isSent
+                              ? 'ENVIADO A TODOS LOS USUARIOS'
+                              : `PROGRAMADO PARA ${timeLabel}`}
+                          </span>
+                          <span className="text-[11px] font-mono text-slate-400">
+                            {msg.scheduledFor !== null
+                              ? `Fecha/Hora programada: ${timeLabel}`
+                              : `Enviado en tiempo real: ${timeLabel}`}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-200 whitespace-pre-wrap break-words leading-relaxed">
+                          {msg.body}
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        data-testid={`admin-delete-broadcast-msg-${msg.id}`}
+                        disabled={savingBusy}
+                        onClick={() => void handleDeleteAdminBroadcastMessage(msg.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-950/40 hover:bg-rose-900/60 px-2.5 py-1.5 text-[11px] font-bold text-rose-200 transition cursor-pointer shrink-0 self-start"
+                        title="Eliminar o cancelar este mensaje informativo"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>{isSent ? 'Eliminar' : 'Cancelar Envío'}</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Configuración de Apariciones, Intervalos y Tiempos de Duración: Titanus, Naves Piratas, Nave Bless y Nave Bless 2 */}
+        <div
+          id="admin-section-special-ships-schedule"
+          data-testid="admin-special-ships-schedule-section"
+          className="scroll-mt-16 rounded-2xl border border-amber-400/60 bg-gradient-to-br from-slate-900/95 via-amber-950/20 to-slate-900/95 p-5 shadow-2xl space-y-5"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-amber-500/30 pb-3.5">
+            <div className="flex items-start gap-2.5">
+              <div className="p-2.5 rounded-xl bg-amber-500/20 border border-amber-400/50 text-amber-300 shrink-0 shadow-md">
+                <Clock className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                    Configuración de Apariciones: Titanus, Naves Piratas, Nave Bless y Nave Bless 2
+                  </h2>
+                  <span className="rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-200">
+                    Persistente &amp; Tiempo Real
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300 mt-1 max-w-3xl leading-relaxed">
+                  Edita y guarda cuántas <strong className="text-amber-300">veces o unidades deben aparecer</strong>,{' '}
+                  <strong className="text-cyan-300">cada qué tiempo aparecen</strong> y{' '}
+                  <strong className="text-emerald-300">qué tiempo de duración tienen durante sus apariciones</strong>{' '}
+                  para <strong className="text-white">Titanus</strong>,{' '}
+                  <strong className="text-white">las Naves Piratas</strong>,{' '}
+                  <strong className="text-white">la Nave Bless</strong> y{' '}
+                  <strong className="text-white">la Nave Bless 2</strong>. Al guardar, los cambios se almacenan en la bóveda y se aplican inmediatamente en todas las zonas activas.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="admin-reset-special-ships-schedule-btn"
+                disabled={savingBusy}
+                onClick={() => void handleResetSpecialShipsScheduleDefaults()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/90 hover:bg-slate-800 px-3 py-2 text-xs font-bold text-slate-300 transition cursor-pointer disabled:opacity-50"
+                title="Restaurar valores por defecto de fábrica y aplicar"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Restaurar Valores por Defecto</span>
+              </button>
+              <button
+                type="button"
+                data-testid="admin-save-special-ships-schedule-btn"
+                disabled={savingBusy}
+                onClick={() => void handleSaveSpecialShipsSchedule()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/70 bg-gradient-to-r from-amber-600 via-orange-600 to-amber-600 hover:from-amber-500 hover:to-orange-500 px-4 py-2 text-xs font-extrabold uppercase tracking-wider text-white shadow-lg transition cursor-pointer disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Guardar y Aplicar Apariciones</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* 1. TITANUS */}
+            <div
+              data-testid="admin-special-ship-card-titanus"
+              className="rounded-xl border border-rose-500/40 bg-slate-950/75 p-4 space-y-3.5"
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                <div>
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-rose-300">
+                    1. Titanus (Coloso Central)
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Controla la cantidad de apariciones por ciclo, el intervalo de reaparición y su tiempo activo en el sector central.
+                  </p>
+                </div>
+                <span className="rounded-lg border border-rose-500/40 bg-rose-950/60 px-2.5 py-1 text-[10px] font-bold text-rose-200">
+                  Jefe Central
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Veces que debe aparecer
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    step={1}
+                    data-testid="admin-titanus-appearances-input"
+                    value={specialShipsSchedule.titanus.appearancesCount}
+                    onChange={(e) => {
+                      const val = Math.max(1, Math.round(Number(e.target.value) || 1));
+                      setSpecialShipsSchedule((prev) => ({
+                        ...prev,
+                        titanus: {
+                          ...prev.titanus,
+                          appearancesCount: val,
+                        },
+                      }));
+                    }}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-rose-400 focus:outline-none"
+                  />
+                  <span className="block text-[10px] text-slate-400 mt-1">
+                    Apariciones por ciclo ({specialShipsSchedule.titanus.appearancesCount}x)
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Cada qué tiempo (Minutos)
+                  </label>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={43200}
+                    step="any"
+                    data-testid="admin-titanus-interval-input"
+                    value={specialShipsSchedule.titanus.intervalMinutes}
+                    onChange={(e) => {
+                      const val = Math.max(0.5, Number(e.target.value) || 0.5);
+                      setSpecialShipsSchedule((prev) => ({
+                        ...prev,
+                        titanus: {
+                          ...prev.titanus,
+                          intervalMinutes: val,
+                        },
+                      }));
+                    }}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-rose-400 focus:outline-none"
+                  />
+                  <span className="block text-[10px] text-slate-400 mt-1">
+                    Equivale a {(specialShipsSchedule.titanus.intervalMinutes / 60).toFixed(1)} h (
+                    {(specialShipsSchedule.titanus.intervalMinutes / 1440).toFixed(2)} días)
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Tiempo de duración (Minutos)
+                  </label>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={43200}
+                    step="any"
+                    data-testid="admin-titanus-duration-input"
+                    value={specialShipsSchedule.titanus.activeDurationMinutes}
+                    onChange={(e) => {
+                      const val = Math.max(0.5, Number(e.target.value) || 0.5);
+                      setSpecialShipsSchedule((prev) => ({
+                        ...prev,
+                        titanus: {
+                          ...prev.titanus,
+                          activeDurationMinutes: val,
+                        },
+                      }));
+                    }}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-rose-400 focus:outline-none"
+                  />
+                  <span className="block text-[10px] text-slate-400 mt-1">
+                    Duración activa: {(specialShipsSchedule.titanus.activeDurationMinutes / 60).toFixed(1)} h
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* 2. NAVES PIRATAS */}
+            <div
+              data-testid="admin-special-ship-card-pirates"
+              className="rounded-xl border border-orange-500/40 bg-slate-950/75 p-4 space-y-3.5"
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                <div>
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-orange-300">
+                    2. Naves Piratas (Flota Merodeadora)
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Define cuántas naves piratas aparecen por zona, cada cuánto tiempo reaparecen y cuánto dura su incursión activa.
+                  </p>
+                </div>
+                <span className="rounded-lg border border-orange-500/40 bg-orange-950/60 px-2.5 py-1 text-[10px] font-bold text-orange-200">
+                  Flota Pirata
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Veces / Cantidad que aparecen
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={60}
+                    step={1}
+                    data-testid="admin-pirates-appearances-input"
+                    value={specialShipsSchedule.pirates.appearancesCount}
+                    onChange={(e) => {
+                      const val = Math.max(1, Math.min(60, Math.round(Number(e.target.value) || 1)));
+                      setSpecialShipsSchedule((prev) => ({
+                        ...prev,
+                        pirates: {
+                          ...prev.pirates,
+                          appearancesCount: val,
+                        },
+                      }));
+                    }}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-orange-400 focus:outline-none"
+                  />
+                  <span className="block text-[10px] text-slate-400 mt-1">
+                    {specialShipsSchedule.pirates.appearancesCount} naves piratas por zona
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Cada qué tiempo (Minutos)
+                  </label>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={43200}
+                    step="any"
+                    data-testid="admin-pirates-interval-input"
+                    value={specialShipsSchedule.pirates.intervalMinutes}
+                    onChange={(e) => {
+                      const val = Math.max(0.5, Number(e.target.value) || 0.5);
+                      setSpecialShipsSchedule((prev) => ({
+                        ...prev,
+                        pirates: {
+                          ...prev.pirates,
+                          intervalMinutes: val,
+                        },
+                      }));
+                    }}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-orange-400 focus:outline-none"
+                  />
+                  <span className="block text-[10px] text-slate-400 mt-1">
+                    Intervalo base: {specialShipsSchedule.pirates.intervalMinutes} min
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Tiempo de duración (Minutos)
+                  </label>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={43200}
+                    step="any"
+                    data-testid="admin-pirates-duration-input"
+                    value={specialShipsSchedule.pirates.activeDurationMinutes}
+                    onChange={(e) => {
+                      const val = Math.max(0.5, Number(e.target.value) || 0.5);
+                      setSpecialShipsSchedule((prev) => ({
+                        ...prev,
+                        pirates: {
+                          ...prev.pirates,
+                          activeDurationMinutes: val,
+                        },
+                      }));
+                    }}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-orange-400 focus:outline-none"
+                  />
+                  <span className="block text-[10px] text-slate-400 mt-1">
+                    Duración de incursión: {specialShipsSchedule.pirates.activeDurationMinutes} min
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* 3. NAVE BLESS */}
+            <div
+              data-testid="admin-special-ship-card-bless"
+              className="rounded-xl border border-cyan-500/40 bg-slate-950/75 p-4 space-y-3.5"
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                <div>
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-cyan-300">
+                    3. Nave Bless (Flota de Suministros Block)
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Configura cuántas veces/unidades aparecen en el ciclo de la zona, cada qué tiempo salen y cuánto dura su recorrido activo.
+                  </p>
+                </div>
+                <span className="rounded-lg border border-cyan-500/40 bg-cyan-950/60 px-2.5 py-1 text-[10px] font-bold text-cyan-200">
+                  Nave Bless
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Veces que debe aparecer
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    step={1}
+                    data-testid="admin-bless-appearances-input"
+                    value={specialShipsSchedule.bless.appearancesCount}
+                    onChange={(e) => {
+                      const val = Math.max(1, Math.round(Number(e.target.value) || 1));
+                      setSpecialShipsSchedule((prev) => ({
+                        ...prev,
+                        bless: {
+                          ...prev.bless,
+                          appearancesCount: val,
+                        },
+                      }));
+                    }}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-cyan-400 focus:outline-none"
+                  />
+                  <span className="block text-[10px] text-slate-400 mt-1">
+                    {specialShipsSchedule.bless.appearancesCount} apariciones por ciclo
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Cada qué tiempo (Minutos)
+                  </label>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={43200}
+                    step="any"
+                    data-testid="admin-bless-interval-input"
+                    value={specialShipsSchedule.bless.intervalMinutes}
+                    onChange={(e) => {
+                      const val = Math.max(0.5, Number(e.target.value) || 0.5);
+                      setSpecialShipsSchedule((prev) => ({
+                        ...prev,
+                        bless: {
+                          ...prev.bless,
+                          intervalMinutes: val,
+                        },
+                      }));
+                    }}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-cyan-400 focus:outline-none"
+                  />
+                  <span className="block text-[10px] text-slate-400 mt-1">
+                    Equivale a {(specialShipsSchedule.bless.intervalMinutes / 60).toFixed(1)} h entre salidas
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Tiempo de duración (Minutos)
+                  </label>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={43200}
+                    step="any"
+                    data-testid="admin-bless-duration-input"
+                    value={specialShipsSchedule.bless.activeDurationMinutes}
+                    onChange={(e) => {
+                      const val = Math.max(0.5, Number(e.target.value) || 0.5);
+                      setSpecialShipsSchedule((prev) => ({
+                        ...prev,
+                        bless: {
+                          ...prev.bless,
+                          activeDurationMinutes: val,
+                        },
+                      }));
+                    }}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-cyan-400 focus:outline-none"
+                  />
+                  <span className="block text-[10px] text-slate-400 mt-1">
+                    Recorrido total: {specialShipsSchedule.bless.activeDurationMinutes} min (3 paradas)
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* 4. NAVE BLESS 2 */}
+            <div
+              data-testid="admin-special-ship-card-bless2"
+              className="rounded-xl border border-fuchsia-500/40 bg-slate-950/75 p-4 space-y-3.5"
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                <div>
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-fuchsia-300">
+                    4. Nave Bless 2 (Emisario de Recompensas y Clanes)
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Configura cuántas veces aparece por ciclo, cada cuánto tiempo arriba a la zona y cuántos minutos permanece activa.
+                  </p>
+                </div>
+                <span className="rounded-lg border border-fuchsia-500/40 bg-fuchsia-950/60 px-2.5 py-1 text-[10px] font-bold text-fuchsia-200">
+                  Nave Bless 2
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Veces que debe aparecer
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    step={1}
+                    data-testid="admin-bless2-appearances-input"
+                    value={specialShipsSchedule.bless2.appearancesCount}
+                    onChange={(e) => {
+                      const val = Math.max(1, Math.round(Number(e.target.value) || 1));
+                      setSpecialShipsSchedule((prev) => ({
+                        ...prev,
+                        bless2: {
+                          ...prev.bless2,
+                          appearancesCount: val,
+                        },
+                      }));
+                    }}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-fuchsia-400 focus:outline-none"
+                  />
+                  <span className="block text-[10px] text-slate-400 mt-1">
+                    Apariciones por ciclo ({specialShipsSchedule.bless2.appearancesCount}x)
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Cada qué tiempo (Minutos)
+                  </label>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={43200}
+                    step="any"
+                    data-testid="admin-bless2-interval-input"
+                    value={specialShipsSchedule.bless2.intervalMinutes}
+                    onChange={(e) => {
+                      const val = Math.max(0.5, Number(e.target.value) || 0.5);
+                      setSpecialShipsSchedule((prev) => ({
+                        ...prev,
+                        bless2: {
+                          ...prev.bless2,
+                          intervalMinutes: val,
+                        },
+                      }));
+                    }}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-fuchsia-400 focus:outline-none"
+                  />
+                  <span className="block text-[10px] text-slate-400 mt-1">
+                    Equivale a {(specialShipsSchedule.bless2.intervalMinutes / 60).toFixed(1)} h (
+                    {(specialShipsSchedule.bless2.intervalMinutes / 1440).toFixed(2)} días)
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    Tiempo de duración (Minutos)
+                  </label>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={43200}
+                    step="any"
+                    data-testid="admin-bless2-duration-input"
+                    value={specialShipsSchedule.bless2.activeDurationMinutes}
+                    onChange={(e) => {
+                      const val = Math.max(0.5, Number(e.target.value) || 0.5);
+                      setSpecialShipsSchedule((prev) => ({
+                        ...prev,
+                        bless2: {
+                          ...prev.bless2,
+                          activeDurationMinutes: val,
+                        },
+                      }));
+                    }}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-fuchsia-400 focus:outline-none"
+                  />
+                  <span className="block text-[10px] text-slate-400 mt-1">
+                    Permanencia activa: {specialShipsSchedule.bless2.activeDurationMinutes} min
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
 
         {/* Supervisión, Activación Progresiva / Manual y Observación en Vivo de las 6 Zonas (1–6) */}
         <div

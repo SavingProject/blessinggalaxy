@@ -2200,16 +2200,17 @@ export function getNextPirateLevelAfterCycle(
  * La primera sale a los 10 minutos, la segunda a los 20m, y así sucesivamente hasta las 10.
  */
 export function getInitialPirateSpawnTimestamp(worldCreatedAtMs: number, slotIndex: number): number {
-  const cleanSlot = Math.max(0, Math.min(PIRATE_MAX_COUNT - 1, Math.floor(slotIndex)));
+  const maxCount = getEffectivePirateMaxCount();
+  const cleanSlot = Math.max(0, Math.min(maxCount - 1, Math.floor(slotIndex)));
   return worldCreatedAtMs + (cleanSlot + 1) * PIRATE_INITIAL_SPAWN_INTERVAL_MS;
 }
 
 /**
  * Calcula el próximo tiempo de aparición de una nave pirata tras desaparecer o ser eliminada:
- * Cuenta 6 horas luego de que desaparece o es eliminada para volver a aparecer.
+ * Por defecto cuenta 6 horas (360 minutos) o el intervalo configurado por el Admin luego de que desaparece o es eliminada.
  */
 export function getNextPirateRespawnTimestamp(disappearedOrDestroyedAtMs: number): number {
-  return disappearedOrDestroyedAtMs + PIRATE_RESPAWN_COOLDOWN_MS;
+  return disappearedOrDestroyedAtMs + getEffectivePirateIntervalMs();
 }
 
 /**
@@ -2462,12 +2463,20 @@ export const TITANUS_RESPAWN_COOLDOWN_MS = TITANUS_LONG_RESPAWN_COOLDOWN_MS;
  */
 export function getTitanusRespawnDelayMs(completedAppearances: number): number {
   const cleanCount = Math.max(0, Math.floor(completedAppearances || 0));
+  const sched = getGlobalAdminSpecialShipsSchedule().titanus;
+  const intervalMs = getEffectiveTitanusIntervalMs();
   if (cleanCount === 0) {
-    return TITANUS_FIRST_SPAWN_DELAY_MS;
+    return sched.intervalMinutes === DEFAULT_TITANUS_INTERVAL_MINUTES
+      ? TITANUS_FIRST_SPAWN_DELAY_MS
+      : Math.min(TITANUS_FIRST_SPAWN_DELAY_MS, intervalMs);
   }
-  return cleanCount % 2 === 1
-    ? TITANUS_LONG_RESPAWN_COOLDOWN_MS
-    : TITANUS_SHORT_RESPAWN_COOLDOWN_MS;
+  const appearancesPerCycle = Math.max(1, sched.appearancesCount);
+  if (appearancesPerCycle <= 1) {
+    return intervalMs;
+  }
+  return cleanCount % appearancesPerCycle === 1
+    ? intervalMs
+    : Math.min(TITANUS_SHORT_RESPAWN_COOLDOWN_MS, intervalMs);
 }
 
 export const TITANUS_ACTIVE_DURATION_MS = 20 * 60 * 1000; // Al salir dura hasta 20 minutos
@@ -3148,10 +3157,12 @@ export const BLESS_MIN_CYCLE_SPAWN_SEPARATION = 18000; // Nunca aparece la otra 
  * - Nave #3 (nextUnitIndex === 2): 10 minutos (cuando desaparezca la segunda)
  */
 export function getBlessCooldownForNextUnitMs(nextUnitIndex: number): number {
-  const normalized = ((Math.floor(nextUnitIndex || 0) % BLESS_FLEET_COUNT) + BLESS_FLEET_COUNT) % BLESS_FLEET_COUNT;
+  const fleetCount = getEffectiveBlessFleetCount();
+  const intervalMs = getEffectiveBlessIntervalMs();
+  const normalized = ((Math.floor(nextUnitIndex || 0) % fleetCount) + fleetCount) % fleetCount;
   return normalized === 0
-    ? BLESS_FIRST_UNIT_COOLDOWN_MS
-    : BLESS_SUBSEQUENT_UNIT_COOLDOWN_MS;
+    ? intervalMs
+    : Math.min(BLESS_SUBSEQUENT_UNIT_COOLDOWN_MS, intervalMs);
 }
 
 export const BLESS_TRAVEL_SPEED = 130; // Se traslada a una velocidad de 130 u/s
@@ -6269,6 +6280,48 @@ export interface AdminAccessCountdownConfig {
   messageText: string; // Texto que podrán ver los jugadores mientras dure el conteo regresivo
 }
 
+export const ADMIN_BROADCAST_DEFAULT_TITLE = 'Mensaje Informativo del Administrador';
+export const MAX_ADMIN_BROADCAST_MESSAGES = 50;
+
+export interface AdminBroadcastMessageItem {
+  id: string;
+  title: string; // Por defecto: "Mensaje Informativo del Administrador"
+  body: string; // Información escrita por el Admin para todos los usuarios
+  createdAt: number; // Timestamp (ms) de creación
+  scheduledFor: number | null; // Timestamp (ms) de fecha y hora programada, o null si fue enviado en tiempo real
+  sentAt: number | null; // Timestamp (ms) en que se envió a todos los usuarios (null mientras espera su fecha/hora programada)
+  status: 'pending' | 'sent'; // 'pending' hasta llegar a scheduledFor; 'sent' cuando ya aparece a todos los usuarios
+}
+
+export interface AdminSpecialShipEntitySchedule {
+  appearancesCount: number; // Veces / cantidad que debe aparecer
+  intervalMinutes: number; // Cada qué tiempo aparece (en minutos)
+  activeDurationMinutes: number; // Qué tiempo de duración tiene durante sus apariciones (en minutos)
+}
+
+export interface AdminSpecialShipsScheduleConfig {
+  titanus: AdminSpecialShipEntitySchedule;
+  pirates: AdminSpecialShipEntitySchedule;
+  bless: AdminSpecialShipEntitySchedule;
+  bless2: AdminSpecialShipEntitySchedule;
+}
+
+export const DEFAULT_TITANUS_APPEARANCES_COUNT = 2;
+export const DEFAULT_TITANUS_INTERVAL_MINUTES = 5760; // 96 horas = 5,760 minutos
+export const DEFAULT_TITANUS_ACTIVE_DURATION_MINUTES = 20; // 20 minutos
+
+export const DEFAULT_PIRATES_APPEARANCES_COUNT = 15; // 15 naves piratas
+export const DEFAULT_PIRATES_INTERVAL_MINUTES = 360; // 6 horas = 360 minutos
+export const DEFAULT_PIRATES_ACTIVE_DURATION_MINUTES = 30; // 30 minutos
+
+export const DEFAULT_BLESS_APPEARANCES_COUNT = 3; // 3 naves Bless en secuencia
+export const DEFAULT_BLESS_INTERVAL_MINUTES = 1440; // 24 horas = 1,440 minutos
+export const DEFAULT_BLESS_ACTIVE_DURATION_MINUTES = 13; // 13 minutos (5 paradas de 1 min + 4 traslados de 2 min)
+
+export const DEFAULT_BLESS2_APPEARANCES_COUNT = 1; // 1 aparición por ciclo
+export const DEFAULT_BLESS2_INTERVAL_MINUTES = 1440; // 24 horas = 1,440 minutos
+export const DEFAULT_BLESS2_ACTIVE_DURATION_MINUTES = 5; // 5 minutos
+
 export type AdminZoneActivationOverrides = Record<number, boolean | null | undefined>;
 
 export interface AdminBlockchainDashboardConfig {
@@ -6299,6 +6352,8 @@ export interface AdminBlockchainDashboardConfig {
   accessCountdown?: AdminAccessCountdownConfig; // Segmento de conteo regresivo en Admin (por defecto desactivado; bloquea acceso hasta finalizar y se deshabilita automáticamente al terminar)
   graphicOptimizationEnabled?: boolean; // Botón de optimización gráfico en Admin (por defecto false = inactivo) para reducir el peso de la imagen de fondo del espacio
   spaceBgWeightReductionPercent?: number; // Porcentaje editable de reducción de peso de la imagen de fondo del espacio cuando Optimización Gráfico está activo (por defecto 85%)
+  adminBroadcastMessages?: AdminBroadcastMessageItem[]; // Segmento Mensaje en Admin: mensajes informativos enviados en tiempo real o programados por fecha y hora para todos los usuarios
+  specialShipsSchedule?: AdminSpecialShipsScheduleConfig; // Configuración editable en Admin de veces que aparecen, cada qué tiempo y tiempo de duración de Titanus, Naves Piratas, Nave Bless y Nave Bless 2
   zoneActivationOverrides?: Record<number, boolean | null>; // Control manual del Admin para activar (true) o desactivar (false) zonas aunque esté llena o no la anterior
   gameplayPricing?: AdminGameplayPricingConfig; // Precios y tiempos de actualización de la base + precios y consumos de las super armas + clanes + límites de naves editables por el Admin
   updatedAt: number;
@@ -6521,6 +6576,8 @@ export function createDefaultAdminBlockchainConfig(): AdminBlockchainDashboardCo
     accessCountdown: createDefaultAdminAccessCountdownConfig(),
     graphicOptimizationEnabled: DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
     spaceBgWeightReductionPercent: DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT,
+    adminBroadcastMessages: [],
+    specialShipsSchedule: createDefaultAdminSpecialShipsScheduleConfig(),
     zoneActivationOverrides: {},
     gameplayPricing: createDefaultAdminGameplayPricingConfig(),
     updatedAt: Date.now(),
@@ -6774,6 +6831,8 @@ export function normalizeAdminBlockchainConfig(
     spaceBgWeightReductionPercent: normalizeSpaceBgWeightReductionPercent(
       base.spaceBgWeightReductionPercent
     ),
+    adminBroadcastMessages: normalizeAdminBroadcastMessages(base.adminBroadcastMessages),
+    specialShipsSchedule: normalizeAdminSpecialShipsScheduleConfig(base.specialShipsSchedule),
     zoneActivationOverrides: normalizeAdminZoneActivationOverrides(base.zoneActivationOverrides),
     gameplayPricing: normalizeAdminGameplayPricingConfig(base.gameplayPricing),
   };
@@ -15815,3 +15874,384 @@ export function computeOptimizedSpaceBackgroundMetrics(params: {
     nebulaLayerCount: weightReductionPercent >= 70 ? 1 : 2,
   };
 }
+
+// ============================================================================
+// SEGMENTO MENSAJE DEL ADMINISTRADOR (TIEMPO REAL Y PROGRAMADO POR FECHA/HORA)
+// ============================================================================
+
+/**
+ * Crea un Mensaje Informativo del Administrador para todos los usuarios.
+ * Si `scheduledFor` es null o menor/igual a `nowMs`, se envía en tiempo real (`status: 'sent'`, `sentAt: nowMs`).
+ * Si `scheduledFor` es mayor que `nowMs`, queda programado (`status: 'pending'`, `sentAt: null`)
+ * y se enviará automáticamente cuando llegue la fecha y hora configurada.
+ */
+export function createAdminBroadcastMessageItem(params: {
+  id?: string;
+  body: string;
+  title?: string | null;
+  scheduledFor?: number | null;
+  nowMs?: number;
+}): AdminBroadcastMessageItem {
+  const nowMs =
+    typeof params.nowMs === 'number' && Number.isFinite(params.nowMs) && params.nowMs > 0
+      ? Math.floor(params.nowMs)
+      : Date.now();
+  const cleanBody = String(params.body || '').trim().slice(0, 2500);
+  const rawTitle = typeof params.title === 'string' ? params.title.trim() : '';
+  const cleanTitle = rawTitle.length > 0 ? rawTitle.slice(0, 160) : ADMIN_BROADCAST_DEFAULT_TITLE;
+
+  const parsedScheduled =
+    typeof params.scheduledFor === 'number' &&
+    Number.isFinite(params.scheduledFor) &&
+    params.scheduledFor > 0
+      ? Math.floor(params.scheduledFor)
+      : null;
+
+  const isFutureScheduled = parsedScheduled !== null && parsedScheduled > nowMs;
+  const id =
+    typeof params.id === 'string' && params.id.trim().length > 0
+      ? params.id.trim()
+      : `admin-msg-${nowMs}-${Math.random().toString(36).slice(2, 8)}`;
+
+  return {
+    id,
+    title: cleanTitle,
+    body: cleanBody,
+    createdAt: nowMs,
+    scheduledFor: parsedScheduled,
+    sentAt: isFutureScheduled ? null : nowMs,
+    status: isFutureScheduled ? 'pending' : 'sent',
+  };
+}
+
+/**
+ * Normaliza la lista de mensajes informativos del Administrador.
+ * Si algún mensaje programado (`status === 'pending'`) ya alcanzó su fecha y hora (`scheduledFor <= nowMs`),
+ * pasa automáticamente a `status: 'sent'` con `sentAt: scheduledFor` para que aparezca a todos los usuarios.
+ */
+export function normalizeAdminBroadcastMessages(
+  raw?: ReadonlyArray<Partial<AdminBroadcastMessageItem>> | null,
+  nowMs: number = Date.now()
+): AdminBroadcastMessageItem[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+
+  const seenIds = new Set<string>();
+  const normalized: AdminBroadcastMessageItem[] = [];
+
+  for (let i = 0; i < raw.length; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object') continue;
+    const body = typeof item.body === 'string' ? item.body.trim().slice(0, 2500) : '';
+    if (!body) continue;
+
+    const id =
+      typeof item.id === 'string' && item.id.trim().length > 0
+        ? item.id.trim()
+        : `admin-msg-${nowMs}-${i}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    const rawTitle = typeof item.title === 'string' ? item.title.trim() : '';
+    const title = rawTitle.length > 0 ? rawTitle.slice(0, 160) : ADMIN_BROADCAST_DEFAULT_TITLE;
+
+    const createdAt =
+      typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) && item.createdAt > 0
+        ? Math.floor(item.createdAt)
+        : nowMs;
+
+    const scheduledFor =
+      typeof item.scheduledFor === 'number' &&
+      Number.isFinite(item.scheduledFor) &&
+      item.scheduledFor > 0
+        ? Math.floor(item.scheduledFor)
+        : null;
+
+    const wasSent =
+      item.status === 'sent' ||
+      (typeof item.sentAt === 'number' && Number.isFinite(item.sentAt) && item.sentAt > 0) ||
+      scheduledFor === null ||
+      scheduledFor <= nowMs;
+
+    const sentAt = wasSent
+      ? typeof item.sentAt === 'number' && Number.isFinite(item.sentAt) && item.sentAt > 0
+        ? Math.floor(item.sentAt)
+        : scheduledFor !== null && scheduledFor <= nowMs
+        ? scheduledFor
+        : createdAt
+      : null;
+
+    normalized.push({
+      id,
+      title,
+      body,
+      createdAt,
+      scheduledFor,
+      sentAt,
+      status: wasSent ? 'sent' : 'pending',
+    });
+  }
+
+  normalized.sort((a, b) => {
+    const timeA = a.sentAt ?? a.scheduledFor ?? a.createdAt;
+    const timeB = b.sentAt ?? b.scheduledFor ?? b.createdAt;
+    return timeB - timeA;
+  });
+
+  if (normalized.length > MAX_ADMIN_BROADCAST_MESSAGES) {
+    return normalized.slice(0, MAX_ADMIN_BROADCAST_MESSAGES);
+  }
+  return normalized;
+}
+
+/**
+ * Procesa los mensajes programados del Admin en cada tick para detectar cuáles acaban de alcanzar
+ * su fecha y hora configurada (`status === 'pending'` y `scheduledFor <= nowMs`) y enviarlos automáticamente.
+ */
+export function processDueAdminBroadcastMessages(
+  messages: ReadonlyArray<Partial<AdminBroadcastMessageItem>> | null | undefined,
+  nowMs: number = Date.now()
+): {
+  messages: AdminBroadcastMessageItem[];
+  newlySentMessages: AdminBroadcastMessageItem[];
+  anyNewlySent: boolean;
+} {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return {
+      messages: [],
+      newlySentMessages: [],
+      anyNewlySent: false,
+    };
+  }
+
+  const newlySentIds = new Set<string>();
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (
+      m &&
+      m.status === 'pending' &&
+      typeof m.scheduledFor === 'number' &&
+      Number.isFinite(m.scheduledFor) &&
+      nowMs >= m.scheduledFor &&
+      typeof m.id === 'string'
+    ) {
+      newlySentIds.add(m.id);
+    }
+  }
+
+  const normalized = normalizeAdminBroadcastMessages(messages, nowMs);
+  const newlySentMessages =
+    newlySentIds.size > 0 ? normalized.filter((m) => newlySentIds.has(m.id)) : [];
+
+  return {
+    messages: normalized,
+    newlySentMessages,
+    anyNewlySent: newlySentMessages.length > 0,
+  };
+}
+
+/**
+ * Devuelve los Mensajes Informativos del Administrador ya enviados (`status === 'sent'`)
+ * que el usuario actual aún no ha cerrado en su ventana dentro del juego, ordenados del más reciente al más antiguo.
+ */
+export function getPendingUnreadAdminBroadcastsForUser(
+  messages: ReadonlyArray<Partial<AdminBroadcastMessageItem>> | null | undefined,
+  dismissedIds: ReadonlySet<string> | ReadonlyArray<string> | null | undefined,
+  nowMs: number = Date.now()
+): AdminBroadcastMessageItem[] {
+  const normalized = normalizeAdminBroadcastMessages(messages, nowMs);
+  const dismissedSet =
+    dismissedIds instanceof Set
+      ? dismissedIds
+      : Array.isArray(dismissedIds)
+      ? new Set(dismissedIds)
+      : new Set<string>();
+
+  return normalized.filter((m) => m.status === 'sent' && !dismissedSet.has(m.id));
+}
+
+// ============================================================================
+// CONFIGURACIÓN EDITABLE DE APARICIONES EN ADMIN (TITANUS, PIRATAS, BLESS, BLESS 2)
+// ============================================================================
+
+export function createDefaultAdminSpecialShipsScheduleConfig(): AdminSpecialShipsScheduleConfig {
+  return {
+    titanus: {
+      appearancesCount: DEFAULT_TITANUS_APPEARANCES_COUNT,
+      intervalMinutes: DEFAULT_TITANUS_INTERVAL_MINUTES,
+      activeDurationMinutes: DEFAULT_TITANUS_ACTIVE_DURATION_MINUTES,
+    },
+    pirates: {
+      appearancesCount: DEFAULT_PIRATES_APPEARANCES_COUNT,
+      intervalMinutes: DEFAULT_PIRATES_INTERVAL_MINUTES,
+      activeDurationMinutes: DEFAULT_PIRATES_ACTIVE_DURATION_MINUTES,
+    },
+    bless: {
+      appearancesCount: DEFAULT_BLESS_APPEARANCES_COUNT,
+      intervalMinutes: DEFAULT_BLESS_INTERVAL_MINUTES,
+      activeDurationMinutes: DEFAULT_BLESS_ACTIVE_DURATION_MINUTES,
+    },
+    bless2: {
+      appearancesCount: DEFAULT_BLESS2_APPEARANCES_COUNT,
+      intervalMinutes: DEFAULT_BLESS2_INTERVAL_MINUTES,
+      activeDurationMinutes: DEFAULT_BLESS2_ACTIVE_DURATION_MINUTES,
+    },
+  };
+}
+
+function normalizeSingleSpecialShipSchedule(
+  raw: Partial<AdminSpecialShipEntitySchedule> | null | undefined,
+  fallback: AdminSpecialShipEntitySchedule,
+  maxAppearances: number = 100
+): AdminSpecialShipEntitySchedule {
+  if (!raw || typeof raw !== 'object') {
+    return { ...fallback };
+  }
+  const parsedCount = Number(raw.appearancesCount);
+  const appearancesCount =
+    Number.isFinite(parsedCount) && parsedCount >= 1
+      ? Math.max(1, Math.min(maxAppearances, Math.floor(parsedCount)))
+      : fallback.appearancesCount;
+
+  const parsedInterval = Number(raw.intervalMinutes);
+  const intervalMinutes =
+    Number.isFinite(parsedInterval) && parsedInterval >= 1
+      ? Math.max(1, Math.min(43200, Math.floor(parsedInterval)))
+      : fallback.intervalMinutes;
+
+  const parsedDuration = Number(raw.activeDurationMinutes);
+  const activeDurationMinutes =
+    Number.isFinite(parsedDuration) && parsedDuration >= 1
+      ? Math.max(1, Math.min(1440, Math.floor(parsedDuration)))
+      : fallback.activeDurationMinutes;
+
+  return {
+    appearancesCount,
+    intervalMinutes,
+    activeDurationMinutes,
+  };
+}
+
+/**
+ * Normaliza la configuración editable en el Admin para las veces que deben aparecer
+ * Titanus, las Naves Piratas, la Nave Bless y la Nave Bless 2, así como cada qué tiempo
+ * aparecen y qué tiempo de duración tienen durante sus apariciones.
+ */
+export function normalizeAdminSpecialShipsScheduleConfig(
+  raw?: Partial<AdminSpecialShipsScheduleConfig> | null
+): AdminSpecialShipsScheduleConfig {
+  const defaults = createDefaultAdminSpecialShipsScheduleConfig();
+  if (!raw || typeof raw !== 'object') {
+    return defaults;
+  }
+  return {
+    titanus: normalizeSingleSpecialShipSchedule(raw.titanus, defaults.titanus, 100),
+    pirates: normalizeSingleSpecialShipSchedule(raw.pirates, defaults.pirates, 100),
+    bless: normalizeSingleSpecialShipSchedule(raw.bless, defaults.bless, 50),
+    bless2: normalizeSingleSpecialShipSchedule(raw.bless2, defaults.bless2, 50),
+  };
+}
+
+let globalAdminSpecialShipsSchedule: AdminSpecialShipsScheduleConfig =
+  createDefaultAdminSpecialShipsScheduleConfig();
+
+export function setGlobalAdminSpecialShipsSchedule(
+  raw?: Partial<AdminSpecialShipsScheduleConfig> | null
+): AdminSpecialShipsScheduleConfig {
+  globalAdminSpecialShipsSchedule = normalizeAdminSpecialShipsScheduleConfig(raw);
+  return {
+    titanus: { ...globalAdminSpecialShipsSchedule.titanus },
+    pirates: { ...globalAdminSpecialShipsSchedule.pirates },
+    bless: { ...globalAdminSpecialShipsSchedule.bless },
+    bless2: { ...globalAdminSpecialShipsSchedule.bless2 },
+  };
+}
+
+export function getGlobalAdminSpecialShipsSchedule(): AdminSpecialShipsScheduleConfig {
+  return {
+    titanus: { ...globalAdminSpecialShipsSchedule.titanus },
+    pirates: { ...globalAdminSpecialShipsSchedule.pirates },
+    bless: { ...globalAdminSpecialShipsSchedule.bless },
+    bless2: { ...globalAdminSpecialShipsSchedule.bless2 },
+  };
+}
+
+export function getEffectiveTitanusAppearancesCount(): number {
+  return Math.max(1, globalAdminSpecialShipsSchedule.titanus.appearancesCount);
+}
+
+export function getEffectiveTitanusIntervalMs(): number {
+  return Math.max(60_000, globalAdminSpecialShipsSchedule.titanus.intervalMinutes * 60 * 1000);
+}
+
+export function getEffectiveTitanusActiveDurationMs(): number {
+  return Math.max(60_000, globalAdminSpecialShipsSchedule.titanus.activeDurationMinutes * 60 * 1000);
+}
+
+export function getEffectivePirateMaxCount(): number {
+  return Math.max(1, globalAdminSpecialShipsSchedule.pirates.appearancesCount);
+}
+
+export function getEffectivePirateIntervalMs(): number {
+  return Math.max(60_000, globalAdminSpecialShipsSchedule.pirates.intervalMinutes * 60 * 1000);
+}
+
+export function getEffectivePirateActiveDurationMs(): number {
+  return Math.max(60_000, globalAdminSpecialShipsSchedule.pirates.activeDurationMinutes * 60 * 1000);
+}
+
+export function getEffectiveBlessFleetCount(): number {
+  return Math.max(1, globalAdminSpecialShipsSchedule.bless.appearancesCount);
+}
+
+export function getEffectiveBlessIntervalMs(): number {
+  return Math.max(60_000, globalAdminSpecialShipsSchedule.bless.intervalMinutes * 60 * 1000);
+}
+
+export function getEffectiveBlessActiveDurationMs(): number {
+  return Math.max(60_000, globalAdminSpecialShipsSchedule.bless.activeDurationMinutes * 60 * 1000);
+}
+
+export function getEffectiveBlessStopWaitDurationMs(): number {
+  const activeMinutes = globalAdminSpecialShipsSchedule.bless.activeDurationMinutes;
+  if (activeMinutes === DEFAULT_BLESS_ACTIVE_DURATION_MINUTES) {
+    return BLESS_STOP_WAIT_DURATION_MS;
+  }
+  const scale = activeMinutes / DEFAULT_BLESS_ACTIVE_DURATION_MINUTES;
+  return Math.max(10_000, Math.round(BLESS_STOP_WAIT_DURATION_MS * scale));
+}
+
+export function getEffectiveBlessTravelBetweenStopsMs(): number {
+  const activeMinutes = globalAdminSpecialShipsSchedule.bless.activeDurationMinutes;
+  if (activeMinutes === DEFAULT_BLESS_ACTIVE_DURATION_MINUTES) {
+    return BLESS_TRAVEL_BETWEEN_STOPS_MS;
+  }
+  const scale = activeMinutes / DEFAULT_BLESS_ACTIVE_DURATION_MINUTES;
+  return Math.max(15_000, Math.round(BLESS_TRAVEL_BETWEEN_STOPS_MS * scale));
+}
+
+export function getEffectiveBless2AppearancesCount(): number {
+  return Math.max(1, globalAdminSpecialShipsSchedule.bless2.appearancesCount);
+}
+
+export function getEffectiveBless2IntervalMs(): number {
+  return Math.max(60_000, globalAdminSpecialShipsSchedule.bless2.intervalMinutes * 60 * 1000);
+}
+
+export function getEffectiveBless2ActiveDurationMs(): number {
+  return Math.max(60_000, globalAdminSpecialShipsSchedule.bless2.activeDurationMinutes * 60 * 1000);
+}
+
+export function getBless2CooldownForNextAppearanceMs(nextAppearanceIndex: number = 0): number {
+  const count = getEffectiveBless2AppearancesCount();
+  const intervalMs = getEffectiveBless2IntervalMs();
+  if (count <= 1) {
+    return intervalMs;
+  }
+  const normalized = ((Math.floor(nextAppearanceIndex || 0) % count) + count) % count;
+  return normalized === 0
+    ? intervalMs
+    : Math.min(BLESS_SUBSEQUENT_UNIT_COOLDOWN_MS, intervalMs);
+}
+

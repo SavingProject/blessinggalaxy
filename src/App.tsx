@@ -91,9 +91,16 @@ import {
   processArregloDisparosFluidCombatBatch,
   isRealtimeCombatWebSocketAction,
   setGlobalAdminShipCapacityLimits,
+  setGlobalAdminSpecialShipsSchedule,
+  normalizeAdminSpecialShipsScheduleConfig,
   getAccessCountdownStatus,
   normalizeAdminAccessCountdownConfig,
   normalizeSpaceBgWeightReductionPercent,
+  ADMIN_BROADCAST_DEFAULT_TITLE,
+  AdminBroadcastMessageItem,
+  getPendingUnreadAdminBroadcastsForUser,
+  normalizeAdminBroadcastMessages,
+  processDueAdminBroadcastMessages,
 } from './game/rules';
 import { getSharedWebsocket3Coordinator } from './game/websocket3Workers';
 import {
@@ -162,6 +169,36 @@ export default function App() {
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [audioVolume, setAudioVolume] = useState<number>(150); // Por defecto en el máximo (+50% = 150%)
   const [countdownTickNowMs, setCountdownTickNowMs] = useState<number>(() => Date.now());
+  const [dismissedAdminBroadcastIds, setDismissedAdminBroadcastIds] = useState<string[]>(() => {
+    try {
+      const raw =
+        sessionStorage.getItem('bless_galaxy_dismissed_admin_broadcasts_v1') ||
+        localStorage.getItem('bless_galaxy_dismissed_admin_broadcasts_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((id): id is string => typeof id === 'string');
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [];
+  });
+  const handleDismissAdminBroadcastMessage = useCallback((messageId: string) => {
+    setDismissedAdminBroadcastIds((prev) => {
+      if (prev.includes(messageId)) return prev;
+      const next = [...prev, messageId];
+      try {
+        const serialized = JSON.stringify(next.slice(-100));
+        sessionStorage.setItem('bless_galaxy_dismissed_admin_broadcasts_v1', serialized);
+        localStorage.setItem('bless_galaxy_dismissed_admin_broadcasts_v1', serialized);
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
   const [isMusicMuted, setIsMusicMuted] = useState<boolean>(false);
   const [musicVolume, setMusicVolume] = useState<number>(100);
   const [musicTrackIndex, setMusicTrackIndex] = useState<number>(0);
@@ -619,10 +656,12 @@ export default function App() {
           accessCountdown?: GalaxyWorldState['accessCountdown'];
           graphicOptimizationEnabled?: GalaxyWorldState['graphicOptimizationEnabled'];
           spaceBgWeightReductionPercent?: GalaxyWorldState['spaceBgWeightReductionPercent'];
+          adminBroadcastMessages?: GalaxyWorldState['adminBroadcastMessages'];
           ramServerOnlyModeEnabled?: GalaxyWorldState['ramServerOnlyModeEnabled'];
           externalWalletEnabled?: GalaxyWorldState['externalWalletEnabled'];
           zoneActivationOverrides?: GalaxyWorldState['zoneActivationOverrides'];
           gameplayPricing?: GalaxyWorldState['gameplayPricing'];
+          specialShipsSchedule?: GalaxyWorldState['specialShipsSchedule'];
           clans?: GalaxyWorldState['clans'];
           ships?: GalaxyWorldState['ships'];
           changedShips?: Array<Partial<ShipInstance> & { id: string }>;
@@ -715,6 +754,9 @@ export default function App() {
         const prevWorld = worldRef.current;
         worldRef.current = msg.world;
         setGlobalAdminShipCapacityLimits(msg.world.gameplayPricing?.shipCapacityLimits);
+        if (msg.world.specialShipsSchedule) {
+          setGlobalAdminSpecialShipsSchedule(msg.world.specialShipsSchedule);
+        }
         const ws3Coord = getSharedWebsocket3Coordinator();
         if (msg.world.websocket3Enabled) {
           ws3Coord.start();
@@ -884,8 +926,14 @@ export default function App() {
             typeof d.spaceBgWeightReductionPercent === 'number'
               ? normalizeSpaceBgWeightReductionPercent(d.spaceBgWeightReductionPercent)
               : cur.spaceBgWeightReductionPercent,
+          adminBroadcastMessages: Array.isArray(d.adminBroadcastMessages)
+            ? normalizeAdminBroadcastMessages(d.adminBroadcastMessages)
+            : cur.adminBroadcastMessages,
           zoneActivationOverrides: d.zoneActivationOverrides ?? cur.zoneActivationOverrides,
           gameplayPricing: d.gameplayPricing ?? cur.gameplayPricing,
+          specialShipsSchedule: d.specialShipsSchedule
+            ? normalizeAdminSpecialShipsScheduleConfig(d.specialShipsSchedule)
+            : cur.specialShipsSchedule,
           clans: Array.isArray(d.clans) ? d.clans : cur.clans,
           ships: updatedShips,
           recentCombatFX: mergedCombatFX,
@@ -911,6 +959,9 @@ export default function App() {
 
         if (d.gameplayPricing) {
           setGlobalAdminShipCapacityLimits(d.gameplayPricing.shipCapacityLimits);
+        }
+        if (d.specialShipsSchedule) {
+          setGlobalAdminSpecialShipsSchedule(d.specialShipsSchedule);
         }
         const ws3Coord = getSharedWebsocket3Coordinator();
         if (nextWorld.websocket3Enabled) {
@@ -950,7 +1001,10 @@ export default function App() {
           (typeof d.spaceBgWeightReductionPercent === 'number' &&
             d.spaceBgWeightReductionPercent !== cur.spaceBgWeightReductionPercent) ||
           (d.accessCountdown !== undefined &&
-            JSON.stringify(d.accessCountdown) !== JSON.stringify(cur.accessCountdown));
+            JSON.stringify(d.accessCountdown) !== JSON.stringify(cur.accessCountdown)) ||
+          (Array.isArray(d.adminBroadcastMessages) &&
+            JSON.stringify(d.adminBroadcastMessages) !==
+              JSON.stringify(cur.adminBroadcastMessages));
         // Separación estricta entre comunicación, simulación y renderizado React:
         // Si el paquete delta únicamente mueve coordenadas de naves, evitamos re-renderizar el árbol React.
         if (
@@ -3199,6 +3253,31 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [world.accessCountdown?.enabled, world.accessCountdown?.endsAt]);
 
+  // Reloj de verificación de Mensajes Informativos del Administrador programados por fecha y hora:
+  // cuando llega el tiempo definido de cualquier mensaje programado, pasa a estado 'sent' y aparece inmediatamente en la ventana dentro del juego.
+  useEffect(() => {
+    const list = world.adminBroadcastMessages;
+    if (!Array.isArray(list) || !list.some((m) => m.status === 'pending')) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      const curList = worldRef.current?.adminBroadcastMessages || list;
+      const dueRes = processDueAdminBroadcastMessages(curList, now);
+      if (dueRes.anyNewlySent) {
+        if (worldRef.current) {
+          worldRef.current = {
+            ...worldRef.current,
+            adminBroadcastMessages: dueRes.messages,
+          };
+        }
+        setWorld((prev) => ({
+          ...prev,
+          adminBroadcastMessages: dueRes.messages,
+        }));
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [world.adminBroadcastMessages]);
+
   if (isAdminPath && adminObservingZoneId === null) {
     return (
       <AdminDashboardPage
@@ -3272,6 +3351,22 @@ export default function App() {
               className="rounded-2xl border border-sky-500/30 bg-sky-950/25 p-4 text-sm sm:text-base font-bold text-slate-100 leading-relaxed whitespace-pre-wrap"
             >
               {activeAccessCountdownStatus.messageText}
+            </div>
+
+            <div className="pt-1">
+              <button
+                type="button"
+                data-testid="access-countdown-open-guide-btn"
+                onClick={() => setIsEncyclopediaOpen(true)}
+                className="inline-flex items-center justify-center gap-2.5 px-6 py-3 rounded-2xl bg-gradient-to-b from-amber-400 via-amber-500 to-amber-600 hover:from-amber-300 hover:to-amber-500 text-slate-950 font-extrabold text-sm border-t-2 border-t-white/80 border-b-[4px] border-b-amber-900 shadow-[0_10px_25px_rgba(245,158,11,0.4)] transition-all cursor-pointer"
+              >
+                <span className="text-base">📘</span>
+                <span>
+                  {lang === 'en'
+                    ? 'View Game Information / Official Guide'
+                    : 'Ver Información / Guía del Juego'}
+                </span>
+              </button>
             </div>
 
             <p className="text-xs text-slate-400">
@@ -7033,6 +7128,120 @@ export default function App() {
         lang={lang}
         onChangeLang={setLang}
       />
+
+      {/* VENTANA DENTRO DEL JUEGO: MENSAJE INFORMATIVO DEL ADMINISTRADOR (Tiempo Real y Programado por Fecha/Hora) */}
+      {(() => {
+        const unreadBroadcasts: AdminBroadcastMessageItem[] =
+          getPendingUnreadAdminBroadcastsForUser(
+            world.adminBroadcastMessages,
+            dismissedAdminBroadcastIds
+          );
+        const activeBroadcast = unreadBroadcasts[0] || null;
+        if (!activeBroadcast) return null;
+        const displayTimestamp =
+          activeBroadcast.sentAt || activeBroadcast.scheduledFor || activeBroadcast.createdAt;
+        const formattedDateTime = new Date(displayTimestamp).toLocaleString('es-ES', {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        });
+
+        return (
+          <div
+            data-testid="admin-informative-message-overlay"
+            className="fixed inset-0 z-[9500] flex items-center justify-center bg-black/75 backdrop-blur-md p-4 select-text"
+          >
+            <div
+              data-testid="admin-informative-message-window"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="admin-informative-message-title"
+              className="w-full max-w-lg rounded-2xl border-2 border-sky-400/70 bg-gradient-to-b from-slate-900 via-slate-950 to-[#060b19] shadow-[0_0_60px_rgba(56,189,248,0.35)] overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+            >
+              {/* Encabezado Oficial */}
+              <div className="bg-gradient-to-r from-sky-950/90 via-slate-900 to-indigo-950/90 border-b border-sky-500/40 px-5 py-4 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="h-10 w-10 rounded-xl bg-sky-500/20 border border-sky-400/60 flex items-center justify-center text-sky-300 shadow-inner shrink-0">
+                    <svg
+                      className="w-5 h-5"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                      <line x1="12" y1="8" x2="12" y2="12" />
+                      <line x1="12" y1="16" x2="12.01" y2="16" />
+                    </svg>
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="inline-block h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+                      <span className="text-[10px] font-extrabold uppercase tracking-widest text-sky-300">
+                        Comunicado Oficial · Bless Galaxy
+                      </span>
+                    </div>
+                    <h2
+                      id="admin-informative-message-title"
+                      data-testid="admin-informative-message-title"
+                      className="text-base sm:text-lg font-black tracking-wide text-white"
+                    >
+                      {ADMIN_BROADCAST_DEFAULT_TITLE}
+                    </h2>
+                  </div>
+                </div>
+
+                {unreadBroadcasts.length > 1 && (
+                  <span
+                    data-testid="admin-informative-message-queue-counter"
+                    className="px-2.5 py-1 rounded-full bg-sky-500/20 border border-sky-400/50 text-[11px] font-extrabold text-sky-200 shrink-0"
+                  >
+                    1 de {unreadBroadcasts.length}
+                  </span>
+                )}
+              </div>
+
+              {/* Cuerpo del Mensaje estructurado de manera profesional, entendible y leíble */}
+              <div className="p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 border-b border-slate-800/80 pb-2.5">
+                  <span className="font-semibold text-slate-300">
+                    Remitente: <strong className="text-sky-300">Administración Central</strong>
+                  </span>
+                  <span
+                    data-testid="admin-informative-message-datetime"
+                    className="font-mono text-[11px] text-slate-400"
+                  >
+                    {formattedDateTime}
+                  </span>
+                </div>
+
+                <div
+                  data-testid="admin-informative-message-body"
+                  className="rounded-xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 text-sm sm:text-base text-slate-100 leading-relaxed whitespace-pre-wrap break-words max-h-[55vh] overflow-y-auto shadow-inner font-medium"
+                >
+                  {activeBroadcast.body}
+                </div>
+
+                <div className="flex items-center justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    data-testid="admin-informative-message-close-btn"
+                    onClick={() => handleDismissAdminBroadcastMessage(activeBroadcast.id)}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-sky-300/80 bg-gradient-to-r from-sky-500 to-cyan-500 hover:from-sky-400 hover:to-cyan-400 px-5 py-2.5 text-xs sm:text-sm font-extrabold text-slate-950 shadow-lg transition cursor-pointer"
+                  >
+                    <span>
+                      {unreadBroadcasts.length > 1
+                        ? 'Entendido · Ver Siguiente Mensaje'
+                        : 'Entendido · Cerrar Mensaje'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </main>
   );
 }

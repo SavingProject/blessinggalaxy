@@ -377,7 +377,23 @@ import {
   normalizeAdminAccessCountdownConfig,
   getAccessCountdownStatus,
   normalizeSpaceBgWeightReductionPercent,
+  AdminBroadcastMessageItem,
+  AdminSpecialShipsScheduleConfig,
+  DEFAULT_BLESS2_ACTIVE_DURATION_MINUTES,
+  getBless2CooldownForNextAppearanceMs,
+  getEffectiveBless2ActiveDurationMs,
+  getEffectiveBlessFleetCount,
+  getEffectiveBlessStopWaitDurationMs,
+  getEffectiveBlessTravelBetweenStopsMs,
+  getEffectivePirateActiveDurationMs,
+  getEffectivePirateIntervalMs,
+  getEffectivePirateMaxCount,
+  getEffectiveTitanusActiveDurationMs,
+  normalizeAdminBroadcastMessages,
+  normalizeAdminSpecialShipsScheduleConfig,
+  processDueAdminBroadcastMessages,
   setGlobalAdminShipCapacityLimits,
+  setGlobalAdminSpecialShipsSchedule,
   computeStaggeredAttackCooldownTimestamp,
   processArregloDisparosFluidCombatBatch,
   ANTI_ATOMIC_SHIELD_MAX_USES,
@@ -465,6 +481,7 @@ import {
   getAdminPublicStatus,
   getPublicActiveBlockchainConfig,
   autoDisableExpiredAdminAccessCountdownIfNeeded,
+  processDueAdminBroadcastMessagesInVault,
   loadOrInitEncryptedAdminVault,
   processEmptyPlayersWarningAndAutoPurge,
   setupOrAuthenticateSingleAdmin,
@@ -672,7 +689,21 @@ function getZonePirateSchedule(zoneId: number): PirateSlotSchedule[] {
   if (!Array.isArray(world.pirateScheduleByZone[z])) {
     world.pirateScheduleByZone[z] = createInitialPirateSchedule(world.createdAt || Date.now());
   }
-  return world.pirateScheduleByZone[z];
+  const desiredCount = getEffectivePirateMaxCount();
+  const current = world.pirateScheduleByZone[z];
+  if (current.length < desiredCount) {
+    const now = Date.now();
+    for (let slotIndex = current.length; slotIndex < desiredCount; slotIndex++) {
+      current.push({
+        slotIndex,
+        pirateName: PIRATE_SHIP_NAMES[slotIndex] || `Corsario Pirata ${slotIndex + 1}`,
+        nextSpawnAt: now + (slotIndex - current.length + 1) * 60_000,
+        activeShipId: null,
+        nextSpawnLevel: PIRATE_MIN_LEVEL,
+      });
+    }
+  }
+  return current;
 }
 
 function getZoneBlessState(zoneId: number): BlessWorldState {
@@ -1464,6 +1495,14 @@ function migrateAndNormalizeWorld(parsed: GalaxyWorldState): GalaxyWorldState {
   parsed.spaceBgWeightReductionPercent = normalizeSpaceBgWeightReductionPercent(
     activeAdminCfg.spaceBgWeightReductionPercent
   );
+  parsed.adminBroadcastMessages = normalizeAdminBroadcastMessages(
+    activeAdminCfg.adminBroadcastMessages,
+    loadNow
+  );
+  parsed.specialShipsSchedule = normalizeAdminSpecialShipsScheduleConfig(
+    activeAdminCfg.specialShipsSchedule
+  );
+  setGlobalAdminSpecialShipsSchedule(parsed.specialShipsSchedule);
   setGlobalAdminShipCapacityLimits(activeAdminCfg.gameplayPricing?.shipCapacityLimits);
   parsed.clans = reconcileClansAndSyncAlliances({
     clans: Array.isArray(parsed.clans) ? parsed.clans : [],
@@ -1551,6 +1590,13 @@ function loadOrCreateWorld(): GalaxyWorldState {
       normalized.spaceBgWeightReductionPercent = normalizeSpaceBgWeightReductionPercent(
         activeCfg.spaceBgWeightReductionPercent
       );
+      normalized.adminBroadcastMessages = normalizeAdminBroadcastMessages(
+        activeCfg.adminBroadcastMessages
+      );
+      normalized.specialShipsSchedule = normalizeAdminSpecialShipsScheduleConfig(
+        activeCfg.specialShipsSchedule
+      );
+      setGlobalAdminSpecialShipsSchedule(normalized.specialShipsSchedule);
       setGlobalAdminShipCapacityLimits(normalized.gameplayPricing?.shipCapacityLimits);
       normalized.clans = reconcileClansAndSyncAlliances({
         clans: Array.isArray(normalized.clans) ? normalized.clans : [],
@@ -1619,6 +1665,13 @@ function loadOrCreateWorld(): GalaxyWorldState {
   fresh.spaceBgWeightReductionPercent = normalizeSpaceBgWeightReductionPercent(
     activeCfg.spaceBgWeightReductionPercent
   );
+  fresh.adminBroadcastMessages = normalizeAdminBroadcastMessages(
+    activeCfg.adminBroadcastMessages
+  );
+  fresh.specialShipsSchedule = normalizeAdminSpecialShipsScheduleConfig(
+    activeCfg.specialShipsSchedule
+  );
+  setGlobalAdminSpecialShipsSchedule(fresh.specialShipsSchedule);
   setGlobalAdminShipCapacityLimits(fresh.gameplayPricing?.shipCapacityLimits);
   fresh.clans = reconcileClansAndSyncAlliances({
     clans: Array.isArray(fresh.clans) ? fresh.clans : [],
@@ -3401,12 +3454,22 @@ function simulateWorldTick(dtSec: number): void {
   for (let z = 1; z <= GALAXY_ZONE_COUNT; z++) {
     const zoneBases = basesByZone.get(z) || [];
     const zonePirateSchedule = getZonePirateSchedule(z);
+    const maxPirateCount = getEffectivePirateMaxCount();
+    const pirateIntervalMs = getEffectivePirateIntervalMs();
     for (const slot of zonePirateSchedule) {
       if (typeof slot.nextSpawnLevel !== 'number' || !Number.isFinite(slot.nextSpawnLevel)) {
         slot.nextSpawnLevel = PIRATE_MIN_LEVEL;
       }
-      if (!slot.activeShipId && slot.nextSpawnAt > now + PIRATE_RESPAWN_COOLDOWN_MS) {
-        slot.nextSpawnAt = now + PIRATE_RESPAWN_COOLDOWN_MS;
+      if (slot.slotIndex >= maxPirateCount) {
+        if (slot.activeShipId) {
+          world.ships = world.ships.filter((s) => s.id !== slot.activeShipId);
+          slot.activeShipId = null;
+          worldDirty = true;
+        }
+        continue;
+      }
+      if (!slot.activeShipId && slot.nextSpawnAt > now + pirateIntervalMs) {
+        slot.nextSpawnAt = now + pirateIntervalMs;
         worldDirty = true;
       }
       if (slot.activeShipId) {
@@ -3696,6 +3759,11 @@ function simulateWorldTick(dtSec: number): void {
     if (bState.phase === 'cooldown') {
       world.ships = world.ships.filter((s) => !(s.isBlessCarrier && getShipZoneId(s) === z));
       bState.couriers = bState.couriers.filter((c) => c.phase === 'outbound');
+      const expectedBlessDelay = getBlessCooldownForNextUnitMs(bState.currentUnitIndex);
+      if (bState.nextSpawnAt > now + expectedBlessDelay) {
+        bState.nextSpawnAt = now + expectedBlessDelay;
+        worldDirty = true;
+      }
       if (now >= bState.nextSpawnAt) {
         const spawnPos = findRandomBlessSpawnPosition(
           zoneBases,
@@ -3718,7 +3786,7 @@ function simulateWorldTick(dtSec: number): void {
         bState.activeShipId = blessShip.id;
         bState.currentStop = 1;
         bState.phaseStartedAt = now;
-        bState.phaseEndsAt = now + BLESS_STOP_WAIT_DURATION_MS;
+        bState.phaseEndsAt = now + getEffectiveBlessStopWaitDurationMs();
         bState.alertedPlayerIds = [];
         bState.inRangeRevealedPlayerIds = [];
         bState.exchangesByPlayer = {};
@@ -3770,7 +3838,7 @@ function simulateWorldTick(dtSec: number): void {
           activeBlessShip.blessPhase = 'stopped';
           activeBlessShip.blessCurrentStop = bState.currentStop;
           activeBlessShip.blessPhaseStartedAt = bState.phaseStartedAt ?? now;
-          activeBlessShip.blessPhaseEndsAt = bState.phaseEndsAt ?? now + BLESS_STOP_WAIT_DURATION_MS;
+          activeBlessShip.blessPhaseEndsAt = bState.phaseEndsAt ?? now + getEffectiveBlessStopWaitDurationMs();
 
           emitBlessProximityAlertsForRange(
             activeBlessShip.x,
@@ -3796,7 +3864,7 @@ function simulateWorldTick(dtSec: number): void {
               );
               bState.phase = 'traveling';
               bState.phaseStartedAt = now;
-              bState.phaseEndsAt = now + BLESS_TRAVEL_BETWEEN_STOPS_MS;
+              bState.phaseEndsAt = now + getEffectiveBlessTravelBetweenStopsMs();
               activeBlessShip.blessPhase = 'traveling';
               activeBlessShip.blessPhaseStartedAt = now;
               activeBlessShip.blessPhaseEndsAt = bState.phaseEndsAt;
@@ -3842,7 +3910,7 @@ function simulateWorldTick(dtSec: number): void {
             bState.currentStop = Math.min(BLESS_TOTAL_STOPS, bState.currentStop + 1);
             bState.phase = 'stopped';
             bState.phaseStartedAt = now;
-            bState.phaseEndsAt = now + BLESS_STOP_WAIT_DURATION_MS;
+            bState.phaseEndsAt = now + getEffectiveBlessStopWaitDurationMs();
             activeBlessShip.vx = 0;
             activeBlessShip.vy = 0;
             activeBlessShip.speed = 0;
@@ -3877,7 +3945,8 @@ function simulateWorldTick(dtSec: number): void {
               (s) => s.id !== activeBlessShip.id && !(s.isBlessCarrier && getShipZoneId(s) === z)
             );
             bState.couriers = bState.couriers.filter((c) => c.phase === 'outbound');
-            const nextUnit = (bState.currentUnitIndex + 1) % BLESS_FLEET_COUNT;
+            const fleetCount = getEffectiveBlessFleetCount();
+            const nextUnit = (bState.currentUnitIndex + 1) % fleetCount;
             if (nextUnit === 0) {
               bState.recentCycleSpawnPoints = [];
               bState.cycleCount = (bState.cycleCount || 0) + 1;
@@ -3918,6 +3987,11 @@ function simulateWorldTick(dtSec: number): void {
     }
 
     if (b2State.phase === 'cooldown') {
+      const expectedBless2Delay = getBless2CooldownForNextAppearanceMs(b2State.cycleCount || 0);
+      if (b2State.nextSpawnAt > now + expectedBless2Delay) {
+        b2State.nextSpawnAt = now + expectedBless2Delay;
+        worldDirty = true;
+      }
       if (now >= b2State.nextSpawnAt) {
         world.ships = world.ships.filter((s) => !(s.isBless2Carrier && getShipZoneId(s) === z));
         const spawnPos = findRandomBlessSpawnPosition(zoneBases);
@@ -4070,7 +4144,7 @@ function simulateWorldTick(dtSec: number): void {
         b2State.phase = 'cooldown';
         b2State.activeShipId = null;
         b2State.couriers = [];
-        b2State.nextSpawnAt = now + BLESS2_SPAWN_INTERVAL_MS;
+        b2State.nextSpawnAt = now + getBless2CooldownForNextAppearanceMs(b2State.cycleCount || 0);
         worldDirty = true;
       } else {
         activeBless2Ship.vx = 0;
@@ -4152,8 +4226,14 @@ function simulateWorldTick(dtSec: number): void {
 
         b2State.couriers = remainingCouriers;
 
-        const minPresenceElapsed = now - (b2State.spawnedAt || now) >= 3500;
-        if (b2State.couriers.length === 0 && minPresenceElapsed) {
+        const customBless2DurationMs = getEffectiveBless2ActiveDurationMs();
+        const defaultBless2DurationMs = DEFAULT_BLESS2_ACTIVE_DURATION_MINUTES * 60 * 1000;
+        const requiredPresenceMs =
+          customBless2DurationMs !== defaultBless2DurationMs ? customBless2DurationMs : 3500;
+        const elapsedPresenceMs = now - (b2State.spawnedAt || now);
+        const minPresenceElapsed = elapsedPresenceMs >= requiredPresenceMs;
+        const maxDurationReached = elapsedPresenceMs >= customBless2DurationMs;
+        if ((b2State.couriers.length === 0 && minPresenceElapsed) || maxDurationReached) {
           pushCombatFX({
             type: 'bless2_vanish_flash',
             fromX: activeBless2Ship.x,
@@ -4174,7 +4254,7 @@ function simulateWorldTick(dtSec: number): void {
           b2State.phase = 'cooldown';
           b2State.activeShipId = null;
           b2State.spawnedAt = null;
-          b2State.nextSpawnAt = now + BLESS2_SPAWN_INTERVAL_MS;
+          b2State.nextSpawnAt = now + getBless2CooldownForNextAppearanceMs(b2State.cycleCount || 0);
           b2State.couriers = [];
           worldDirty = true;
         }
@@ -4764,7 +4844,7 @@ function simulateWorldTick(dtSec: number): void {
 
       if (
         ship.titanusPhase === 'roaming' &&
-        now - ship.titanusSpawnedAt >= TITANUS_ACTIVE_DURATION_MS
+        now - ship.titanusSpawnedAt >= getEffectiveTitanusActiveDurationMs()
       ) {
         ship.titanusPhase = 'timeout_fleeing';
         ship.titanusTimeoutFleeStartedAt = now;
@@ -5414,7 +5494,14 @@ function simulateWorldTick(dtSec: number): void {
         ship.targetBaseId = null;
       }
 
-      if (ship.pirateBasesRobbed >= PIRATE_MAX_BASES_ROBBED) {
+      if (!ship.pirateSpawnedAt) {
+        ship.pirateSpawnedAt = now;
+      }
+      const pirateActiveElapsedMs = Math.max(0, now - ship.pirateSpawnedAt);
+      if (
+        ship.pirateBasesRobbed >= PIRATE_MAX_BASES_ROBBED ||
+        pirateActiveElapsedMs >= getEffectivePirateActiveDurationMs()
+      ) {
         disappearedPirateIds.add(ship.id);
         const slot = zonePirateSchedule.find(
           (sl) => sl.slotIndex === ship.pirateSlotIndex || sl.activeShipId === ship.id
@@ -8907,6 +8994,11 @@ async function startServer() {
       spaceBgWeightReductionPercent: normalizeSpaceBgWeightReductionPercent(
         world.spaceBgWeightReductionPercent
       ),
+      adminBroadcastMessages: normalizeAdminBroadcastMessages(
+        world.adminBroadcastMessages,
+        nowMs
+      ),
+      specialShipsSchedule: normalizeAdminSpecialShipsScheduleConfig(world.specialShipsSchedule),
       clans: (world.clans || []).filter((c) => normalizeZoneId(c.zoneId, 1) === z),
       zoneSummaries: getCachedZoneSummaries(nowMs, false),
       universalRankings: getCachedUniversalRankings(nowMs, false),
@@ -9388,6 +9480,13 @@ async function startServer() {
             spaceBgWeightReductionPercent: normalizeSpaceBgWeightReductionPercent(
               world.spaceBgWeightReductionPercent
             ),
+            adminBroadcastMessages: normalizeAdminBroadcastMessages(
+              world.adminBroadcastMessages,
+              nowMs
+            ),
+            specialShipsSchedule: normalizeAdminSpecialShipsScheduleConfig(
+              world.specialShipsSchedule
+            ),
             zoneActivationOverrides: normalizeAdminZoneActivationOverrides(
               world.zoneActivationOverrides
             ),
@@ -9410,6 +9509,19 @@ async function startServer() {
       if (countdownSt.autoExpired) {
         const autoRes = autoDisableExpiredAdminAccessCountdownIfNeeded(DATA_DIR, now);
         world.accessCountdown = autoRes.accessCountdown;
+        immediateActionSync = true;
+        saveWorldToDisk(world);
+      }
+    }
+    // Si hay mensajes informativos del Administrador programados cuya fecha y hora ya se cumplió, enviarlos automáticamente a todos los usuarios
+    if (
+      Array.isArray(world.adminBroadcastMessages) &&
+      world.adminBroadcastMessages.some((m) => m.status === 'pending')
+    ) {
+      const dueCheck = processDueAdminBroadcastMessages(world.adminBroadcastMessages, now);
+      if (dueCheck.anyNewlySent) {
+        const vaultProcessed = processDueAdminBroadcastMessagesInVault(DATA_DIR, now);
+        world.adminBroadcastMessages = vaultProcessed.adminBroadcastMessages;
         immediateActionSync = true;
         saveWorldToDisk(world);
       }
@@ -10965,6 +11077,10 @@ async function startServer() {
         accessCountdown,
         graphicOptimizationEnabled,
         spaceBgWeightReductionPercent,
+        addAdminBroadcastMessage,
+        deleteAdminBroadcastMessageId,
+        adminBroadcastMessages,
+        specialShipsSchedule,
         zoneActivationOverrides,
         setZoneActivationOverride,
         gameplayPricing,
@@ -11023,6 +11139,21 @@ async function startServer() {
         spaceBgWeightReductionPercent:
           typeof spaceBgWeightReductionPercent !== 'undefined'
             ? Number(spaceBgWeightReductionPercent)
+            : undefined,
+        addAdminBroadcastMessage:
+          addAdminBroadcastMessage && typeof addAdminBroadcastMessage === 'object'
+            ? addAdminBroadcastMessage
+            : undefined,
+        deleteAdminBroadcastMessageId:
+          typeof deleteAdminBroadcastMessageId === 'string'
+            ? deleteAdminBroadcastMessageId
+            : undefined,
+        adminBroadcastMessages: Array.isArray(adminBroadcastMessages)
+          ? (adminBroadcastMessages as AdminBroadcastMessageItem[])
+          : undefined,
+        specialShipsSchedule:
+          specialShipsSchedule && typeof specialShipsSchedule === 'object'
+            ? (specialShipsSchedule as Partial<AdminSpecialShipsScheduleConfig>)
             : undefined,
         zoneActivationOverrides:
           zoneActivationOverrides && typeof zoneActivationOverrides === 'object'
@@ -11136,6 +11267,48 @@ async function startServer() {
       const spaceBgReductionChanged =
         world.spaceBgWeightReductionPercent !== nextSpaceBgReductionPercent;
       world.spaceBgWeightReductionPercent = nextSpaceBgReductionPercent;
+      const nextAdminBroadcastMessages = normalizeAdminBroadcastMessages(
+        updated.config?.adminBroadcastMessages
+      );
+      const adminBroadcastChanged =
+        JSON.stringify(world.adminBroadcastMessages || []) !==
+        JSON.stringify(nextAdminBroadcastMessages);
+      world.adminBroadcastMessages = nextAdminBroadcastMessages;
+      const nextSpecialShipsSchedule = normalizeAdminSpecialShipsScheduleConfig(
+        updated.config?.specialShipsSchedule
+      );
+      const specialShipsScheduleChanged =
+        JSON.stringify(world.specialShipsSchedule || null) !==
+        JSON.stringify(nextSpecialShipsSchedule);
+      world.specialShipsSchedule = nextSpecialShipsSchedule;
+      setGlobalAdminSpecialShipsSchedule(nextSpecialShipsSchedule);
+      if (specialShipsScheduleChanged) {
+        const applyNow = Date.now();
+        const nextPirateIntervalMs = getEffectivePirateIntervalMs();
+        for (let z = 1; z <= GALAXY_ZONE_COUNT; z++) {
+          const pSched = getZonePirateSchedule(z);
+          for (const slot of pSched) {
+            if (!slot.activeShipId && slot.nextSpawnAt > applyNow + nextPirateIntervalMs) {
+              slot.nextSpawnAt = applyNow + nextPirateIntervalMs;
+            }
+          }
+          const tSt = getZoneTitanusState(z);
+          if (tSt.phase === 'cooldown') {
+            const delayMs = getTitanusRespawnDelayMs(tSt.cycleId || 0);
+            tSt.nextSphereStartAt =
+              applyNow + Math.max(30_000, delayMs - TITANUS_SPHERE_DURATION_MS);
+          }
+          const bSt = getZoneBlessState(z);
+          if (bSt.phase === 'cooldown') {
+            bSt.nextSpawnAt = applyNow + getBlessCooldownForNextUnitMs(bSt.currentUnitIndex);
+          }
+          const b2St = getZoneBless2State(z);
+          if (b2St.phase === 'cooldown') {
+            b2St.nextSpawnAt =
+              applyNow + getBless2CooldownForNextAppearanceMs(b2St.cycleCount || 0);
+          }
+        }
+      }
       world.zoneActivationOverrides = normalizeAdminZoneActivationOverrides(
         updated.config?.zoneActivationOverrides
       );
@@ -11166,6 +11339,8 @@ async function startServer() {
         accessCountdownChanged ||
         graphicOptimizationChanged ||
         spaceBgReductionChanged ||
+        adminBroadcastChanged ||
+        specialShipsScheduleChanged ||
         typeof zoneActivationOverrides !== 'undefined' ||
         typeof setZoneActivationOverride !== 'undefined' ||
         typeof gameplayPricing !== 'undefined'

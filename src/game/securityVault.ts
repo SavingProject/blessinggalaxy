@@ -3,15 +3,19 @@ import fs from 'fs';
 import path from 'path';
 import { ethers } from 'ethers';
 import {
+  ADMIN_BROADCAST_DEFAULT_TITLE,
   AdminAccessCountdownConfig,
   AdminBlockchainDashboardConfig,
   AdminBlockchainNetworkItem,
+  AdminBroadcastMessageItem,
   AdminExchangeTokenItem,
   AdminGameplayPricingConfig,
   AdminRenderFpsOption,
+  AdminSpecialShipsScheduleConfig,
   BLESSING_CHAIN_ID,
   BLESSING_DEFAULT_RPC_URL,
   BLOCK_TO_WBLESS_SELL_RATE,
+  createAdminBroadcastMessageItem,
   createDefaultAdminAccessCountdownConfig,
   createDefaultAdminBlockchainConfig,
   DEFAULT_ACCESS_COUNTDOWN_DURATION_SEC,
@@ -36,7 +40,18 @@ import {
   DEFAULT_ARREGLO_DISPAROS_ENABLED,
   DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED,
   normalizeAdminAccessCountdownConfig,
+  normalizeAdminBlockchainConfig,
+  normalizeAdminBroadcastMessages,
+  normalizeAdminGameplayPricingConfig,
+  normalizeAdminRenderFps,
+  normalizeAdminSpecialShipsScheduleConfig,
+  normalizeAdminZoneActivationOverrides,
+  normalizePlayerMenuPreferences,
   normalizeSpaceBgWeightReductionPercent,
+  normalizeTestModeBotDifficulty,
+  processDueAdminBroadcastMessages,
+  reconcileClansAndSyncAlliances,
+  setGlobalAdminSpecialShipsSchedule,
   EMPTY_PLAYER_AUTO_DELETE_DAYS,
   ensureValidBaseCrystalNodePosition,
   evaluateEmptyPlayerAutoPurgeStatus,
@@ -46,13 +61,6 @@ import {
   InGameWalletWithdrawAsset,
   isValidAdminRenderFps,
   isValidAssetIconUri,
-  normalizeAdminBlockchainConfig,
-  normalizeAdminGameplayPricingConfig,
-  normalizeAdminRenderFps,
-  normalizeAdminZoneActivationOverrides,
-  normalizePlayerMenuPreferences,
-  normalizeTestModeBotDifficulty,
-  reconcileClansAndSyncAlliances,
   resolveExchangeNetworkAndTokenIcons,
   resolveUserExchangeSelection,
   syncCrystalBridgeWithBaseLevel,
@@ -2970,6 +2978,14 @@ export function updateAdminBlockchainDashboardConfig(params: {
   accessCountdown?: Partial<AdminAccessCountdownConfig> | null;
   graphicOptimizationEnabled?: boolean;
   spaceBgWeightReductionPercent?: number;
+  addAdminBroadcastMessage?: {
+    body: string;
+    title?: string | null;
+    scheduledFor?: number | null;
+  } | null;
+  deleteAdminBroadcastMessageId?: string | null;
+  adminBroadcastMessages?: AdminBroadcastMessageItem[] | null;
+  specialShipsSchedule?: Partial<AdminSpecialShipsScheduleConfig> | null;
 }): {
   ok: boolean;
   config: AdminBlockchainDashboardConfig;
@@ -3645,6 +3661,89 @@ export function updateAdminBlockchainDashboardConfig(params: {
     );
   }
 
+  // Segmento Mensaje Informativo del Administrador (envío en tiempo real o programado por fecha y hora)
+  if (Array.isArray(params.adminBroadcastMessages)) {
+    currentConfig.adminBroadcastMessages = normalizeAdminBroadcastMessages(
+      params.adminBroadcastMessages
+    );
+  } else {
+    currentConfig.adminBroadcastMessages = normalizeAdminBroadcastMessages(
+      currentConfig.adminBroadcastMessages
+    );
+  }
+
+  if (params.addAdminBroadcastMessage && typeof params.addAdminBroadcastMessage === 'object') {
+    const cleanBody = String(params.addAdminBroadcastMessage.body ?? '').trim();
+    if (!cleanBody) {
+      return {
+        ok: false,
+        config: vault.config,
+        error: 'Escribe el contenido del mensaje informativo antes de enviarlo.',
+      };
+    }
+    const cleanTitle =
+      typeof params.addAdminBroadcastMessage.title === 'string' &&
+      params.addAdminBroadcastMessage.title.trim().length > 0
+        ? params.addAdminBroadcastMessage.title.trim()
+        : ADMIN_BROADCAST_DEFAULT_TITLE;
+    const rawScheduledFor = params.addAdminBroadcastMessage.scheduledFor;
+    const scheduledFor =
+      typeof rawScheduledFor === 'number' && Number.isFinite(rawScheduledFor) && rawScheduledFor > 0
+        ? Math.floor(rawScheduledFor)
+        : null;
+    const newItem = createAdminBroadcastMessageItem({
+      body: cleanBody,
+      title: cleanTitle,
+      scheduledFor,
+      nowMs: Date.now(),
+    });
+    if (newItem) {
+      currentConfig.adminBroadcastMessages = normalizeAdminBroadcastMessages([
+        newItem,
+        ...(currentConfig.adminBroadcastMessages || []),
+      ]);
+    }
+  }
+
+  if (
+    typeof params.deleteAdminBroadcastMessageId === 'string' &&
+    params.deleteAdminBroadcastMessageId.trim().length > 0
+  ) {
+    const targetDelId = params.deleteAdminBroadcastMessageId.trim();
+    currentConfig.adminBroadcastMessages = normalizeAdminBroadcastMessages(
+      (currentConfig.adminBroadcastMessages || []).filter((msg) => msg.id !== targetDelId)
+    );
+  }
+
+  if (params.specialShipsSchedule && typeof params.specialShipsSchedule === 'object') {
+    const prevSchedule = normalizeAdminSpecialShipsScheduleConfig(
+      currentConfig.specialShipsSchedule
+    );
+    currentConfig.specialShipsSchedule = normalizeAdminSpecialShipsScheduleConfig({
+      titanus: {
+        ...prevSchedule.titanus,
+        ...(params.specialShipsSchedule.titanus || {}),
+      },
+      pirates: {
+        ...prevSchedule.pirates,
+        ...(params.specialShipsSchedule.pirates || {}),
+      },
+      bless: {
+        ...prevSchedule.bless,
+        ...(params.specialShipsSchedule.bless || {}),
+      },
+      bless2: {
+        ...prevSchedule.bless2,
+        ...(params.specialShipsSchedule.bless2 || {}),
+      },
+    });
+  } else {
+    currentConfig.specialShipsSchedule = normalizeAdminSpecialShipsScheduleConfig(
+      currentConfig.specialShipsSchedule
+    );
+  }
+  setGlobalAdminSpecialShipsSchedule(currentConfig.specialShipsSchedule);
+
   const finalNormalized = normalizeAdminBlockchainConfig(currentConfig);
   finalNormalized.updatedAt = Date.now();
   const saved = saveEncryptedAdminVault(params.dataDir, {
@@ -3688,6 +3787,39 @@ export function autoDisableExpiredAdminAccessCountdownIfNeeded(
   return {
     autoDisabled: false,
     accessCountdown: normalized,
+  };
+}
+
+/**
+ * Procesa los mensajes informativos programados por el Administrador cuya fecha y hora (`scheduledFor`)
+ * ya se cumplió (`nowMs >= scheduledFor`), cambiándolos de `'pending'` a `'sent'` en la bóveda cifrada.
+ */
+export function processDueAdminBroadcastMessagesInVault(
+  dataDir: string,
+  nowMs: number = Date.now()
+): {
+  anyNewlySent: boolean;
+  newlySentMessages: AdminBroadcastMessageItem[];
+  adminBroadcastMessages: AdminBroadcastMessageItem[];
+} {
+  const vault = loadOrInitEncryptedAdminVault(dataDir);
+  const rawMessages = vault.config?.adminBroadcastMessages;
+  const processed = processDueAdminBroadcastMessages(rawMessages, nowMs);
+  if (processed.anyNewlySent) {
+    const updatedCfg = normalizeAdminBlockchainConfig({
+      ...vault.config,
+      adminBroadcastMessages: processed.messages,
+      updatedAt: nowMs,
+    });
+    saveEncryptedAdminVault(dataDir, {
+      ...vault,
+      config: updatedCfg,
+    });
+  }
+  return {
+    anyNewlySent: processed.anyNewlySent,
+    newlySentMessages: processed.newlySentMessages,
+    adminBroadcastMessages: processed.messages,
   };
 }
 
@@ -3741,6 +3873,8 @@ export function getPublicActiveBlockchainConfig(
   accessCountdown: AdminAccessCountdownConfig;
   graphicOptimizationEnabled: boolean;
   spaceBgWeightReductionPercent: number;
+  adminBroadcastMessages: AdminBroadcastMessageItem[];
+  specialShipsSchedule: AdminSpecialShipsScheduleConfig;
   networks: AdminBlockchainNetworkItem[];
   tokens: AdminExchangeTokenItem[];
   enabledNetworks: AdminBlockchainNetworkItem[];
@@ -3751,6 +3885,7 @@ export function getPublicActiveBlockchainConfig(
   updatedAt: number;
 } {
   autoDisableExpiredAdminAccessCountdownIfNeeded(dataDir);
+  processDueAdminBroadcastMessagesInVault(dataDir);
   const vault = loadOrInitEncryptedAdminVault(dataDir);
   const cfg = normalizeAdminBlockchainConfig(vault.config);
   const catalog = getUserSelectableExchangeCatalog(cfg);
@@ -3873,6 +4008,8 @@ export function getPublicActiveBlockchainConfig(
     spaceBgWeightReductionPercent: normalizeSpaceBgWeightReductionPercent(
       cfg.spaceBgWeightReductionPercent
     ),
+    adminBroadcastMessages: normalizeAdminBroadcastMessages(cfg.adminBroadcastMessages),
+    specialShipsSchedule: normalizeAdminSpecialShipsScheduleConfig(cfg.specialShipsSchedule),
     networks: cfg.networks,
     tokens: cfg.tokens,
     enabledNetworks: catalog.enabledNetworks,

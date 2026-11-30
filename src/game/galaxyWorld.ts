@@ -1,12 +1,15 @@
 import {
   AdminAccessCountdownConfig,
+  AdminBroadcastMessageItem,
   AdminGameplayPricingConfig,
   AdminRenderFpsOption,
+  AdminSpecialShipsScheduleConfig,
   AwayModeScheduleConfig,
   BASE_INITIAL_PURCHASE_COST_BLOCKS,
   BASE_SEPARATION_DISTANCE,
   BASES_PER_ZONE,
   createDefaultAdminAccessCountdownConfig,
+  createDefaultAdminSpecialShipsScheduleConfig,
   DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
   DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
   DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
@@ -46,9 +49,13 @@ import {
   GalaxyZoneSummary,
   generateZoneHexBaseCoords,
   getBaseMaxEnergy,
+  getBless2CooldownForNextAppearanceMs,
   getBlessCooldownForNextUnitMs,
   getCrystalMineSpecsForBaseLevel,
   getDefenseStatsForBaseLevel,
+  getEffectiveBlessFleetCount,
+  getEffectiveBlessStopWaitDurationMs,
+  getEffectivePirateMaxCount,
   getInitialPirateSpawnTimestamp,
   getPirateStatsForLevel,
   getShipStatsForLevel,
@@ -258,6 +265,7 @@ export interface ShipInstance {
   pirateConsideredBaseIds?: string[];
   pirateAlertedBaseIds?: string[];
   pirateBoosterActive?: boolean;
+  pirateSpawnedAt?: number;
   lastShortLaserAt?: number;
   // Campos exclusivos de la Super Nave Titanus
   isTitanus?: boolean;
@@ -729,6 +737,10 @@ export interface GalaxyWorldState {
   // Botón para optimización gráfico en el Admin (por defecto false = inactivo; reduce el peso de la imagen de fondo del espacio hasta un 85% menos o porcentaje editable)
   graphicOptimizationEnabled?: boolean;
   spaceBgWeightReductionPercent?: number;
+  // Mensajes informativos enviados o programados por el Administrador desde el segmento Mensaje (/admin)
+  adminBroadcastMessages?: AdminBroadcastMessageItem[];
+  // Configuración editable en Admin de veces que aparecen, cada qué tiempo y tiempo de duración de Titanus, Naves Piratas, Nave Bless y Nave Bless 2
+  specialShipsSchedule?: AdminSpecialShipsScheduleConfig;
 }
 
 const BASE_PREFIXES = [
@@ -894,7 +906,8 @@ export function createShipInstance(params: {
 
 export function createInitialPirateSchedule(worldCreatedAtMs: number): PirateSlotSchedule[] {
   const schedule: PirateSlotSchedule[] = [];
-  for (let slotIndex = 0; slotIndex < PIRATE_MAX_COUNT; slotIndex++) {
+  const totalSlots = getEffectivePirateMaxCount();
+  for (let slotIndex = 0; slotIndex < totalSlots; slotIndex++) {
     schedule.push({
       slotIndex,
       pirateName: PIRATE_SHIP_NAMES[slotIndex] || `Corsario Pirata ${slotIndex + 1}`,
@@ -915,11 +928,13 @@ export function createPirateShipInstance(params: {
   level?: number;
   zoneId?: number;
 }): ShipInstance {
-  const cleanSlot = Math.max(0, Math.min(PIRATE_MAX_COUNT - 1, Math.floor(params.slotIndex)));
+  const maxSlots = Math.max(PIRATE_MAX_COUNT, getEffectivePirateMaxCount());
+  const cleanSlot = Math.max(0, Math.min(maxSlots - 1, Math.floor(params.slotIndex)));
   const pirateName = PIRATE_SHIP_NAMES[cleanSlot] || `Corsario Pirata ${cleanSlot + 1}`;
   const pStats = getPirateStatsForLevel(params.level ?? PIRATE_MIN_LEVEL);
   const zoneId = normalizeZoneId(params.zoneId, getZoneIdForPoint(params.x, params.y));
-  const id = `pirate-ship-z${zoneId}-slot-${cleanSlot + 1}-${params.nowMs ?? Date.now()}`;
+  const now = params.nowMs ?? Date.now();
+  const id = `pirate-ship-z${zoneId}-slot-${cleanSlot + 1}-${now}`;
   return {
     id,
     ownerId: PIRATE_FACTION_OWNER_ID,
@@ -966,6 +981,7 @@ export function createPirateShipInstance(params: {
     pirateConsideredBaseIds: [],
     pirateAlertedBaseIds: [],
     pirateBoosterActive: false,
+    pirateSpawnedAt: now,
     lastShortLaserAt: 0,
   };
 }
@@ -1111,7 +1127,8 @@ export function createBlessCarrierShipInstance(params: {
   zoneId?: number;
 }): ShipInstance {
   const now = params.nowMs ?? Date.now();
-  const cleanUnit = ((Math.floor(params.unitIndex) % 3) + 3) % 3;
+  const fleetCount = getEffectiveBlessFleetCount();
+  const cleanUnit = ((Math.floor(params.unitIndex) % fleetCount) + fleetCount) % fleetCount;
   const zoneId = normalizeZoneId(params.zoneId, getZoneIdForPoint(params.x, params.y));
   const id = `bless-carrier-z${zoneId}-${cleanUnit + 1}-${now}`;
   return {
@@ -1154,7 +1171,7 @@ export function createBlessCarrierShipInstance(params: {
     blessPhase: 'stopped',
     blessCurrentStop: 1,
     blessPhaseStartedAt: now,
-    blessPhaseEndsAt: now + BLESS_STOP_WAIT_DURATION_MS,
+    blessPhaseEndsAt: now + getEffectiveBlessStopWaitDurationMs(),
     blessShieldFlashUntil: 0,
   };
 }
@@ -1167,7 +1184,7 @@ export function createInitialBless2WorldState(
   return {
     phase: 'cooldown',
     cycleCount: 0,
-    nextSpawnAt: worldCreatedAtMs + BLESS2_SPAWN_INTERVAL_MS,
+    nextSpawnAt: worldCreatedAtMs + getBless2CooldownForNextAppearanceMs(0),
     activeShipId: null,
     spawnedAt: null,
     shipX: bounds.centerX,
@@ -1641,5 +1658,7 @@ export function createInitialGalaxyWorld(): GalaxyWorldState {
     accessCountdown: createDefaultAdminAccessCountdownConfig(),
     graphicOptimizationEnabled: DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
     spaceBgWeightReductionPercent: DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT,
+    adminBroadcastMessages: [],
+    specialShipsSchedule: createDefaultAdminSpecialShipsScheduleConfig(),
   };
 }

@@ -887,7 +887,7 @@ export const GameEncyclopediaModal: React.FC<GameEncyclopediaModalProps> = ({
   return (
     <div
       data-testid="game-encyclopedia-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 md:p-6 bg-black/75 backdrop-blur-sm pointer-events-auto select-text"
+      className="fixed inset-0 z-[10050] flex items-center justify-center p-2.5 md:p-6 bg-black/75 backdrop-blur-sm pointer-events-auto select-text"
     >
       <div className="relative w-full max-w-6xl max-h-[94vh] flex flex-col rounded-3xl bg-gradient-to-b from-[#FFFDF9] via-[#F7EFE4] to-[#EADACA] border-t-[3px] border-t-[#FFFFFF] border-x-[2px] border-x-[#C89F72] border-b-[7px] border-b-[#7A4E24] shadow-[0_24px_60px_rgba(0,0,0,0.75)] overflow-hidden">
         {/* ENCABEZADO */}
