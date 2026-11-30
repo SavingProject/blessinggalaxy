@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { ethers } from 'ethers';
 import {
+  AdminAccessCountdownConfig,
   AdminBlockchainDashboardConfig,
   AdminBlockchainNetworkItem,
   AdminExchangeTokenItem,
@@ -11,16 +12,22 @@ import {
   BLESSING_CHAIN_ID,
   BLESSING_DEFAULT_RPC_URL,
   BLOCK_TO_WBLESS_SELL_RATE,
+  createDefaultAdminAccessCountdownConfig,
   createDefaultAdminBlockchainConfig,
+  DEFAULT_ACCESS_COUNTDOWN_DURATION_SEC,
+  DEFAULT_ACCESS_COUNTDOWN_ENABLED,
+  DEFAULT_ACCESS_COUNTDOWN_MESSAGE,
   DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
   DEFAULT_BLESS_NATIVE_TX_FEE,
   DEFAULT_BLESS_TOKEN_TX_FEE,
   DEFAULT_CHAIN_ICON_URLS,
   DEFAULT_EXTERNAL_WALLET_ENABLED,
+  DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
   DEFAULT_MIN_BLOCK_TO_TOKEN_SWAP,
   DEFAULT_MIN_TOKEN_TO_BLOCK_SWAP,
   DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
   DEFAULT_RENDER_2D_MODE_ENABLED,
+  DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT,
   DEFAULT_TEST_MODE_BOT_DIFFICULTY,
   DEFAULT_TEST_MODE_ENABLED,
   DEFAULT_WEBSOCKET2_COMBAT_ENABLED,
@@ -28,6 +35,8 @@ import {
   DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED,
   DEFAULT_ARREGLO_DISPAROS_ENABLED,
   DEFAULT_WS_SHIP_DELTA_ONLY_ENABLED,
+  normalizeAdminAccessCountdownConfig,
+  normalizeSpaceBgWeightReductionPercent,
   EMPTY_PLAYER_AUTO_DELETE_DAYS,
   ensureValidBaseCrystalNodePosition,
   evaluateEmptyPlayerAutoPurgeStatus,
@@ -2958,6 +2967,9 @@ export function updateAdminBlockchainDashboardConfig(params: {
   mobileAdaptiveModeEnabled?: boolean;
   websocket3Enabled?: boolean;
   arregloDisparosEnabled?: boolean;
+  accessCountdown?: Partial<AdminAccessCountdownConfig> | null;
+  graphicOptimizationEnabled?: boolean;
+  spaceBgWeightReductionPercent?: number;
 }): {
   ok: boolean;
   config: AdminBlockchainDashboardConfig;
@@ -3560,6 +3572,79 @@ export function updateAdminBlockchainDashboardConfig(params: {
     currentConfig.arregloDisparosEnabled = DEFAULT_ARREGLO_DISPAROS_ENABLED;
   }
 
+  if (params.accessCountdown && typeof params.accessCountdown === 'object') {
+    const prevCountdown = normalizeAdminAccessCountdownConfig(currentConfig.accessCountdown);
+    const nowMs = Date.now();
+    const nextDurationSec =
+      typeof params.accessCountdown.durationSec === 'number' &&
+      Number.isFinite(params.accessCountdown.durationSec) &&
+      params.accessCountdown.durationSec >= 1
+        ? Math.min(86400 * 30, Math.floor(params.accessCountdown.durationSec))
+        : prevCountdown.durationSec || DEFAULT_ACCESS_COUNTDOWN_DURATION_SEC;
+    const nextMessageText =
+      typeof params.accessCountdown.messageText === 'string' &&
+      params.accessCountdown.messageText.trim().length > 0
+        ? params.accessCountdown.messageText.trim().slice(0, 600)
+        : prevCountdown.messageText || DEFAULT_ACCESS_COUNTDOWN_MESSAGE;
+    const nextEnabled =
+      typeof params.accessCountdown.enabled === 'boolean'
+        ? params.accessCountdown.enabled
+        : prevCountdown.enabled;
+
+    if (nextEnabled) {
+      const explicitStartsAt =
+        typeof params.accessCountdown.startedAt === 'number' &&
+        Number.isFinite(params.accessCountdown.startedAt) &&
+        params.accessCountdown.startedAt > 0
+          ? Math.floor(params.accessCountdown.startedAt)
+          : nowMs;
+      const explicitEndsAt =
+        typeof params.accessCountdown.endsAt === 'number' &&
+        Number.isFinite(params.accessCountdown.endsAt) &&
+        params.accessCountdown.endsAt > explicitStartsAt
+          ? Math.floor(params.accessCountdown.endsAt)
+          : explicitStartsAt + nextDurationSec * 1000;
+      currentConfig.accessCountdown = normalizeAdminAccessCountdownConfig(
+        {
+          enabled: true,
+          durationSec: nextDurationSec,
+          startedAt: explicitStartsAt,
+          endsAt: explicitEndsAt,
+          messageText: nextMessageText,
+        },
+        nowMs
+      );
+    } else {
+      currentConfig.accessCountdown = {
+        enabled: false,
+        durationSec: nextDurationSec,
+        startedAt: null,
+        endsAt: null,
+        messageText: nextMessageText,
+      };
+    }
+  } else {
+    currentConfig.accessCountdown = normalizeAdminAccessCountdownConfig(
+      currentConfig.accessCountdown
+    );
+  }
+
+  if (typeof params.graphicOptimizationEnabled === 'boolean') {
+    currentConfig.graphicOptimizationEnabled = params.graphicOptimizationEnabled;
+  } else if (typeof currentConfig.graphicOptimizationEnabled !== 'boolean') {
+    currentConfig.graphicOptimizationEnabled = DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED;
+  }
+
+  if (typeof params.spaceBgWeightReductionPercent !== 'undefined') {
+    currentConfig.spaceBgWeightReductionPercent = normalizeSpaceBgWeightReductionPercent(
+      params.spaceBgWeightReductionPercent
+    );
+  } else {
+    currentConfig.spaceBgWeightReductionPercent = normalizeSpaceBgWeightReductionPercent(
+      currentConfig.spaceBgWeightReductionPercent
+    );
+  }
+
   const finalNormalized = normalizeAdminBlockchainConfig(currentConfig);
   finalNormalized.updatedAt = Date.now();
   const saved = saveEncryptedAdminVault(params.dataDir, {
@@ -3570,6 +3655,39 @@ export function updateAdminBlockchainDashboardConfig(params: {
   return {
     ok: true,
     config: saved.config,
+  };
+}
+
+/**
+ * Si el Conteo Regresivo de Acceso al Juego estaba activado pero su tiempo ya terminó (`nowMs >= endsAt`),
+ * deshabilita automáticamente `accessCountdown.enabled = false` en la bóveda cifrada del Admin.
+ */
+export function autoDisableExpiredAdminAccessCountdownIfNeeded(
+  dataDir: string,
+  nowMs: number = Date.now()
+): { autoDisabled: boolean; accessCountdown: AdminAccessCountdownConfig } {
+  const vault = loadOrInitEncryptedAdminVault(dataDir);
+  const rawCountdown = vault.config?.accessCountdown;
+  const wasEnabled = Boolean(rawCountdown && rawCountdown.enabled === true);
+  const normalized = normalizeAdminAccessCountdownConfig(rawCountdown, nowMs);
+  if (wasEnabled && !normalized.enabled) {
+    const updatedCfg = normalizeAdminBlockchainConfig({
+      ...vault.config,
+      accessCountdown: normalized,
+      updatedAt: nowMs,
+    });
+    saveEncryptedAdminVault(dataDir, {
+      ...vault,
+      config: updatedCfg,
+    });
+    return {
+      autoDisabled: true,
+      accessCountdown: normalized,
+    };
+  }
+  return {
+    autoDisabled: false,
+    accessCountdown: normalized,
   };
 }
 
@@ -3620,6 +3738,9 @@ export function getPublicActiveBlockchainConfig(
   mobileAdaptiveModeEnabled: boolean;
   websocket3Enabled: boolean;
   arregloDisparosEnabled: boolean;
+  accessCountdown: AdminAccessCountdownConfig;
+  graphicOptimizationEnabled: boolean;
+  spaceBgWeightReductionPercent: number;
   networks: AdminBlockchainNetworkItem[];
   tokens: AdminExchangeTokenItem[];
   enabledNetworks: AdminBlockchainNetworkItem[];
@@ -3629,6 +3750,7 @@ export function getPublicActiveBlockchainConfig(
   selectionError?: string;
   updatedAt: number;
 } {
+  autoDisableExpiredAdminAccessCountdownIfNeeded(dataDir);
   const vault = loadOrInitEncryptedAdminVault(dataDir);
   const cfg = normalizeAdminBlockchainConfig(vault.config);
   const catalog = getUserSelectableExchangeCatalog(cfg);
@@ -3743,6 +3865,14 @@ export function getPublicActiveBlockchainConfig(
       typeof cfg.arregloDisparosEnabled === 'boolean'
         ? cfg.arregloDisparosEnabled
         : DEFAULT_ARREGLO_DISPAROS_ENABLED,
+    accessCountdown: normalizeAdminAccessCountdownConfig(cfg.accessCountdown),
+    graphicOptimizationEnabled:
+      typeof cfg.graphicOptimizationEnabled === 'boolean'
+        ? cfg.graphicOptimizationEnabled
+        : DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
+    spaceBgWeightReductionPercent: normalizeSpaceBgWeightReductionPercent(
+      cfg.spaceBgWeightReductionPercent
+    ),
     networks: cfg.networks,
     tokens: cfg.tokens,
     enabledNetworks: catalog.enabledNetworks,

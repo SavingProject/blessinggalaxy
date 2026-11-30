@@ -91,6 +91,9 @@ import {
   processArregloDisparosFluidCombatBatch,
   isRealtimeCombatWebSocketAction,
   setGlobalAdminShipCapacityLimits,
+  getAccessCountdownStatus,
+  normalizeAdminAccessCountdownConfig,
+  normalizeSpaceBgWeightReductionPercent,
 } from './game/rules';
 import { getSharedWebsocket3Coordinator } from './game/websocket3Workers';
 import {
@@ -158,6 +161,7 @@ export default function App() {
   const [zoomReadout, setZoomReadout] = useState<number>(DEFAULT_ZOOM);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [audioVolume, setAudioVolume] = useState<number>(150); // Por defecto en el máximo (+50% = 150%)
+  const [countdownTickNowMs, setCountdownTickNowMs] = useState<number>(() => Date.now());
   const [isMusicMuted, setIsMusicMuted] = useState<boolean>(false);
   const [musicVolume, setMusicVolume] = useState<number>(100);
   const [musicTrackIndex, setMusicTrackIndex] = useState<number>(0);
@@ -612,6 +616,9 @@ export default function App() {
           mobileAdaptiveModeEnabled?: GalaxyWorldState['mobileAdaptiveModeEnabled'];
           websocket3Enabled?: GalaxyWorldState['websocket3Enabled'];
           arregloDisparosEnabled?: GalaxyWorldState['arregloDisparosEnabled'];
+          accessCountdown?: GalaxyWorldState['accessCountdown'];
+          graphicOptimizationEnabled?: GalaxyWorldState['graphicOptimizationEnabled'];
+          spaceBgWeightReductionPercent?: GalaxyWorldState['spaceBgWeightReductionPercent'];
           ramServerOnlyModeEnabled?: GalaxyWorldState['ramServerOnlyModeEnabled'];
           externalWalletEnabled?: GalaxyWorldState['externalWalletEnabled'];
           zoneActivationOverrides?: GalaxyWorldState['zoneActivationOverrides'];
@@ -866,6 +873,17 @@ export default function App() {
             typeof d.arregloDisparosEnabled === 'boolean'
               ? d.arregloDisparosEnabled
               : cur.arregloDisparosEnabled,
+          accessCountdown: d.accessCountdown
+            ? normalizeAdminAccessCountdownConfig(d.accessCountdown)
+            : cur.accessCountdown,
+          graphicOptimizationEnabled:
+            typeof d.graphicOptimizationEnabled === 'boolean'
+              ? d.graphicOptimizationEnabled
+              : cur.graphicOptimizationEnabled,
+          spaceBgWeightReductionPercent:
+            typeof d.spaceBgWeightReductionPercent === 'number'
+              ? normalizeSpaceBgWeightReductionPercent(d.spaceBgWeightReductionPercent)
+              : cur.spaceBgWeightReductionPercent,
           zoneActivationOverrides: d.zoneActivationOverrides ?? cur.zoneActivationOverrides,
           gameplayPricing: d.gameplayPricing ?? cur.gameplayPricing,
           clans: Array.isArray(d.clans) ? d.clans : cur.clans,
@@ -926,7 +944,13 @@ export default function App() {
           (typeof d.websocket3Enabled === 'boolean' &&
             d.websocket3Enabled !== Boolean(cur.websocket3Enabled)) ||
           (typeof d.arregloDisparosEnabled === 'boolean' &&
-            d.arregloDisparosEnabled !== Boolean(cur.arregloDisparosEnabled));
+            d.arregloDisparosEnabled !== Boolean(cur.arregloDisparosEnabled)) ||
+          (typeof d.graphicOptimizationEnabled === 'boolean' &&
+            d.graphicOptimizationEnabled !== Boolean(cur.graphicOptimizationEnabled)) ||
+          (typeof d.spaceBgWeightReductionPercent === 'number' &&
+            d.spaceBgWeightReductionPercent !== cur.spaceBgWeightReductionPercent) ||
+          (d.accessCountdown !== undefined &&
+            JSON.stringify(d.accessCountdown) !== JSON.stringify(cur.accessCountdown));
         // Separación estricta entre comunicación, simulación y renderizado React:
         // Si el paquete delta únicamente mueve coordenadas de naves, evitamos re-renderizar el árbol React.
         if (
@@ -3138,6 +3162,43 @@ export default function App() {
     typeof window !== 'undefined' &&
     /^\/admin\/?$/i.test(window.location.pathname || '');
 
+  // Reloj en vivo de 250ms mientras el Conteo Regresivo de Acceso al Juego está activo;
+  // cuando termina el tiempo, se deshabilita automáticamente y permite acceder al juego de inmediato.
+  useEffect(() => {
+    if (!world.accessCountdown?.enabled || !world.accessCountdown?.endsAt) return;
+    setCountdownTickNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setCountdownTickNowMs(now);
+      const endsAt = worldRef.current?.accessCountdown?.endsAt;
+      if (endsAt && now >= endsAt) {
+        if (worldRef.current?.accessCountdown) {
+          worldRef.current = {
+            ...worldRef.current,
+            accessCountdown: {
+              ...worldRef.current.accessCountdown,
+              enabled: false,
+              startedAt: null,
+              endsAt: null,
+            },
+          };
+        }
+        setWorld((prev) => ({
+          ...prev,
+          accessCountdown: prev.accessCountdown
+            ? {
+                ...prev.accessCountdown,
+                enabled: false,
+                startedAt: null,
+                endsAt: null,
+              }
+            : prev.accessCountdown,
+        }));
+      }
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [world.accessCountdown?.enabled, world.accessCountdown?.endsAt]);
+
   if (isAdminPath && adminObservingZoneId === null) {
     return (
       <AdminDashboardPage
@@ -3147,6 +3208,11 @@ export default function App() {
       />
     );
   }
+
+  const activeAccessCountdownStatus = getAccessCountdownStatus(
+    world.accessCountdown,
+    countdownTickNowMs
+  );
 
   const mobileAdaptiveState = resolveMobileTabletAdaptiveState({
     adminMobileAdaptiveModeEnabled: Boolean(world.mobileAdaptiveModeEnabled),
@@ -3173,6 +3239,48 @@ export default function App() {
         mobileAdaptiveState.adaptiveLayoutActive ? 'mobile-tablet-adaptive-active' : ''
       }`}
     >
+      {/* Bloqueo de Conteo Regresivo de Acceso al Juego configurado por el Admin (se deshabilita automáticamente al terminar el tiempo) */}
+      {activeAccessCountdownStatus.isBlockingAccess && adminObservingZoneId === null && (
+        <div
+          data-testid="access-countdown-lock-overlay"
+          className="fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-[#040711]/95 backdrop-blur-xl p-6 text-center select-none"
+        >
+          <div className="max-w-xl w-full rounded-3xl border-2 border-rose-500/60 bg-gradient-to-b from-slate-900/95 via-slate-950/98 to-[#040711] p-8 shadow-[0_0_80px_rgba(244,63,94,0.35)] space-y-6">
+            <div className="flex justify-center">
+              <BlessGalaxyTitleLockup />
+            </div>
+
+            <div className="inline-flex items-center gap-2 rounded-full border border-rose-400/50 bg-rose-500/15 px-4 py-1.5 text-xs font-extrabold uppercase tracking-widest text-rose-200">
+              <span className="h-2.5 w-2.5 rounded-full bg-rose-400 animate-ping" />
+              <span>Conteo Regresivo Activo</span>
+            </div>
+
+            <div
+              data-testid="access-countdown-timer-display"
+              className="rounded-2xl border border-rose-500/40 bg-black/60 py-5 px-6 shadow-inner"
+            >
+              <div className="text-[11px] font-bold uppercase tracking-widest text-slate-400 mb-1">
+                Tiempo Restante para Habilitar el Acceso
+              </div>
+              <div className="font-mono text-4xl sm:text-5xl font-black tracking-wider text-white drop-shadow-[0_0_18px_rgba(244,63,94,0.65)]">
+                {activeAccessCountdownStatus.formattedCountdown}
+              </div>
+            </div>
+
+            <div
+              data-testid="access-countdown-message-display"
+              className="rounded-2xl border border-sky-500/30 bg-sky-950/25 p-4 text-sm sm:text-base font-bold text-slate-100 leading-relaxed whitespace-pre-wrap"
+            >
+              {activeAccessCountdownStatus.messageText}
+            </div>
+
+            <p className="text-xs text-slate-400">
+              Cuando el conteo regresivo llegue a <strong className="text-emerald-300">00:00</strong>,
+              esta pantalla se deshabilitará automáticamente y podrás acceder al juego de inmediato.
+            </p>
+          </div>
+        </div>
+      )}
       {/* Isolated 60fps Canvas2D Space Viewport */}
       <GalaxyCanvas
         worldRef={worldRef}

@@ -45,6 +45,8 @@ import {
   createShipMovementBufferEntry,
   ingestServerShipStateIntoBuffer,
   stepBufferedShipKinematics,
+  computeOptimizedSpaceBackgroundMetrics,
+  normalizeSpaceBgWeightReductionPercent,
 } from '../game/rules';
 import {
   ActiveBaseSuperWeaponInstance,
@@ -260,6 +262,78 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
 
     const bgCanvas = document.createElement('canvas');
     const bgCtx = bgCanvas.getContext('2d', { alpha: false });
+    let currentBgOptEnabled = Boolean(worldRef.current?.graphicOptimizationEnabled);
+    let currentBgOptPercent = normalizeSpaceBgWeightReductionPercent(
+      worldRef.current?.spaceBgWeightReductionPercent
+    );
+    let currentBgMetrics = computeOptimizedSpaceBackgroundMetrics({
+      width,
+      height,
+      enabled: currentBgOptEnabled,
+      weightReductionPercent: currentBgOptPercent,
+    });
+
+    const rebuildSpaceBackgroundCanvas = (optEnabled: boolean, optPercent: number) => {
+      currentBgOptEnabled = optEnabled;
+      currentBgOptPercent = optPercent;
+      currentBgMetrics = computeOptimizedSpaceBackgroundMetrics({
+        width,
+        height,
+        enabled: optEnabled,
+        weightReductionPercent: optPercent,
+      });
+      const bw = currentBgMetrics.targetWidth;
+      const bh = currentBgMetrics.targetHeight;
+      bgCanvas.width = bw;
+      bgCanvas.height = bh;
+      if (bgCtx) {
+        const bgGrad = bgCtx.createRadialGradient(
+          bw * 0.42,
+          bh * 0.38,
+          Math.max(10, 50 * currentBgMetrics.linearScale),
+          bw * 0.5,
+          bh * 0.5,
+          Math.max(bw, bh) * 0.92
+        );
+        bgGrad.addColorStop(0, '#172347');
+        bgGrad.addColorStop(0.45, '#0d152e');
+        bgGrad.addColorStop(1, '#040711');
+        bgCtx.fillStyle = bgGrad;
+        bgCtx.fillRect(0, 0, bw, bh);
+
+        if (currentBgMetrics.nebulaLayerCount >= 2) {
+          const neb1 = bgCtx.createRadialGradient(
+            bw * 0.32,
+            bh * 0.38,
+            Math.max(6, 20 * currentBgMetrics.linearScale),
+            bw * 0.32,
+            bh * 0.38,
+            Math.max(80, 520 * currentBgMetrics.linearScale)
+          );
+          neb1.addColorStop(0, 'rgba(56, 189, 248, 0.17)');
+          neb1.addColorStop(0.5, 'rgba(99, 102, 241, 0.08)');
+          neb1.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          bgCtx.fillStyle = neb1;
+          bgCtx.fillRect(0, 0, bw, bh);
+        }
+
+        if (currentBgMetrics.nebulaLayerCount >= 3) {
+          const neb2 = bgCtx.createRadialGradient(
+            bw * 0.72,
+            bh * 0.65,
+            Math.max(6, 20 * currentBgMetrics.linearScale),
+            bw * 0.72,
+            bh * 0.65,
+            Math.max(70, 460 * currentBgMetrics.linearScale)
+          );
+          neb2.addColorStop(0, 'rgba(168, 85, 247, 0.15)');
+          neb2.addColorStop(0.55, 'rgba(236, 72, 153, 0.06)');
+          neb2.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          bgCtx.fillStyle = neb2;
+          bgCtx.fillRect(0, 0, bw, bh);
+        }
+      }
+    };
 
     const updateSize = () => {
       if (!canvas) return;
@@ -269,51 +343,10 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
       canvas.width = Math.max(1, Math.round(width * dpr));
       canvas.height = Math.max(1, Math.round(height * dpr));
 
-      bgCanvas.width = Math.round(width);
-      bgCanvas.height = Math.round(height);
-      if (bgCtx) {
-        const bgGrad = bgCtx.createRadialGradient(
-          width * 0.42,
-          height * 0.38,
-          50,
-          width * 0.5,
-          height * 0.5,
-          Math.max(width, height) * 0.92
-        );
-        bgGrad.addColorStop(0, '#172347');
-        bgGrad.addColorStop(0.45, '#0d152e');
-        bgGrad.addColorStop(1, '#040711');
-        bgCtx.fillStyle = bgGrad;
-        bgCtx.fillRect(0, 0, width, height);
-
-        const neb1 = bgCtx.createRadialGradient(
-          width * 0.32,
-          height * 0.38,
-          20,
-          width * 0.32,
-          height * 0.38,
-          520
-        );
-        neb1.addColorStop(0, 'rgba(56, 189, 248, 0.17)');
-        neb1.addColorStop(0.5, 'rgba(99, 102, 241, 0.08)');
-        neb1.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        bgCtx.fillStyle = neb1;
-        bgCtx.fillRect(0, 0, width, height);
-
-        const neb2 = bgCtx.createRadialGradient(
-          width * 0.72,
-          height * 0.65,
-          20,
-          width * 0.72,
-          height * 0.65,
-          460
-        );
-        neb2.addColorStop(0, 'rgba(168, 85, 247, 0.15)');
-        neb2.addColorStop(0.55, 'rgba(236, 72, 153, 0.06)');
-        neb2.addColorStop(1, 'rgba(0, 0, 0, 0)');
-        bgCtx.fillStyle = neb2;
-        bgCtx.fillRect(0, 0, width, height);
-      }
+      rebuildSpaceBackgroundCanvas(
+        Boolean(worldRef.current?.graphicOptimizationEnabled),
+        normalizeSpaceBgWeightReductionPercent(worldRef.current?.spaceBgWeightReductionPercent)
+      );
     };
     updateSize();
 
@@ -1202,13 +1235,38 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      // 1. Blit Cached Multi-Layered Cosmic Nebula Backdrop
-      ctx.drawImage(bgCanvas, 0, 0);
+      // 1. Blit Cached Multi-Layered Cosmic Nebula Backdrop (con Optimización Gráfico del Admin si está activa, reduciendo el peso hasta un 85% o el % configurado)
+      const worldBgOptEnabled = Boolean(worldRef.current?.graphicOptimizationEnabled);
+      const worldBgOptPercent = normalizeSpaceBgWeightReductionPercent(
+        worldRef.current?.spaceBgWeightReductionPercent
+      );
+      if (
+        worldBgOptEnabled !== currentBgOptEnabled ||
+        worldBgOptPercent !== currentBgOptPercent
+      ) {
+        rebuildSpaceBackgroundCanvas(worldBgOptEnabled, worldBgOptPercent);
+      }
+      ctx.drawImage(
+        bgCanvas,
+        0,
+        0,
+        bgCanvas.width,
+        bgCanvas.height,
+        0,
+        0,
+        width,
+        height
+      );
 
-      // Parallax Starfield (fast fillRect, scaled by Graphics Quality)
+      // Parallax Starfield (fast fillRect, scaled by Graphics Quality and Admin Space Background Optimization)
       const starRenderCount = Math.min(
         stars.length,
-        Math.max(40, Math.round(stars.length * activeGfxProfile.starRatio))
+        Math.max(
+          16,
+          Math.round(
+            stars.length * activeGfxProfile.starRatio * currentBgMetrics.starDensityScale
+          )
+        )
       );
       ctx.fillStyle = '#e0f2fe';
       for (let i = 0; i < starRenderCount; i++) {

@@ -6252,6 +6252,22 @@ export const DEFAULT_WEBSOCKET2_COMBAT_ENABLED = false; // Sección y botón Web
 export const DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED = false; // Función en el Admin (por defecto desactivada) para que el juego se adapte a pantallas de celular, tablet, etc.
 export const DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED = false; // Botón websocket3 en el Admin para Arquitectura Multihilo con Web Workers (Worker 1 Comunicaciones, Worker 2 Simulación/Movimiento, Worker 3 Renderizado OffscreenCanvas, por defecto deshabilitado)
 export const DEFAULT_ARREGLO_DISPAROS_ENABLED = false; // Botón arreglo disparos en el Admin para solucionar la fluidez en las batallas y que los disparos se muestren sin pausas según lo que realmente sucede (por defecto inactivo)
+export const DEFAULT_ACCESS_COUNTDOWN_ENABLED = false; // Segmento de conteo regresivo en Admin (por defecto desactivado; cuando está activo nadie puede acceder al juego hasta que termine el conteo regresivo, y al terminar se deshabilita automáticamente)
+export const DEFAULT_ACCESS_COUNTDOWN_DURATION_SEC = 300; // Duración por defecto del conteo regresivo editable por el Admin (300s = 5 minutos)
+export const DEFAULT_ACCESS_COUNTDOWN_MESSAGE =
+  'El juego estará disponible cuando finalice el conteo regresivo.'; // Texto editable por el Admin que verán los jugadores durante el conteo regresivo
+export const DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED = false; // Botón optimizacion grafico en el Admin (por defecto inactivo) para reducir el peso de la imagen de fondo del espacio hasta un 85% menos (porcentaje editable)
+export const DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT = 85; // Reducción de peso de la imagen de fondo del espacio por defecto cuando Optimización Gráfico está activo (85% menos, editable por el Admin)
+export const MIN_SPACE_BG_WEIGHT_REDUCTION_PERCENT = 10;
+export const MAX_SPACE_BG_WEIGHT_REDUCTION_PERCENT = 95;
+
+export interface AdminAccessCountdownConfig {
+  enabled: boolean; // Por defecto false; al llegar a 0 se deshabilita automáticamente (enabled = false)
+  durationSec: number; // Cantidad de tiempo en segundos configurada por el Admin
+  startedAt: number | null; // Timestamp (ms) en que se inició el conteo regresivo
+  endsAt: number | null; // Timestamp (ms) en que termina el conteo regresivo
+  messageText: string; // Texto que podrán ver los jugadores mientras dure el conteo regresivo
+}
 
 export type AdminZoneActivationOverrides = Record<number, boolean | null | undefined>;
 
@@ -6280,6 +6296,9 @@ export interface AdminBlockchainDashboardConfig {
   mobileAdaptiveModeEnabled?: boolean; // Si es true, el juego se adapta automáticamente a pantallas de celular, tablet o semejantes (por defecto false)
   websocket3Enabled?: boolean; // Si es true, activa la Arquitectura Multihilo Websocket3 con Web Workers (Worker 1 Comunicaciones, Worker 2 Simulación/Movimiento, Worker 3 Renderizado OffscreenCanvas, por defecto false)
   arregloDisparosEnabled?: boolean; // Si es true, activa Arreglo Disparos que soluciona la fluidez en las batallas para que los disparos y lo que sucede no tenga pausas (por defecto false)
+  accessCountdown?: AdminAccessCountdownConfig; // Segmento de conteo regresivo en Admin (por defecto desactivado; bloquea acceso hasta finalizar y se deshabilita automáticamente al terminar)
+  graphicOptimizationEnabled?: boolean; // Botón de optimización gráfico en Admin (por defecto false = inactivo) para reducir el peso de la imagen de fondo del espacio
+  spaceBgWeightReductionPercent?: number; // Porcentaje editable de reducción de peso de la imagen de fondo del espacio cuando Optimización Gráfico está activo (por defecto 85%)
   zoneActivationOverrides?: Record<number, boolean | null>; // Control manual del Admin para activar (true) o desactivar (false) zonas aunque esté llena o no la anterior
   gameplayPricing?: AdminGameplayPricingConfig; // Precios y tiempos de actualización de la base + precios y consumos de las super armas + clanes + límites de naves editables por el Admin
   updatedAt: number;
@@ -6499,6 +6518,9 @@ export function createDefaultAdminBlockchainConfig(): AdminBlockchainDashboardCo
     mobileAdaptiveModeEnabled: DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED,
     websocket3Enabled: DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED,
     arregloDisparosEnabled: DEFAULT_ARREGLO_DISPAROS_ENABLED,
+    accessCountdown: createDefaultAdminAccessCountdownConfig(),
+    graphicOptimizationEnabled: DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
+    spaceBgWeightReductionPercent: DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT,
     zoneActivationOverrides: {},
     gameplayPricing: createDefaultAdminGameplayPricingConfig(),
     updatedAt: Date.now(),
@@ -6744,6 +6766,14 @@ export function normalizeAdminBlockchainConfig(
       typeof base.arregloDisparosEnabled === 'boolean'
         ? base.arregloDisparosEnabled
         : DEFAULT_ARREGLO_DISPAROS_ENABLED,
+    accessCountdown: normalizeAdminAccessCountdownConfig(base.accessCountdown),
+    graphicOptimizationEnabled:
+      typeof base.graphicOptimizationEnabled === 'boolean'
+        ? base.graphicOptimizationEnabled
+        : DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
+    spaceBgWeightReductionPercent: normalizeSpaceBgWeightReductionPercent(
+      base.spaceBgWeightReductionPercent
+    ),
     zoneActivationOverrides: normalizeAdminZoneActivationOverrides(base.zoneActivationOverrides),
     gameplayPricing: normalizeAdminGameplayPricingConfig(base.gameplayPricing),
   };
@@ -15540,3 +15570,248 @@ export function processArregloDisparosFluidCombatBatch<T extends CombatEventFXLi
   return result;
 }
 
+// ============================================================================
+// CONTEO REGRESIVO DE ACCESO AL JUEGO (ADMIN) Y OPTIMIZACIÓN GRÁFICO DE FONDO
+// ============================================================================
+
+export function createDefaultAdminAccessCountdownConfig(): AdminAccessCountdownConfig {
+  return {
+    enabled: DEFAULT_ACCESS_COUNTDOWN_ENABLED,
+    durationSec: DEFAULT_ACCESS_COUNTDOWN_DURATION_SEC,
+    startedAt: null,
+    endsAt: null,
+    messageText: DEFAULT_ACCESS_COUNTDOWN_MESSAGE,
+  };
+}
+
+/**
+ * Normaliza la configuración del Conteo Regresivo del Admin.
+ * Por defecto está desactivado (`enabled: false`).
+ * Si estaba activado pero el tiempo ya terminó (`endsAt !== null && nowMs >= endsAt`),
+ * automáticamente se deshabilita (`enabled: false`) para que los jugadores puedan acceder al juego.
+ */
+export function normalizeAdminAccessCountdownConfig(
+  raw?: Partial<AdminAccessCountdownConfig> | null,
+  nowMs: number = Date.now()
+): AdminAccessCountdownConfig {
+  const fallback = createDefaultAdminAccessCountdownConfig();
+  if (!raw || typeof raw !== 'object') {
+    return fallback;
+  }
+
+  const parsedDurationSec = Number(raw.durationSec);
+  const durationSec =
+    Number.isFinite(parsedDurationSec) && parsedDurationSec >= 1
+      ? Math.min(86400 * 30, Math.floor(parsedDurationSec))
+      : fallback.durationSec;
+
+  const rawMsg = typeof raw.messageText === 'string' ? raw.messageText.trim() : '';
+  const messageText = rawMsg.length > 0 ? rawMsg.slice(0, 600) : fallback.messageText;
+
+  const rawEnabled = typeof raw.enabled === 'boolean' ? raw.enabled : fallback.enabled;
+  if (!rawEnabled) {
+    return {
+      enabled: false,
+      durationSec,
+      startedAt: null,
+      endsAt: null,
+      messageText,
+    };
+  }
+
+  const parsedStartedAt =
+    typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt) && raw.startedAt > 0
+      ? Math.floor(raw.startedAt)
+      : nowMs;
+  const parsedEndsAt =
+    typeof raw.endsAt === 'number' && Number.isFinite(raw.endsAt) && raw.endsAt > 0
+      ? Math.floor(raw.endsAt)
+      : parsedStartedAt + durationSec * 1000;
+
+  // Cuando termina el tiempo, automáticamente se deshabilita y pueden acceder al juego
+  if (nowMs >= parsedEndsAt) {
+    return {
+      enabled: false,
+      durationSec,
+      startedAt: null,
+      endsAt: null,
+      messageText,
+    };
+  }
+
+  return {
+    enabled: true,
+    durationSec,
+    startedAt: parsedStartedAt,
+    endsAt: parsedEndsAt,
+    messageText,
+  };
+}
+
+export interface AccessCountdownRuntimeStatus {
+  enabled: boolean;
+  isBlockingAccess: boolean;
+  autoExpired: boolean;
+  durationSec: number;
+  remainingMs: number;
+  remainingSec: number;
+  formattedCountdown: string;
+  messageText: string;
+  startedAt: number | null;
+  endsAt: number | null;
+}
+
+export function formatAccessCountdownTimer(remainingSecInput: number): string {
+  const totalSec = Math.max(0, Math.ceil(Number(remainingSecInput) || 0));
+  const hours = Math.floor(totalSec / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  const seconds = totalSec % 60;
+  const mm = String(minutes).padStart(2, '0');
+  const ss = String(seconds).padStart(2, '0');
+  if (hours > 0) {
+    const hh = String(hours).padStart(2, '0');
+    return `${hh}:${mm}:${ss}`;
+  }
+  return `${mm}:${ss}`;
+}
+
+/**
+ * Evalúa el estado en tiempo real del Conteo Regresivo de Acceso al Juego configurado por el Admin.
+ * Cuando `isBlockingAccess === true`, nadie puede acceder al juego hasta que termine el conteo regresivo.
+ * Cuando el conteo llega a 0 (`nowMs >= endsAt`), `isBlockingAccess` pasa automáticamente a `false` y `enabled` pasa a `false`.
+ */
+export function getAccessCountdownStatus(
+  raw?: Partial<AdminAccessCountdownConfig> | null,
+  nowMs: number = Date.now()
+): AccessCountdownRuntimeStatus {
+  const wasExplicitlyEnabled = Boolean(raw && raw.enabled === true);
+  const rawEndsAt =
+    raw && typeof raw.endsAt === 'number' && Number.isFinite(raw.endsAt) ? raw.endsAt : null;
+  const autoExpired = Boolean(wasExplicitlyEnabled && rawEndsAt !== null && nowMs >= rawEndsAt);
+
+  const normalized = normalizeAdminAccessCountdownConfig(raw, nowMs);
+  if (!normalized.enabled || normalized.endsAt === null) {
+    return {
+      enabled: false,
+      isBlockingAccess: false,
+      autoExpired,
+      durationSec: normalized.durationSec,
+      remainingMs: 0,
+      remainingSec: 0,
+      formattedCountdown: '00:00',
+      messageText: normalized.messageText,
+      startedAt: null,
+      endsAt: null,
+    };
+  }
+
+  const remainingMs = Math.max(0, normalized.endsAt - nowMs);
+  const remainingSec = Math.max(0, Math.ceil(remainingMs / 1000));
+  const isBlockingAccess = remainingMs > 0;
+
+  return {
+    enabled: isBlockingAccess,
+    isBlockingAccess,
+    autoExpired: !isBlockingAccess,
+    durationSec: normalized.durationSec,
+    remainingMs,
+    remainingSec,
+    formattedCountdown: formatAccessCountdownTimer(remainingSec),
+    messageText: normalized.messageText,
+    startedAt: isBlockingAccess ? normalized.startedAt : null,
+    endsAt: isBlockingAccess ? normalized.endsAt : null,
+  };
+}
+
+/**
+ * Normaliza el porcentaje editable de reducción de peso de la imagen de fondo del espacio
+ * (por defecto 85% menos, editable entre 10% y 95%).
+ */
+export function normalizeSpaceBgWeightReductionPercent(raw?: number | string | null): number {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) {
+    return DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT;
+  }
+  return Math.max(
+    MIN_SPACE_BG_WEIGHT_REDUCTION_PERCENT,
+    Math.min(MAX_SPACE_BG_WEIGHT_REDUCTION_PERCENT, Math.round(num))
+  );
+}
+
+export interface SpaceBackgroundOptimizationMetrics {
+  enabled: boolean;
+  weightReductionPercent: number;
+  remainingWeightRatio: number;
+  linearScale: number;
+  targetWidth: number;
+  targetHeight: number;
+  originalBytes: number;
+  optimizedBytes: number;
+  actualWeightReductionPercent: number;
+  starDensityScale: number;
+  nebulaLayerCount: number;
+}
+
+/**
+ * Calcula las dimensiones y métricas del buffer de imagen de fondo del espacio (`bgCanvas`)
+ * cuando el botón "optimizacion grafico" del Admin está activo (por defecto inactivo).
+ * Reduce el peso en memoria/VRAM de la imagen de fondo del espacio hasta un 85% menos (o el porcentaje editable),
+ * dando prioridad a la jugabilidad y fluidez.
+ */
+export function computeOptimizedSpaceBackgroundMetrics(params: {
+  width: number;
+  height: number;
+  enabled?: boolean | null;
+  weightReductionPercent?: number | null;
+}): SpaceBackgroundOptimizationMetrics {
+  const safeWidth = Math.max(64, Math.round(Number(params.width) || 1920));
+  const safeHeight = Math.max(64, Math.round(Number(params.height) || 1080));
+  const enabled = Boolean(params.enabled);
+  const weightReductionPercent = normalizeSpaceBgWeightReductionPercent(
+    params.weightReductionPercent
+  );
+  const originalBytes = safeWidth * safeHeight * 4;
+
+  if (!enabled) {
+    return {
+      enabled: false,
+      weightReductionPercent,
+      remainingWeightRatio: 1,
+      linearScale: 1,
+      targetWidth: safeWidth,
+      targetHeight: safeHeight,
+      originalBytes,
+      optimizedBytes: originalBytes,
+      actualWeightReductionPercent: 0,
+      starDensityScale: 1,
+      nebulaLayerCount: 3,
+    };
+  }
+
+  // Si reduce el peso un P% (p. ej. 85% menos), la imagen conserva (100 - P)% de sus píxeles/bytes (15% del peso original)
+  const remainingWeightRatio = Math.max(
+    0.05,
+    Math.min(0.9, (100 - weightReductionPercent) / 100)
+  );
+  const linearScale = Math.sqrt(remainingWeightRatio);
+  const targetWidth = Math.max(32, Math.round(safeWidth * linearScale));
+  const targetHeight = Math.max(32, Math.round(safeHeight * linearScale));
+  const optimizedBytes = targetWidth * targetHeight * 4;
+  const actualWeightReductionPercent = Number(
+    (Math.max(0, (1 - optimizedBytes / Math.max(1, originalBytes)) * 100)).toFixed(1)
+  );
+
+  return {
+    enabled: true,
+    weightReductionPercent,
+    remainingWeightRatio,
+    linearScale,
+    targetWidth,
+    targetHeight,
+    originalBytes,
+    optimizedBytes,
+    actualWeightReductionPercent,
+    starDensityScale: Math.max(0.15, remainingWeightRatio),
+    nebulaLayerCount: weightReductionPercent >= 70 ? 1 : 2,
+  };
+}

@@ -309,6 +309,17 @@ import {
   stepWorker2VisualSimulationAndProjectiles,
   computeStaggeredAttackCooldownTimestamp,
   processArregloDisparosFluidCombatBatch,
+  DEFAULT_ACCESS_COUNTDOWN_ENABLED,
+  DEFAULT_ACCESS_COUNTDOWN_DURATION_SEC,
+  DEFAULT_ACCESS_COUNTDOWN_MESSAGE,
+  DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
+  DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT,
+  createDefaultAdminAccessCountdownConfig,
+  normalizeAdminAccessCountdownConfig,
+  getAccessCountdownStatus,
+  formatAccessCountdownTimer,
+  normalizeSpaceBgWeightReductionPercent,
+  computeOptimizedSpaceBackgroundMetrics,
 } from './rules';
 import { DEFAULT_GAME_LANGUAGE, GAME_TRANSLATIONS } from './i18n';
 import {
@@ -339,6 +350,7 @@ import {
   updateSingleAdminProfile,
   verifyAdminSessionToken,
   processEmptyPlayersWarningAndAutoPurge,
+  autoDisableExpiredAdminAccessCountdownIfNeeded,
 } from './securityVault';
 
 test('galaxy constants match specification (180 bases across 6 zones, 0 initial Block coin, 5000 crystals, 5 min regen, 7s harvester mining, 2s close-up deposit, max 5 orbiting warships)', () => {
@@ -7833,5 +7845,155 @@ test('admin websocket3 multi-thread Web Worker architecture, arreglo disparos ba
   }
 });
 
+test('Admin Conteo Regresivo (default disabled, blocks access with custom duration & message, auto-disables on expiration) and Admin Optimización Gráfico (default inactive, space background image weighs 85% less by default or editable percentage)', () => {
+  // 1. Default values
+  assert.equal(DEFAULT_ACCESS_COUNTDOWN_ENABLED, false);
+  assert.equal(DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED, false);
+  assert.equal(DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT, 85);
 
+  const defaultCfg = createDefaultAdminBlockchainConfig();
+  assert.equal(defaultCfg.accessCountdown?.enabled, false);
+  assert.equal(defaultCfg.accessCountdown?.durationSec, DEFAULT_ACCESS_COUNTDOWN_DURATION_SEC);
+  assert.equal(defaultCfg.accessCountdown?.messageText, DEFAULT_ACCESS_COUNTDOWN_MESSAGE);
+  assert.equal(defaultCfg.graphicOptimizationEnabled, false);
+  assert.equal(defaultCfg.spaceBgWeightReductionPercent, 85);
 
+  // 2. Conteo Regresivo active state & automatic deactivation when time finishes
+  const defaultCountdown = createDefaultAdminAccessCountdownConfig();
+  const inactiveStatus = getAccessCountdownStatus(defaultCountdown, 1_000_000);
+  assert.equal(inactiveStatus.enabled, false);
+  assert.equal(inactiveStatus.isBlockingAccess, false);
+  assert.equal(inactiveStatus.autoExpired, false);
+
+  const startMs = 2_000_000;
+  const durationSec = 120; // 2 minutes
+  const customMessage = 'Mantenimiento galáctico programado: apertura en breve.';
+  const activeCountdown = normalizeAdminAccessCountdownConfig(
+    {
+      enabled: true,
+      durationSec,
+      startedAt: startMs,
+      endsAt: startMs + durationSec * 1000,
+      messageText: customMessage,
+    },
+    startMs + 30_000 // 30s elapsed
+  );
+  assert.equal(activeCountdown.enabled, true);
+  assert.equal(activeCountdown.messageText, customMessage);
+
+  const blockingStatus = getAccessCountdownStatus(activeCountdown, startMs + 30_000);
+  assert.equal(blockingStatus.enabled, true);
+  assert.equal(blockingStatus.isBlockingAccess, true);
+  assert.equal(blockingStatus.remainingSec, 90);
+  assert.equal(blockingStatus.formattedCountdown, '01:30');
+  assert.equal(blockingStatus.messageText, customMessage);
+  assert.equal(formatAccessCountdownTimer(3665), '01:01:05');
+
+  // When time reaches or exceeds endsAt, it automatically disables itself and allows access
+  const expiredStatus = getAccessCountdownStatus(activeCountdown, startMs + 120_000);
+  assert.equal(expiredStatus.enabled, false);
+  assert.equal(expiredStatus.isBlockingAccess, false);
+  assert.equal(expiredStatus.autoExpired, true);
+  assert.equal(expiredStatus.remainingSec, 0);
+
+  const autoDisabledConfig = normalizeAdminAccessCountdownConfig(
+    activeCountdown,
+    startMs + 125_000
+  );
+  assert.equal(autoDisabledConfig.enabled, false);
+  assert.equal(autoDisabledConfig.startedAt, null);
+  assert.equal(autoDisabledConfig.endsAt, null);
+
+  // 3. Optimización Gráfico: space background image weight reduction (85% default, editable)
+  const unoptimizedBg = computeOptimizedSpaceBackgroundMetrics({
+    width: 1920,
+    height: 1080,
+    enabled: false,
+    weightReductionPercent: 85,
+  });
+  assert.equal(unoptimizedBg.enabled, false);
+  assert.equal(unoptimizedBg.targetWidth, 1920);
+  assert.equal(unoptimizedBg.targetHeight, 1080);
+  assert.equal(unoptimizedBg.actualWeightReductionPercent, 0);
+
+  const optimized85Bg = computeOptimizedSpaceBackgroundMetrics({
+    width: 1920,
+    height: 1080,
+    enabled: true,
+    weightReductionPercent: 85,
+  });
+  assert.equal(optimized85Bg.enabled, true);
+  assert.equal(optimized85Bg.weightReductionPercent, 85);
+  // Pixel/byte weight must be ~85% less than originalBytes
+  assert.ok(
+    optimized85Bg.actualWeightReductionPercent >= 84 &&
+      optimized85Bg.actualWeightReductionPercent <= 86,
+    `Expected ~85% weight reduction, got ${optimized85Bg.actualWeightReductionPercent}%`
+  );
+  assert.ok(optimized85Bg.optimizedBytes <= optimized85Bg.originalBytes * 0.16);
+
+  // Editable percentage (e.g. 70% reduction)
+  const optimized70Bg = computeOptimizedSpaceBackgroundMetrics({
+    width: 1920,
+    height: 1080,
+    enabled: true,
+    weightReductionPercent: 70,
+  });
+  assert.equal(optimized70Bg.weightReductionPercent, 70);
+  assert.ok(
+    optimized70Bg.actualWeightReductionPercent >= 69 &&
+      optimized70Bg.actualWeightReductionPercent <= 71
+  );
+  assert.equal(normalizeSpaceBgWeightReductionPercent(85), 85);
+  assert.equal(normalizeSpaceBgWeightReductionPercent(50), 50);
+
+  // 4. Encrypted Admin Vault persistence & automatic expiration helper
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'admin-countdown-gfx-test-'));
+  try {
+    const auth = setupOrAuthenticateSingleAdmin({
+      dataDir: tmpDir,
+      username: 'admin',
+      password: 'TestAdminPassword123!',
+    });
+    assert.equal(auth.authenticated, true);
+
+    const nowMs = Date.now();
+    const savedActive = updateAdminBlockchainDashboardConfig({
+      dataDir: tmpDir,
+      sessionToken: auth.sessionToken!,
+      accessCountdown: {
+        enabled: true,
+        durationSec: 180,
+        startedAt: nowMs,
+        endsAt: nowMs + 180_000,
+        messageText: 'Apertura oficial del servidor en 3 minutos.',
+      },
+      graphicOptimizationEnabled: true,
+      spaceBgWeightReductionPercent: 80,
+    });
+    assert.equal(savedActive.ok, true);
+    assert.equal(savedActive.config.accessCountdown?.enabled, true);
+    assert.equal(savedActive.config.accessCountdown?.durationSec, 180);
+    assert.equal(
+      savedActive.config.accessCountdown?.messageText,
+      'Apertura oficial del servidor en 3 minutos.'
+    );
+    assert.equal(savedActive.config.graphicOptimizationEnabled, true);
+    assert.equal(savedActive.config.spaceBgWeightReductionPercent, 80);
+
+    // Simulate time passing beyond endsAt -> autoDisableExpiredAdminAccessCountdownIfNeeded disables it automatically
+    const autoExpireRes = autoDisableExpiredAdminAccessCountdownIfNeeded(
+      tmpDir,
+      nowMs + 185_000
+    );
+    assert.equal(autoExpireRes.autoDisabled, true);
+    assert.equal(autoExpireRes.accessCountdown.enabled, false);
+
+    const pubAfterExpire = getPublicActiveBlockchainConfig(tmpDir);
+    assert.equal(pubAfterExpire.accessCountdown.enabled, false);
+    assert.equal(pubAfterExpire.graphicOptimizationEnabled, true);
+    assert.equal(pubAfterExpire.spaceBgWeightReductionPercent, 80);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -68,6 +68,19 @@ import {
   DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED,
   DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED,
   DEFAULT_ARREGLO_DISPAROS_ENABLED,
+  DEFAULT_ACCESS_COUNTDOWN_ENABLED,
+  DEFAULT_ACCESS_COUNTDOWN_DURATION_SEC,
+  DEFAULT_ACCESS_COUNTDOWN_MESSAGE,
+  DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
+  DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT,
+  MIN_SPACE_BG_WEIGHT_REDUCTION_PERCENT,
+  MAX_SPACE_BG_WEIGHT_REDUCTION_PERCENT,
+  AdminAccessCountdownConfig,
+  createDefaultAdminAccessCountdownConfig,
+  normalizeAdminAccessCountdownConfig,
+  getAccessCountdownStatus,
+  normalizeSpaceBgWeightReductionPercent,
+  computeOptimizedSpaceBackgroundMetrics,
   DEFAULT_MAX_WARSHIPS_AT_LEVEL_20,
   DEFAULT_MAX_MARKET_OVER_CAPACITY_WARSHIPS,
   getCombatCommunicationAuditReport,
@@ -241,6 +254,26 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [arregloDisparosEnabled, setArregloDisparosEnabled] = useState<boolean>(
     DEFAULT_ARREGLO_DISPAROS_ENABLED
   );
+  const [accessCountdown, setAccessCountdown] = useState<AdminAccessCountdownConfig>(() =>
+    createDefaultAdminAccessCountdownConfig()
+  );
+  const [countdownHoursInput, setCountdownHoursInput] = useState<number>(0);
+  const [countdownMinutesInput, setCountdownMinutesInput] = useState<number>(
+    Math.floor(DEFAULT_ACCESS_COUNTDOWN_DURATION_SEC / 60)
+  );
+  const [countdownSecondsInput, setCountdownSecondsInput] = useState<number>(
+    DEFAULT_ACCESS_COUNTDOWN_DURATION_SEC % 60
+  );
+  const [countdownMessageInput, setCountdownMessageInput] = useState<string>(
+    DEFAULT_ACCESS_COUNTDOWN_MESSAGE
+  );
+  const [countdownNowMs, setCountdownNowMs] = useState<number>(() => Date.now());
+  const [graphicOptimizationEnabled, setGraphicOptimizationEnabled] = useState<boolean>(
+    DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED
+  );
+  const [spaceBgWeightReductionPercent, setSpaceBgWeightReductionPercent] = useState<number>(
+    DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT
+  );
   const [activeAdminTab, setActiveAdminTab] = useState<'general' | 'monitoreo'>('general');
   const [perfMetrics, setPerfMetrics] = useState<AdminPerformanceDiagnosticMetrics>(() =>
     createDefaultPerformanceDiagnosticMetrics()
@@ -346,6 +379,22 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       typeof cfg.arregloDisparosEnabled === 'boolean'
         ? cfg.arregloDisparosEnabled
         : DEFAULT_ARREGLO_DISPAROS_ENABLED
+    );
+    const normalizedCountdown = normalizeAdminAccessCountdownConfig(cfg.accessCountdown);
+    setAccessCountdown(normalizedCountdown);
+    const totalDur = Math.max(1, normalizedCountdown.durationSec || DEFAULT_ACCESS_COUNTDOWN_DURATION_SEC);
+    setCountdownHoursInput(Math.floor(totalDur / 3600));
+    setCountdownMinutesInput(Math.floor((totalDur % 3600) / 60));
+    setCountdownSecondsInput(totalDur % 60);
+    setCountdownMessageInput(normalizedCountdown.messageText || DEFAULT_ACCESS_COUNTDOWN_MESSAGE);
+    setCountdownNowMs(Date.now());
+    setGraphicOptimizationEnabled(
+      typeof cfg.graphicOptimizationEnabled === 'boolean'
+        ? cfg.graphicOptimizationEnabled
+        : DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED
+    );
+    setSpaceBgWeightReductionPercent(
+      normalizeSpaceBgWeightReductionPercent(cfg.spaceBgWeightReductionPercent)
     );
     setZoneActivationOverrides(
       normalizeAdminZoneActivationOverrides(cfg.zoneActivationOverrides)
@@ -647,6 +696,138 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       );
     } catch (err) {
       setErrorMsg((err as Error)?.message || 'Error al actualizar arreglo disparos.');
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const computeConfiguredCountdownSeconds = (): number => {
+    const h = Math.max(0, Math.floor(Number(countdownHoursInput) || 0));
+    const m = Math.max(0, Math.floor(Number(countdownMinutesInput) || 0));
+    const s = Math.max(0, Math.floor(Number(countdownSecondsInput) || 0));
+    return Math.max(1, h * 3600 + m * 60 + s);
+  };
+
+  const handleUpdateAccessCountdown = async (nextEnabled: boolean) => {
+    if (!sessionToken) return;
+    const durationSec = computeConfiguredCountdownSeconds();
+    const messageText =
+      countdownMessageInput.trim() || DEFAULT_ACCESS_COUNTDOWN_MESSAGE;
+    const now = Date.now();
+    const nextPayload: AdminAccessCountdownConfig = {
+      enabled: nextEnabled,
+      durationSec,
+      startedAt: nextEnabled ? now : null,
+      endsAt: nextEnabled ? now + durationSec * 1000 : null,
+      messageText,
+    };
+    setAccessCountdown(nextPayload);
+    setCountdownNowMs(now);
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setSavingBusy(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          accessCountdown: nextPayload,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(
+          data.error || 'No se pudo actualizar el segmento de conteo regresivo.'
+        );
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      setFeedbackMsg(
+        data.config?.accessCountdown?.enabled
+          ? `Conteo Regresivo ACTIVADO (${durationSec}s): nadie podrá acceder al juego hasta que termine el conteo regresivo, momento en el que se deshabilitará automáticamente.`
+          : 'Conteo Regresivo DESACTIVADO: los jugadores pueden acceder al juego con normalidad.'
+      );
+    } catch (err) {
+      setErrorMsg(
+        (err as Error)?.message || 'Error al actualizar el conteo regresivo.'
+      );
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  // Reloj en vivo de 1 segundo para el Conteo Regresivo en el panel de Admin y auto-desactivación al llegar a 0
+  useEffect(() => {
+    if (!accessCountdown.enabled || !accessCountdown.endsAt) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setCountdownNowMs(now);
+      if (accessCountdown.endsAt && now >= accessCountdown.endsAt) {
+        setAccessCountdown((prev) => ({
+          ...prev,
+          enabled: false,
+          startedAt: null,
+          endsAt: null,
+        }));
+        setFeedbackMsg(
+          'El conteo regresivo finalizó: se ha deshabilitado automáticamente y los jugadores ya pueden acceder al juego.'
+        );
+      }
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [accessCountdown.enabled, accessCountdown.endsAt]);
+
+  const handleToggleGraphicOptimization = async (
+    nextEnabled?: boolean,
+    customPercent?: number
+  ) => {
+    const targetEnabled =
+      typeof nextEnabled === 'boolean' ? nextEnabled : !graphicOptimizationEnabled;
+    const targetPercent = normalizeSpaceBgWeightReductionPercent(
+      typeof customPercent === 'number' ? customPercent : spaceBgWeightReductionPercent
+    );
+    setGraphicOptimizationEnabled(targetEnabled);
+    setSpaceBgWeightReductionPercent(targetPercent);
+    if (!sessionToken) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setSavingBusy(true);
+    try {
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          graphicOptimizationEnabled: targetEnabled,
+          spaceBgWeightReductionPercent: targetPercent,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(
+          data.error || 'No se pudo actualizar el estado de optimización gráfico.'
+        );
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      setFeedbackMsg(
+        data.config?.graphicOptimizationEnabled
+          ? `Optimización Gráfico ACTIVADO: la imagen de fondo del espacio ahora pesa un ${
+              data.config?.spaceBgWeightReductionPercent ?? targetPercent
+            }% menos para no cargar tanto el juego y dar máxima prioridad a la jugabilidad.`
+          : `Optimización Gráfico INACTIVO (porcentaje configurado: ${
+              data.config?.spaceBgWeightReductionPercent ?? targetPercent
+            }% menos).`
+      );
+    } catch (err) {
+      setErrorMsg(
+        (err as Error)?.message || 'Error al actualizar optimización gráfico.'
+      );
     } finally {
       setSavingBusy(false);
     }
@@ -1837,6 +2018,39 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </button>
             <button
               type="button"
+              data-testid="admin-nav-graphic-optimization-btn"
+              disabled={savingBusy}
+              onClick={() => {
+                void handleToggleGraphicOptimization(!graphicOptimizationEnabled);
+                scrollToAdminSection('admin-section-graphic-optimization');
+              }}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-extrabold transition cursor-pointer inline-flex items-center gap-1.5 ${
+                graphicOptimizationEnabled
+                  ? 'border-emerald-300 bg-emerald-600/35 text-emerald-100 shadow-lg'
+                  : 'border-teal-500/45 bg-teal-950/55 hover:bg-teal-900/60 text-teal-200'
+              }`}
+              title="Activar o desactivar optimizacion grafico (Reduce el peso de la imagen de fondo del espacio hasta un 85% menos o editable · Por defecto inactivo)"
+            >
+              optimizacion grafico {graphicOptimizationEnabled ? `(-${spaceBgWeightReductionPercent}% ON)` : '(OFF)'}
+            </button>
+            <button
+              type="button"
+              data-testid="admin-nav-access-countdown-btn"
+              onClick={() => scrollToAdminSection('admin-section-access-countdown')}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-extrabold transition cursor-pointer inline-flex items-center gap-1.5 ${
+                getAccessCountdownStatus(accessCountdown, countdownNowMs).isBlockingAccess
+                  ? 'border-rose-300 bg-rose-600/40 text-rose-100 shadow-lg animate-pulse'
+                  : 'border-rose-500/45 bg-rose-950/55 hover:bg-rose-900/60 text-rose-200'
+              }`}
+              title="Ir al segmento de Conteo Regresivo de Acceso al Juego (Por defecto desactivado)"
+            >
+              Conteo Regresivo{' '}
+              {getAccessCountdownStatus(accessCountdown, countdownNowMs).isBlockingAccess
+                ? `(${getAccessCountdownStatus(accessCountdown, countdownNowMs).formattedCountdown})`
+                : '(OFF)'}
+            </button>
+            <button
+              type="button"
               data-testid="admin-nav-ship-capacity-limits-btn"
               onClick={() => scrollToAdminSection('admin-section-ship-capacity-limits')}
               className="rounded-lg border border-cyan-500/45 bg-cyan-950/55 hover:bg-cyan-900/60 px-3 py-1.5 text-xs font-extrabold text-cyan-200 transition cursor-pointer"
@@ -2520,6 +2734,378 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Sección y Botón optimizacion grafico: Reducción del Peso de la Imagen de Fondo del Espacio hasta un 85% menos (Porcentaje Editable, Por Defecto Inactivo) */}
+        {(() => {
+          const previewBgMetrics = computeOptimizedSpaceBackgroundMetrics({
+            width: 1920,
+            height: 1080,
+            enabled: graphicOptimizationEnabled,
+            weightReductionPercent: spaceBgWeightReductionPercent,
+          });
+          return (
+            <div
+              id="admin-section-graphic-optimization"
+              data-testid="admin-graphic-optimization-section"
+              className={`scroll-mt-16 rounded-2xl border p-5 shadow-xl space-y-4 transition ${
+                graphicOptimizationEnabled
+                  ? 'border-emerald-400 bg-slate-900/95 ring-1 ring-emerald-400/40'
+                  : 'border-teal-500/40 bg-slate-900/90'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div
+                    className={`p-2.5 rounded-xl border shrink-0 ${
+                      graphicOptimizationEnabled
+                        ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
+                        : 'bg-teal-500/15 border-teal-400/40 text-teal-300'
+                    }`}
+                  >
+                    <ImageIcon className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                        optimizacion grafico · Reducción de Peso de la Imagen de Fondo del Espacio
+                      </h2>
+                      <span
+                        data-testid="admin-graphic-optimization-status-badge"
+                        className={`px-2 py-0.5 rounded text-[0.68rem] font-extrabold border ${
+                          graphicOptimizationEnabled
+                            ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+                            : 'bg-slate-800 border-slate-600 text-slate-300'
+                        }`}
+                      >
+                        {graphicOptimizationEnabled
+                          ? `ACTIVO (-${spaceBgWeightReductionPercent}% PESO)`
+                          : 'INACTIVO POR DEFECTO'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Cuando está activo (por defecto inactivo), la imagen de fondo del juego (la
+                      imagen del espacio) pesa hasta un{' '}
+                      <strong className="text-emerald-300">
+                        {spaceBgWeightReductionPercent}% menos
+                      </strong>{' '}
+                      (porcentaje editable) para que no cargue tanto el juego y dé máxima prioridad
+                      a la jugabilidad.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="admin-graphic-optimization-toggle-btn"
+                    disabled={savingBusy}
+                    onClick={() =>
+                      void handleToggleGraphicOptimization(
+                        !graphicOptimizationEnabled,
+                        spaceBgWeightReductionPercent
+                      )
+                    }
+                    className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-xs font-extrabold transition cursor-pointer shadow-md ${
+                      graphicOptimizationEnabled
+                        ? 'border-emerald-300 bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                        : 'border-teal-400/60 bg-teal-600 hover:bg-teal-500 text-white'
+                    }`}
+                  >
+                    <span>optimizacion grafico</span>
+                    <span className="px-1.5 py-0.5 rounded bg-black/25 text-[0.66rem] font-mono">
+                      {graphicOptimizationEnabled ? 'ON' : 'OFF'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2 border-t border-slate-800">
+                <div className="md:col-span-2 rounded-xl bg-slate-950/85 border border-slate-800 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label
+                      htmlFor="admin-space-bg-weight-reduction-input"
+                      className="text-xs font-extrabold text-teal-200 uppercase tracking-wider"
+                    >
+                      Porcentaje de reducción de peso del fondo del espacio (Editable: {MIN_SPACE_BG_WEIGHT_REDUCTION_PERCENT}% – {MAX_SPACE_BG_WEIGHT_REDUCTION_PERCENT}%)
+                    </label>
+                    <span className="text-xs font-mono font-extrabold text-emerald-300">
+                      -{spaceBgWeightReductionPercent}% menos peso
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <input
+                      type="range"
+                      data-testid="admin-space-bg-weight-reduction-slider"
+                      min={MIN_SPACE_BG_WEIGHT_REDUCTION_PERCENT}
+                      max={MAX_SPACE_BG_WEIGHT_REDUCTION_PERCENT}
+                      step={1}
+                      value={spaceBgWeightReductionPercent}
+                      onChange={(e) =>
+                        setSpaceBgWeightReductionPercent(
+                          normalizeSpaceBgWeightReductionPercent(e.target.value)
+                        )
+                      }
+                      className="flex-1 accent-emerald-400 cursor-pointer"
+                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        id="admin-space-bg-weight-reduction-input"
+                        data-testid="admin-space-bg-weight-reduction-input"
+                        type="number"
+                        min={MIN_SPACE_BG_WEIGHT_REDUCTION_PERCENT}
+                        max={MAX_SPACE_BG_WEIGHT_REDUCTION_PERCENT}
+                        value={spaceBgWeightReductionPercent}
+                        onChange={(e) =>
+                          setSpaceBgWeightReductionPercent(
+                            normalizeSpaceBgWeightReductionPercent(e.target.value)
+                          )
+                        }
+                        className="w-20 rounded-lg border border-teal-500/50 bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-white text-center focus:border-emerald-400 focus:outline-none"
+                      />
+                      <span className="text-xs font-bold text-slate-300">%</span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="admin-save-space-bg-weight-reduction-btn"
+                      disabled={savingBusy}
+                      onClick={() =>
+                        void handleToggleGraphicOptimization(
+                          graphicOptimizationEnabled,
+                          spaceBgWeightReductionPercent
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-teal-400/50 bg-teal-600/80 hover:bg-teal-500 px-3 py-1.5 text-xs font-extrabold text-white transition cursor-pointer"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      Guardar %
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-slate-950/85 border border-slate-800 p-3.5 flex flex-col justify-between text-xs">
+                  <div className="font-bold text-slate-300">
+                    Impacto en Memoria Gráfica (1080p ref.):
+                  </div>
+                  <div className="space-y-1 font-mono text-[11px] mt-1">
+                    <div className="flex justify-between text-slate-400">
+                      <span>Peso Original:</span>
+                      <span>{(previewBgMetrics.originalBytes / (1024 * 1024)).toFixed(2)} MB</span>
+                    </div>
+                    <div className="flex justify-between text-emerald-300 font-bold">
+                      <span>Peso Optimizado:</span>
+                      <span>{(previewBgMetrics.optimizedBytes / (1024 * 1024)).toFixed(2)} MB</span>
+                    </div>
+                    <div className="flex justify-between text-sky-300">
+                      <span>Buffer Fondo:</span>
+                      <span>
+                        {previewBgMetrics.targetWidth}×{previewBgMetrics.targetHeight} px
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Segmento de Conteo Regresivo de Acceso al Juego (Por Defecto Desactivado, Se Deshabilita Automáticamente al Terminar) */}
+        {(() => {
+          const liveCountdownStatus = getAccessCountdownStatus(accessCountdown, countdownNowMs);
+          return (
+            <div
+              id="admin-section-access-countdown"
+              data-testid="admin-access-countdown-section"
+              className={`scroll-mt-16 rounded-2xl border p-5 shadow-xl space-y-4 transition ${
+                liveCountdownStatus.isBlockingAccess
+                  ? 'border-rose-400 bg-slate-900/95 ring-1 ring-rose-400/40'
+                  : 'border-rose-500/40 bg-slate-900/90'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div
+                    className={`p-2.5 rounded-xl border shrink-0 ${
+                      liveCountdownStatus.isBlockingAccess
+                        ? 'bg-rose-500/20 border-rose-400/60 text-rose-300'
+                        : 'bg-slate-800 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                        Segmento de Conteo Regresivo de Acceso al Juego
+                      </h2>
+                      <span
+                        data-testid="admin-access-countdown-status-badge"
+                        className={`px-2 py-0.5 rounded text-[0.68rem] font-extrabold border ${
+                          liveCountdownStatus.isBlockingAccess
+                            ? 'bg-rose-500/25 border-rose-400/70 text-rose-200 animate-pulse'
+                            : 'bg-slate-800 border-slate-600 text-slate-300'
+                        }`}
+                      >
+                        {liveCountdownStatus.isBlockingAccess
+                          ? `ACTIVO · RESTAN ${liveCountdownStatus.formattedCountdown}`
+                          : 'DESACTIVADO POR DEFECTO'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Por defecto desactivado. Cuando está activado,{' '}
+                      <strong className="text-rose-300">
+                        nadie podrá acceder al juego hasta que termine el conteo regresivo
+                      </strong>
+                      . Tú determinas la cantidad de tiempo y el texto que verán los jugadores; al
+                      terminar el tiempo, esto se deshabilita automáticamente y pueden acceder al
+                      juego.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {liveCountdownStatus.isBlockingAccess ? (
+                    <button
+                      type="button"
+                      data-testid="admin-deactivate-countdown-btn"
+                      disabled={savingBusy}
+                      onClick={() => void handleUpdateAccessCountdown(false)}
+                      className="inline-flex items-center gap-2 rounded-xl border border-slate-500 bg-slate-800 hover:bg-slate-700 px-4 py-2 text-xs font-extrabold text-white transition cursor-pointer shadow-md"
+                    >
+                      <span>Desactivar Conteo Regresivo</span>
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    data-testid="admin-activate-countdown-btn"
+                    disabled={savingBusy}
+                    onClick={() => void handleUpdateAccessCountdown(true)}
+                    className="inline-flex items-center gap-2 rounded-xl border border-rose-300/80 bg-rose-600 hover:bg-rose-500 px-4 py-2 text-xs font-extrabold text-white transition cursor-pointer shadow-md"
+                  >
+                    <span>
+                      {liveCountdownStatus.isBlockingAccess
+                        ? 'Reiniciar / Actualizar Conteo Activo'
+                        : 'Activar Conteo Regresivo'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-2 border-t border-slate-800">
+                <div className="md:col-span-5 rounded-xl bg-slate-950/85 border border-slate-800 p-3.5 space-y-2">
+                  <div className="text-xs font-extrabold text-rose-200 uppercase tracking-wider">
+                    Cantidad de Tiempo del Conteo Regresivo
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 mb-1">
+                        Horas
+                      </label>
+                      <input
+                        data-testid="admin-countdown-hours-input"
+                        type="number"
+                        min={0}
+                        max={720}
+                        value={countdownHoursInput}
+                        onChange={(e) =>
+                          setCountdownHoursInput(Math.max(0, Math.floor(Number(e.target.value) || 0)))
+                        }
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-white text-center focus:border-rose-400 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 mb-1">
+                        Minutos
+                      </label>
+                      <input
+                        data-testid="admin-countdown-minutes-input"
+                        type="number"
+                        min={0}
+                        max={59}
+                        value={countdownMinutesInput}
+                        onChange={(e) =>
+                          setCountdownMinutesInput(
+                            Math.max(0, Math.min(59, Math.floor(Number(e.target.value) || 0)))
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-white text-center focus:border-rose-400 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-400 mb-1">
+                        Segundos
+                      </label>
+                      <input
+                        data-testid="admin-countdown-seconds-input"
+                        type="number"
+                        min={0}
+                        max={59}
+                        value={countdownSecondsInput}
+                        onChange={(e) =>
+                          setCountdownSecondsInput(
+                            Math.max(0, Math.min(59, Math.floor(Number(e.target.value) || 0)))
+                          )
+                        }
+                        className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-white text-center focus:border-rose-400 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1">
+                    <span>Duración total configurada:</span>
+                    <span className="font-mono font-bold text-rose-300">
+                      {computeConfiguredCountdownSeconds()} seg
+                    </span>
+                  </div>
+                </div>
+
+                <div className="md:col-span-7 rounded-xl bg-slate-950/85 border border-slate-800 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="admin-countdown-message-input"
+                      className="text-xs font-extrabold text-rose-200 uppercase tracking-wider"
+                    >
+                      Texto que podrán ver los jugadores durante el conteo regresivo
+                    </label>
+                    <button
+                      type="button"
+                      data-testid="admin-save-countdown-settings-btn"
+                      disabled={savingBusy}
+                      onClick={() =>
+                        void handleUpdateAccessCountdown(liveCountdownStatus.isBlockingAccess)
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-400/50 bg-rose-950/70 hover:bg-rose-900 px-2.5 py-1 text-[11px] font-extrabold text-rose-200 transition cursor-pointer"
+                    >
+                      <Save className="w-3 h-3" />
+                      Guardar Configuración
+                    </button>
+                  </div>
+                  <textarea
+                    id="admin-countdown-message-input"
+                    data-testid="admin-countdown-message-input"
+                    rows={2}
+                    maxLength={600}
+                    value={countdownMessageInput}
+                    onChange={(e) => setCountdownMessageInput(e.target.value)}
+                    placeholder="Escribe el mensaje que verán los jugadores mientras esperan que termine el conteo regresivo..."
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white focus:border-rose-400 focus:outline-none resize-none"
+                  />
+                  {liveCountdownStatus.isBlockingAccess && (
+                    <div
+                      data-testid="admin-access-countdown-live-timer"
+                      className="flex items-center justify-between rounded-lg bg-rose-950/60 border border-rose-500/40 px-3 py-1.5 text-xs"
+                    >
+                      <span className="text-rose-200 font-bold">
+                        Tiempo restante para habilitar acceso automático:
+                      </span>
+                      <span className="font-mono text-sm font-extrabold text-white">
+                        {liveCountdownStatus.formattedCountdown}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Supervisión, Activación Progresiva / Manual y Observación en Vivo de las 6 Zonas (1–6) */}
         <div

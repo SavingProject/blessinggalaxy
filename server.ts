@@ -372,6 +372,11 @@ import {
   DEFAULT_MOBILE_ADAPTIVE_MODE_ENABLED,
   DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED,
   DEFAULT_ARREGLO_DISPAROS_ENABLED,
+  DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
+  DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT,
+  normalizeAdminAccessCountdownConfig,
+  getAccessCountdownStatus,
+  normalizeSpaceBgWeightReductionPercent,
   setGlobalAdminShipCapacityLimits,
   computeStaggeredAttackCooldownTimestamp,
   processArregloDisparosFluidCombatBatch,
@@ -459,6 +464,7 @@ import {
   withdrawFromPlayerInGameWallet,
   getAdminPublicStatus,
   getPublicActiveBlockchainConfig,
+  autoDisableExpiredAdminAccessCountdownIfNeeded,
   loadOrInitEncryptedAdminVault,
   processEmptyPlayersWarningAndAutoPurge,
   setupOrAuthenticateSingleAdmin,
@@ -1447,6 +1453,17 @@ function migrateAndNormalizeWorld(parsed: GalaxyWorldState): GalaxyWorldState {
     typeof activeAdminCfg.arregloDisparosEnabled === 'boolean'
       ? activeAdminCfg.arregloDisparosEnabled
       : DEFAULT_ARREGLO_DISPAROS_ENABLED;
+  parsed.accessCountdown = normalizeAdminAccessCountdownConfig(
+    activeAdminCfg.accessCountdown,
+    loadNow
+  );
+  parsed.graphicOptimizationEnabled =
+    typeof activeAdminCfg.graphicOptimizationEnabled === 'boolean'
+      ? activeAdminCfg.graphicOptimizationEnabled
+      : DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED;
+  parsed.spaceBgWeightReductionPercent = normalizeSpaceBgWeightReductionPercent(
+    activeAdminCfg.spaceBgWeightReductionPercent
+  );
   setGlobalAdminShipCapacityLimits(activeAdminCfg.gameplayPricing?.shipCapacityLimits);
   parsed.clans = reconcileClansAndSyncAlliances({
     clans: Array.isArray(parsed.clans) ? parsed.clans : [],
@@ -1524,6 +1541,16 @@ function loadOrCreateWorld(): GalaxyWorldState {
         typeof activeCfg.arregloDisparosEnabled === 'boolean'
           ? activeCfg.arregloDisparosEnabled
           : DEFAULT_ARREGLO_DISPAROS_ENABLED;
+      normalized.accessCountdown = normalizeAdminAccessCountdownConfig(
+        activeCfg.accessCountdown
+      );
+      normalized.graphicOptimizationEnabled =
+        typeof activeCfg.graphicOptimizationEnabled === 'boolean'
+          ? activeCfg.graphicOptimizationEnabled
+          : DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED;
+      normalized.spaceBgWeightReductionPercent = normalizeSpaceBgWeightReductionPercent(
+        activeCfg.spaceBgWeightReductionPercent
+      );
       setGlobalAdminShipCapacityLimits(normalized.gameplayPricing?.shipCapacityLimits);
       normalized.clans = reconcileClansAndSyncAlliances({
         clans: Array.isArray(normalized.clans) ? normalized.clans : [],
@@ -1584,6 +1611,14 @@ function loadOrCreateWorld(): GalaxyWorldState {
     typeof activeCfg.arregloDisparosEnabled === 'boolean'
       ? activeCfg.arregloDisparosEnabled
       : DEFAULT_ARREGLO_DISPAROS_ENABLED;
+  fresh.accessCountdown = normalizeAdminAccessCountdownConfig(activeCfg.accessCountdown);
+  fresh.graphicOptimizationEnabled =
+    typeof activeCfg.graphicOptimizationEnabled === 'boolean'
+      ? activeCfg.graphicOptimizationEnabled
+      : DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED;
+  fresh.spaceBgWeightReductionPercent = normalizeSpaceBgWeightReductionPercent(
+    activeCfg.spaceBgWeightReductionPercent
+  );
   setGlobalAdminShipCapacityLimits(fresh.gameplayPricing?.shipCapacityLimits);
   fresh.clans = reconcileClansAndSyncAlliances({
     clans: Array.isArray(fresh.clans) ? fresh.clans : [],
@@ -8864,6 +8899,14 @@ async function startServer() {
         typeof world.arregloDisparosEnabled === 'boolean'
           ? world.arregloDisparosEnabled
           : DEFAULT_ARREGLO_DISPAROS_ENABLED,
+      accessCountdown: normalizeAdminAccessCountdownConfig(world.accessCountdown, nowMs),
+      graphicOptimizationEnabled:
+        typeof world.graphicOptimizationEnabled === 'boolean'
+          ? world.graphicOptimizationEnabled
+          : DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
+      spaceBgWeightReductionPercent: normalizeSpaceBgWeightReductionPercent(
+        world.spaceBgWeightReductionPercent
+      ),
       clans: (world.clans || []).filter((c) => normalizeZoneId(c.zoneId, 1) === z),
       zoneSummaries: getCachedZoneSummaries(nowMs, false),
       universalRankings: getCachedUniversalRankings(nowMs, false),
@@ -9337,6 +9380,14 @@ async function startServer() {
               typeof world.arregloDisparosEnabled === 'boolean'
                 ? world.arregloDisparosEnabled
                 : DEFAULT_ARREGLO_DISPAROS_ENABLED,
+            accessCountdown: normalizeAdminAccessCountdownConfig(world.accessCountdown, nowMs),
+            graphicOptimizationEnabled:
+              typeof world.graphicOptimizationEnabled === 'boolean'
+                ? world.graphicOptimizationEnabled
+                : DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
+            spaceBgWeightReductionPercent: normalizeSpaceBgWeightReductionPercent(
+              world.spaceBgWeightReductionPercent
+            ),
             zoneActivationOverrides: normalizeAdminZoneActivationOverrides(
               world.zoneActivationOverrides
             ),
@@ -9353,6 +9404,16 @@ async function startServer() {
 
   function broadcastStateSnapshot(immediateActionSync = false) {
     const now = Date.now();
+    // Si el conteo regresivo estaba activo y el tiempo terminó, deshabilitarlo automáticamente
+    if (world.accessCountdown?.enabled) {
+      const countdownSt = getAccessCountdownStatus(world.accessCountdown, now);
+      if (countdownSt.autoExpired) {
+        const autoRes = autoDisableExpiredAdminAccessCountdownIfNeeded(DATA_DIR, now);
+        world.accessCountdown = autoRes.accessCountdown;
+        immediateActionSync = true;
+        saveWorldToDisk(world);
+      }
+    }
     const maxFxRetentionMs =
       world.arregloDisparosEnabled || world.websocket3Enabled ? 1200 : 2600;
     world.recentCombatFX = world.recentCombatFX.filter((fx) => now - fx.timestamp <= maxFxRetentionMs);
@@ -10118,6 +10179,21 @@ async function startServer() {
 
   // Authentication & Registration Endpoint (with MetaMask + Username/Password Dual Access & Auto-Save + Automatic Client Snapshot Recovery)
   app.post('/api/auth/login', (req, res) => {
+    const loginNow = Date.now();
+    if (world.accessCountdown?.enabled) {
+      const countdownSt = getAccessCountdownStatus(world.accessCountdown, loginNow);
+      if (countdownSt.autoExpired) {
+        const autoRes = autoDisableExpiredAdminAccessCountdownIfNeeded(DATA_DIR, loginNow);
+        world.accessCountdown = autoRes.accessCountdown;
+        saveWorldToDisk(world);
+      } else if (countdownSt.isBlockingAccess) {
+        res.status(423).json({
+          error: `${countdownSt.messageText} (Tiempo restante: ${countdownSt.formattedCountdown})`,
+          accessCountdown: world.accessCountdown,
+        });
+        return;
+      }
+    }
     const { username, password, metamaskAddress, autoClaimStarterBase, clientBackup } = req.body || {};
     const cleanName = String(username || '').trim();
     const cleanPass = String(password || '').trim();
@@ -10886,6 +10962,9 @@ async function startServer() {
         mobileAdaptiveModeEnabled,
         websocket3Enabled,
         arregloDisparosEnabled,
+        accessCountdown,
+        graphicOptimizationEnabled,
+        spaceBgWeightReductionPercent,
         zoneActivationOverrides,
         setZoneActivationOverride,
         gameplayPricing,
@@ -10937,6 +11016,14 @@ async function startServer() {
           typeof websocket3Enabled === 'boolean' ? websocket3Enabled : undefined,
         arregloDisparosEnabled:
           typeof arregloDisparosEnabled === 'boolean' ? arregloDisparosEnabled : undefined,
+        accessCountdown:
+          accessCountdown && typeof accessCountdown === 'object' ? accessCountdown : undefined,
+        graphicOptimizationEnabled:
+          typeof graphicOptimizationEnabled === 'boolean' ? graphicOptimizationEnabled : undefined,
+        spaceBgWeightReductionPercent:
+          typeof spaceBgWeightReductionPercent !== 'undefined'
+            ? Number(spaceBgWeightReductionPercent)
+            : undefined,
         zoneActivationOverrides:
           zoneActivationOverrides && typeof zoneActivationOverrides === 'object'
             ? zoneActivationOverrides
@@ -11030,6 +11117,25 @@ async function startServer() {
       const arregloDisparosChanged =
         Boolean(world.arregloDisparosEnabled) !== nextArregloDisparosEnabled;
       world.arregloDisparosEnabled = nextArregloDisparosEnabled;
+      const nextAccessCountdown = normalizeAdminAccessCountdownConfig(
+        updated.config?.accessCountdown
+      );
+      const accessCountdownChanged =
+        JSON.stringify(world.accessCountdown || null) !== JSON.stringify(nextAccessCountdown);
+      world.accessCountdown = nextAccessCountdown;
+      const nextGraphicOptimizationEnabled =
+        typeof updated.config?.graphicOptimizationEnabled === 'boolean'
+          ? updated.config.graphicOptimizationEnabled
+          : DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED;
+      const graphicOptimizationChanged =
+        Boolean(world.graphicOptimizationEnabled) !== nextGraphicOptimizationEnabled;
+      world.graphicOptimizationEnabled = nextGraphicOptimizationEnabled;
+      const nextSpaceBgReductionPercent = normalizeSpaceBgWeightReductionPercent(
+        updated.config?.spaceBgWeightReductionPercent
+      );
+      const spaceBgReductionChanged =
+        world.spaceBgWeightReductionPercent !== nextSpaceBgReductionPercent;
+      world.spaceBgWeightReductionPercent = nextSpaceBgReductionPercent;
       world.zoneActivationOverrides = normalizeAdminZoneActivationOverrides(
         updated.config?.zoneActivationOverrides
       );
@@ -11057,6 +11163,9 @@ async function startServer() {
         mobileAdaptiveModeChanged ||
         websocket3Changed ||
         arregloDisparosChanged ||
+        accessCountdownChanged ||
+        graphicOptimizationChanged ||
+        spaceBgReductionChanged ||
         typeof zoneActivationOverrides !== 'undefined' ||
         typeof setZoneActivationOverride !== 'undefined' ||
         typeof gameplayPricing !== 'undefined'
@@ -12398,6 +12507,21 @@ async function startServer() {
 
   // Authoritative Action Endpoint (shared between HTTP POST /api/action and low-latency WebSocket ws:action)
   function handleAuthoritativeAction(req: express.Request, res: express.Response) {
+    const actionNow = Date.now();
+    if (world.accessCountdown?.enabled) {
+      const countdownSt = getAccessCountdownStatus(world.accessCountdown, actionNow);
+      if (countdownSt.autoExpired) {
+        const autoRes = autoDisableExpiredAdminAccessCountdownIfNeeded(DATA_DIR, actionNow);
+        world.accessCountdown = autoRes.accessCountdown;
+        saveWorldToDisk(world);
+      } else if (countdownSt.isBlockingAccess) {
+        res.status(423).json({
+          error: `${countdownSt.messageText} (Tiempo restante: ${countdownSt.formattedCountdown})`,
+          accessCountdown: world.accessCountdown,
+        });
+        return;
+      }
+    }
     const { playerId, action, payload } = req.body || {};
     const player = world.players[playerId];
     if (!player) {

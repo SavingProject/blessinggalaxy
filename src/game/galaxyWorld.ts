@@ -1,14 +1,18 @@
 import {
+  AdminAccessCountdownConfig,
   AdminGameplayPricingConfig,
   AdminRenderFpsOption,
   AwayModeScheduleConfig,
   BASE_INITIAL_PURCHASE_COST_BLOCKS,
   BASE_SEPARATION_DISTANCE,
   BASES_PER_ZONE,
+  createDefaultAdminAccessCountdownConfig,
   DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
+  DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
   DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
   DEFAULT_RENDER_2D_MODE_ENABLED,
   DEFAULT_RENDER_FPS,
+  DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT,
   GalaxyClan,
   PlayerMenuPreferences,
   BaseAutoSuperWeaponConfig,
@@ -720,6 +724,11 @@ export interface GalaxyWorldState {
   websocket3Enabled?: boolean;
   // Botón arreglo disparos en el Admin para solucionar la fluidez en las batallas para que los disparos y lo que sucede no tenga pausas (por defecto false)
   arregloDisparosEnabled?: boolean;
+  // Segmento de conteo regresivo en Admin (por defecto desactivado; cuando está activado nadie puede acceder al juego hasta terminar, y al terminar se deshabilita automáticamente)
+  accessCountdown?: AdminAccessCountdownConfig;
+  // Botón para optimización gráfico en el Admin (por defecto false = inactivo; reduce el peso de la imagen de fondo del espacio hasta un 85% menos o porcentaje editable)
+  graphicOptimizationEnabled?: boolean;
+  spaceBgWeightReductionPercent?: number;
 }
 
 const BASE_PREFIXES = [
@@ -1629,5 +1638,8 @@ export function createInitialGalaxyWorld(): GalaxyWorldState {
     ramServerOnlyModeEnabled: DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
     render2DModeEnabled: DEFAULT_RENDER_2D_MODE_ENABLED,
     performanceMonitorEnabled: DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
+    accessCountdown: createDefaultAdminAccessCountdownConfig(),
+    graphicOptimizationEnabled: DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
+    spaceBgWeightReductionPercent: DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT,
   };
 }
