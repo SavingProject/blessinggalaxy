@@ -17081,11 +17081,11 @@ server {
  * congestión TLS/red, garantizando que todos los jugadores permanezcan sincronizados al mismo tick real
  * (nunca con minutos de retraso) y salten inmediatamente al estado actual en cuanto la conexión drena.
  */
-export const REALTIME_MAX_UNACKED_FRAMES = 6;
-export const REALTIME_MAX_UNACKED_BYTES = 220 * 1024;
-export const REALTIME_ACK_STALL_TIMEOUT_MS = 1200;
-export const REALTIME_RESYNC_PROBE_COOLDOWN_MS = 1600;
-export const REALTIME_CLIENT_STALE_FRAME_LAG_MS = 1600;
+export const REALTIME_MAX_UNACKED_FRAMES = 18;
+export const REALTIME_MAX_UNACKED_BYTES = 1536 * 1024;
+export const REALTIME_ACK_STALL_TIMEOUT_MS = 2800;
+export const REALTIME_RESYNC_PROBE_COOLDOWN_MS = 4500;
+export const REALTIME_CLIENT_STALE_FRAME_LAG_MS = 3500;
 
 export interface ClientRealtimeSyncFlowState {
   lastSentTick: number;
@@ -17151,6 +17151,7 @@ export function evaluateClientRealtimeDispatch(params: {
   wsBackpressureLimit: number;
   wsRecoveryLimit: number;
   nowMs?: number;
+  isPriorityAction?: boolean;
 }): {
   decision: ClientRealtimeDispatchDecision;
   nextFlow: ClientRealtimeSyncFlowState;
@@ -17170,9 +17171,23 @@ export function evaluateClientRealtimeDispatch(params: {
     };
   }
 
+  // Las acciones directas del jugador (ej. mover/atacar naves) siempre se entregan salvo que el socket esté saturado
+  if (params.isPriorityAction) {
+    return {
+      decision: 'send_delta',
+      nextFlow: {
+        ...cur,
+        unackedFrames: Math.min(REALTIME_MAX_UNACKED_FRAMES, cur.unackedFrames + 1),
+        unackedBytes: cur.unackedBytes + bytes,
+        lastSentTick: params.currentTick,
+        lastSentAtMs: nowMs,
+      },
+    };
+  }
+
   const refActivityMs = Math.max(cur.lastAckAtMs, cur.lastResyncSentAtMs);
   const isAckStalled =
-    cur.unackedFrames >= 2 &&
+    cur.unackedFrames >= 4 &&
     cur.lastSentAtMs > 0 &&
     nowMs - refActivityMs >= REALTIME_ACK_STALL_TIMEOUT_MS;
   const isWindowFull =
@@ -17183,7 +17198,8 @@ export function evaluateClientRealtimeDispatch(params: {
   if (cur.needsLiveResync) {
     const canProbeResync =
       params.wsBufferedAmount < params.wsRecoveryLimit &&
-      (!isWindowFull || nowMs - cur.lastResyncSentAtMs >= REALTIME_RESYNC_PROBE_COOLDOWN_MS);
+      ((cur.unackedFrames === 0 && !isWindowFull) ||
+        nowMs - cur.lastResyncSentAtMs >= REALTIME_RESYNC_PROBE_COOLDOWN_MS);
     if (canProbeResync) {
       return {
         decision: 'send_full_resync',
@@ -17191,7 +17207,8 @@ export function evaluateClientRealtimeDispatch(params: {
           ...cur,
           needsLiveResync: false,
           unackedFrames: 1,
-          unackedBytes: bytes,
+          // Nunca contabilizar el tamaño del paquete de recuperación contra la ventana de deltas para evitar espirales de congestión
+          unackedBytes: 0,
           lastSentTick: params.currentTick,
           lastSentAtMs: nowMs,
           lastResyncSentAtMs: nowMs,
@@ -17298,7 +17315,7 @@ export function evaluateIncomingFrameRealTimeLag(
   return {
     lagMs,
     isStale: lagMs >= REALTIME_CLIENT_STALE_FRAME_LAG_MS,
-    dropStaleCombatFx: lagMs >= 2200,
+    dropStaleCombatFx: lagMs >= REALTIME_CLIENT_STALE_FRAME_LAG_MS,
   };
 }
 

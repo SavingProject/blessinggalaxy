@@ -652,7 +652,7 @@ export default function App() {
       if (!forceImmediate && tick <= lastAckTickSent && nowAck - lastAckSentAtMs < 200) {
         return;
       }
-      if (!forceImmediate && nowAck - lastAckSentAtMs < 90) {
+      if (!forceImmediate && nowAck - lastAckSentAtMs < 150) {
         return;
       }
       lastAckSentAtMs = nowAck;
@@ -673,7 +673,7 @@ export default function App() {
     const requestImmediateLiveSyncIfNeeded = (reason: string) => {
       if (!ws || ws.readyState !== WebSocket.OPEN) return;
       const nowReq = Date.now();
-      if (nowReq - lastStaleResyncRequestedAtMs < 1800) return;
+      if (nowReq - lastStaleResyncRequestedAtMs < 8000) return;
       lastStaleResyncRequestedAtMs = nowReq;
       try {
         ws.send(
@@ -768,8 +768,8 @@ export default function App() {
         }
         const srvTick = typeof (msg as any).serverTick === 'number' ? (msg as any).serverTick : 0;
         const curClientTick = worldRef.current?.tickCount ?? 0;
-        if (srvTick > 0 && curClientTick > 0 && srvTick - curClientTick >= 45) {
-          // El cliente quedó >1.5s detrás del servidor en tiempo real: forzar resync inmediato
+        if (srvTick > 0 && curClientTick > 0 && srvTick - curClientTick >= 150) {
+          // El cliente quedó >5s detrás del servidor en tiempo real: solicitar resync ligero
           requestImmediateLiveSyncIfNeeded('pong_tick_drift');
         }
         worldSyncCoordinatorRef.current = {
@@ -802,7 +802,7 @@ export default function App() {
       }
 
       wsPerfStatsRef.current.processedInWindow += 1;
-      if (typeof msg.serverTime === 'number' && msg.serverTime > 0) {
+      if (!clockDrift.calibrated && typeof msg.serverTime === 'number' && msg.serverTime > 0) {
         const approxOneWay = Math.max(1, Math.min(450, Math.abs(Date.now() - msg.serverTime)));
         wsPerfStatsRef.current.latencyMs = Math.round(
           wsPerfStatsRef.current.latencyMs * 0.85 + approxOneWay * 0.15
@@ -1514,13 +1514,15 @@ export default function App() {
 
     connectWs();
 
-    // Lightweight HTTP delta fallback only when WebSocket is disconnected or stalled (>1400ms without packets)
+    // Lightweight HTTP delta fallback ONLY when WebSocket is closed or silent for >5000ms
     let deltaFetchInFlight = false;
     fallbackPollTimer = setInterval(() => {
       if (unmounted || deltaFetchInFlight) return;
       const wsHealthy = ws?.readyState === WebSocket.OPEN;
       const httpsTuning = computeHttpsNginxRuntimeTuning(worldRef.current?.httpsConfig);
-      const silenceThresholdMs = wsHealthy ? httpsTuning.clientStallFallbackMs : 260;
+      const silenceThresholdMs = wsHealthy
+        ? Math.max(5000, httpsTuning.clientStallFallbackMs)
+        : 900;
       if (performance.now() - lastPacketPerfTime < silenceThresholdMs) return;
       deltaFetchInFlight = true;
       fetch(`/api/delta${buildZoneQuery(currentPlayerIdRef.current, activeZoneIdRef.current)}`, {
@@ -1534,7 +1536,7 @@ export default function App() {
         .finally(() => {
           deltaFetchInFlight = false;
         });
-    }, 220);
+    }, 1000);
 
     // Al regresar a la pestaña del juego tras estar en segundo plano, saltar de inmediato al estado real del servidor
     const handleVisibilityChange = () => {

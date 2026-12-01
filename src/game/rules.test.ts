@@ -8679,8 +8679,9 @@ test('Configuración HTTPS (disabled by default): WebSocket + HTTPS + Nginx tuni
   }
 });
 
-test('HTTPS/Nginx Reverse-Proxy Anti-Bufferbloat: end-to-end ws:ack flow control prevents multi-minute PC desync, calibrates server clock offset, detects stale frames, and accepts live resync snapshots', () => {
-  // 1. Even when Node->Nginx loopback wsBufferedAmount === 0, unacked window stops bufferbloat after REALTIME_MAX_UNACKED_FRAMES
+test('HTTPS/Nginx Reverse-Proxy Anti-Bufferbloat: end-to-end ws:ack flow control prevents multi-minute PC desync, avoids snapshot congestion spirals, prioritizes player orders, calibrates server clock offset, and detects stale frames', () => {
+  // 1. Even when Node->Nginx loopback wsBufferedAmount === 0, unacked window allows healthy HTTPS internet RTT
+  //    (REALTIME_MAX_UNACKED_FRAMES = 18) and stops bufferbloat cleanly on the next frame
   let flow = createClientRealtimeSyncFlowState(10_000);
   for (let i = 1; i <= REALTIME_MAX_UNACKED_FRAMES; i++) {
     const res = evaluateClientRealtimeDispatch({
@@ -8688,33 +8689,47 @@ test('HTTPS/Nginx Reverse-Proxy Anti-Bufferbloat: end-to-end ws:ack flow control
       currentTick: 100 + i * 2,
       payloadBytes: 8_000,
       wsBufferedAmount: 0, // Local Nginx loopback reports 0 buffered bytes!
-      wsBackpressureLimit: 192 * 1024,
-      wsRecoveryLimit: 64 * 1024,
+      wsBackpressureLimit: 384 * 1024,
+      wsRecoveryLimit: 128 * 1024,
       nowMs: 10_000 + i * 66,
     });
     assert.equal(res.decision, 'send_delta');
     flow = res.nextFlow;
   }
 
-  // Next frame MUST be skipped (not stuffed into Nginx buffer) and flagged for live resync
+  // Next frame MUST be skipped (not stuffed into Nginx buffer) and flagged for lightweight live resync
   const congested = evaluateClientRealtimeDispatch({
     flow,
     currentTick: 100 + (REALTIME_MAX_UNACKED_FRAMES + 1) * 2,
     payloadBytes: 8_000,
     wsBufferedAmount: 0,
-    wsBackpressureLimit: 192 * 1024,
-    wsRecoveryLimit: 64 * 1024,
-    nowMs: 10_500,
+    wsBackpressureLimit: 384 * 1024,
+    wsRecoveryLimit: 128 * 1024,
+    nowMs: 11_300,
   });
   assert.equal(congested.decision, 'skip_congested');
   assert.equal(congested.nextFlow.needsLiveResync, true);
   assert.equal(congested.nextFlow.totalSkippedForBackpressure, 1);
 
-  // 2. As soon as the player's browser sends ws:ack for the latest sent tick, the server snaps them directly to live state via full resync
+  // Player priority action (e.g. fleet_order click) MUST still be delivered immediately if socket is not saturated
+  const priorityOrder = evaluateClientRealtimeDispatch({
+    flow: congested.nextFlow,
+    currentTick: 100 + (REALTIME_MAX_UNACKED_FRAMES + 2) * 2,
+    payloadBytes: 2_400,
+    wsBufferedAmount: 0,
+    wsBackpressureLimit: 384 * 1024,
+    wsRecoveryLimit: 128 * 1024,
+    nowMs: 11_320,
+    isPriorityAction: true,
+  });
+  assert.equal(priorityOrder.decision, 'send_delta');
+
+  // 2. As soon as the player's browser sends ws:ack for the latest sent tick, the server sends a lightweight catch-up
+  //    delta and resets unackedBytes = 0 so the very next delta NEVER falsely trips congestion again!
   const ackedFlow = recordClientRealtimeAck(
     congested.nextFlow,
     congested.nextFlow.lastSentTick,
-    10_700
+    11_500
   );
   assert.equal(ackedFlow.unackedFrames, 0);
   assert.equal(ackedFlow.unackedBytes, 0);
@@ -8723,15 +8738,29 @@ test('HTTPS/Nginx Reverse-Proxy Anti-Bufferbloat: end-to-end ws:ack flow control
   const catchup = evaluateClientRealtimeDispatch({
     flow: ackedFlow,
     currentTick: 250,
-    payloadBytes: 24_000,
+    payloadBytes: 420_000,
     wsBufferedAmount: 0,
-    wsBackpressureLimit: 192 * 1024,
-    wsRecoveryLimit: 64 * 1024,
-    nowMs: 10_766,
+    wsBackpressureLimit: 384 * 1024,
+    wsRecoveryLimit: 128 * 1024,
+    nowMs: 11_566,
   });
   assert.equal(catchup.decision, 'send_full_resync');
   assert.equal(catchup.nextFlow.needsLiveResync, false);
+  assert.equal(catchup.nextFlow.unackedBytes, 0);
+  assert.equal(catchup.nextFlow.unackedFrames, 1);
   assert.equal(catchup.nextFlow.lastSentTick, 250);
+
+  // Immediately following delta tick MUST proceed smoothly (no death spiral!)
+  const afterCatchup = evaluateClientRealtimeDispatch({
+    flow: catchup.nextFlow,
+    currentTick: 252,
+    payloadBytes: 6_000,
+    wsBufferedAmount: 0,
+    wsBackpressureLimit: 384 * 1024,
+    wsRecoveryLimit: 128 * 1024,
+    nowMs: 11_632,
+  });
+  assert.equal(afterCatchup.decision, 'send_delta');
 
   // 3. NTP clock offset calibration & stale-frame detection (handles different PC clocks cleanly!)
   let clock = createClientClockDriftState();

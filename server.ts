@@ -438,6 +438,7 @@ import {
   createClientRealtimeSyncFlowState,
   recordClientRealtimeAck,
   evaluateClientRealtimeDispatch,
+  REALTIME_RESYNC_PROBE_COOLDOWN_MS,
 } from './src/game/rules';
 import {
   ActiveBaseSuperWeaponInstance,
@@ -8953,7 +8954,19 @@ async function startServer() {
   const wss = new WebSocketServer({
     server,
     path: '/ws',
-    perMessageDeflate: false,
+    perMessageDeflate: {
+      zlibDeflateOptions: {
+        level: 1,
+        memLevel: 7,
+      },
+      zlibInflateOptions: {
+        chunkSize: 16 * 1024,
+      },
+      clientNoContextTakeover: true,
+      serverNoContextTakeover: true,
+      concurrencyLimit: 10,
+      threshold: 1024,
+    },
     maxPayload: 15 * 1024 * 1024,
   });
   // Emitir X-Accel-Buffering: no en el propio handshake 101 de WebSocket para desactivar el buffering del proxy Nginx inmediatamente sobre HTTPS
@@ -9173,6 +9186,7 @@ async function startServer() {
   const lastBroadcastShipSnap = new Map<string, CompactShipBroadcastSnapshot>();
   const lastBroadcastBaseSig = new Map<string, string>();
   const lastBroadcastPlayerSig = new Map<string, string>();
+  const lastBroadcastShipFullSig = new Map<string, string>();
   const broadcastedCombatFxIds = new Set<string>();
   const lastBroadcastHistorySigByZone = new Map<number, string>();
   const lastBroadcastMessagesSigByZone = new Map<number, string>();
@@ -9226,7 +9240,8 @@ async function startServer() {
     const antiAtomicSig = b.activeAntiAtomicShield
       ? `${b.activeAntiAtomicShield.id}:${b.activeAntiAtomicShield.remainingUses}:${b.activeAntiAtomicShield.expiresAt}:${b.activeAntiAtomicShield.linkedAtomicShotBaseId || ''}`
       : '0';
-    return `${b.zoneId || 1}|${Math.round(b.x)}|${Math.round(b.y)}|${Math.round(b.crystalNode?.x || 0)}|${Math.round(b.crystalNode?.y || 0)}|${b.ownerId || ''}|${b.ownerName || ''}|${b.name}|${b.level}|${Math.round(b.energy)}|${b.maxEnergy}|${b.isDestroyed ? 1 : 0}|${b.destroyedAt || 0}|${b.rebuildCompletesAt || 0}|${b.clanRebuild50PaidByClanId || ''}:${b.clanRebuild50PaidAmountBlocks || 0}|${b.upgradeCompletesAt || 0}|${Math.round(b.storedCrystals)}|${Math.round(b.crystalNode?.remaining || 0)}|${b.crystalNode?.depletedAt || 0}|${b.truceUntil || 0}|${b.awayModeUntil || 0}|${b.flagId || ''}|${b.flagShowOnShips ? 1 : 0}|${b.shipBuildQueue?.length || 0}|${b.defenseBuildQueue?.length || 0}|${b.superWeaponCooldownUntil || 0}|${b.galacticJumps || 0}|${b.reservedForWaitlistPlayerId || ''}|${b.reservedForWaitlistExpiresAt || 0}|${autoSwSig}|${bridgeSig}|${defSig}|${storedSw}|${activeSw}|${antiAtomicSig}`;
+    const crystalNodeBucket = Math.floor((b.crystalNode?.remaining || 0) / 10);
+    return `${b.zoneId || 1}|${Math.round(b.x)}|${Math.round(b.y)}|${Math.round(b.crystalNode?.x || 0)}|${Math.round(b.crystalNode?.y || 0)}|${b.ownerId || ''}|${b.ownerName || ''}|${b.name}|${b.level}|${Math.round(b.energy)}|${b.maxEnergy}|${b.isDestroyed ? 1 : 0}|${b.destroyedAt || 0}|${b.rebuildCompletesAt || 0}|${b.clanRebuild50PaidByClanId || ''}:${b.clanRebuild50PaidAmountBlocks || 0}|${b.upgradeCompletesAt || 0}|${Math.round(b.storedCrystals)}|${crystalNodeBucket}|${b.crystalNode?.depletedAt || 0}|${b.truceUntil || 0}|${b.awayModeUntil || 0}|${b.flagId || ''}|${b.flagShowOnShips ? 1 : 0}|${b.shipBuildQueue?.length || 0}|${b.defenseBuildQueue?.length || 0}|${b.superWeaponCooldownUntil || 0}|${b.galacticJumps || 0}|${b.reservedForWaitlistPlayerId || ''}|${b.reservedForWaitlistExpiresAt || 0}|${autoSwSig}|${bridgeSig}|${defSig}|${storedSw}|${activeSw}|${antiAtomicSig}`;
   }
 
   function getPlayerBroadcastSignature(p: PlayerAccount): string {
@@ -9287,12 +9302,14 @@ async function startServer() {
 
   function syncBroadcastSignaturesWithCurrentWorld() {
     lastBroadcastShipSnap.clear();
+    lastBroadcastShipFullSig.clear();
     const countsByZone = new Map<number, number>();
     for (let i = 0; i < world.ships.length; i++) {
       const s = world.ships[i];
       const sz = getShipZoneId(s);
       countsByZone.set(sz, (countsByZone.get(sz) || 0) + 1);
       lastBroadcastShipSnap.set(s.id, buildSmartShipDeltaPatch(s, undefined).nextSnapshot);
+      lastBroadcastShipFullSig.set(s.id, getShipBroadcastSignature(s));
     }
     lastBroadcastShipCountByZone.clear();
     for (let z = 1; z <= GALAXY_ZONE_COUNT; z++) {
@@ -9444,8 +9461,18 @@ async function startServer() {
           changedShips.push(patch);
         }
       }
+    } else if (commitDeduplication) {
+      // Modo estándar optimizado: transmite el estado completo únicamente de las naves que realmente cambiaron
+      // (movimiento, rotación, vida, orden, carga, salto, etc.), evitando re-serializar cientos de naves estacionarias
+      for (let i = 0; i < candidateShips.length; i++) {
+        const s = candidateShips[i];
+        const sig = getShipBroadcastSignature(s);
+        if (forceImmediateMeta || lastBroadcastShipFullSig.get(s.id) !== sig) {
+          lastBroadcastShipFullSig.set(s.id, sig);
+          changedShips.push(s);
+        }
+      }
     } else {
-      // Modo estándar (por defecto): transmite el estado completo de las naves activas
       for (let i = 0; i < candidateShips.length; i++) {
         changedShips.push(candidateShips[i]);
       }
@@ -9676,20 +9703,86 @@ async function startServer() {
     };
   }
 
+  /**
+   * Delta ligero de recuperación en vivo (catch-up): contiene SOLO estado de combate y movimiento actual
+   * de la zona (naves, bases, jugadores activos, FX frescos <= 1.4s y jefes especiales), sin rankings globales,
+   * historiales ni catálogos pesados. Es 10-20x más pequeño que buildFullWorldObject y evita colapsos por congestión.
+   */
+  function buildLiveCatchupDeltaObject(zoneId = 1, nowMs = Date.now()) {
+    const z = normalizeZoneId(zoneId, 1);
+    const zoneBases = world.bases.filter((b) => getBaseZoneId(b) === z);
+    const zoneBaseIds = new Set(zoneBases.map((b) => b.id));
+    const zoneShips = world.ships.filter((s) => getShipZoneId(s) === z);
+    const activePlayers: Record<string, PlayerAccount> = {};
+    for (const [k, p] of Object.entries(world.players)) {
+      const pZone = p.baseId
+        ? zoneBaseIds.has(p.baseId)
+          ? z
+          : getPlayerZoneId(p)
+        : normalizeZoneId(p.zoneId, 1);
+      if (pZone !== z) continue;
+      if (
+        !k.startsWith('faction-') ||
+        p.kills > 4 ||
+        p.basesConquered > 0 ||
+        (p.alliedPlayerIds && p.alliedPlayerIds.length > 0) ||
+        (p.declaredWarOnIds && p.declaredWarOnIds.length > 0)
+      ) {
+        activePlayers[k] = {
+          ...p,
+          zoneId: pZone,
+          passwordHash: '',
+          encryptedWalletBinding: null,
+          encryptedResourceVault: null,
+          securitySeal: null,
+        };
+      }
+    }
+    const freshZoneFx = (world.recentCombatFX || []).filter(
+      (fx) =>
+        nowMs - fx.timestamp <= 1400 &&
+        (typeof fx.zoneId === 'number' ? fx.zoneId === z : getZoneIdForPoint(fx.fromX, fx.fromY) === z)
+    );
+    return {
+      version: world.version,
+      lastSavedAt: world.lastSavedAt,
+      tickCount: world.tickCount,
+      activeZoneId: z,
+      crystalYieldMultiplier: world.crystalYieldMultiplier,
+      combatSpeedMultiplier: world.combatSpeedMultiplier,
+      players: activePlayers,
+      changedBases: zoneBases,
+      ships: zoneShips,
+      recentCombatFX: freshZoneFx.length > 360 ? freshZoneFx.slice(freshZoneFx.length - 360) : freshZoneFx,
+      titanusState: getZoneTitanusState(z),
+      blessState: getZoneBlessState(z),
+      bless2State: getZoneBless2State(z),
+    };
+  }
+
   let lastImmediateBroadcastAtMs = 0;
   let pendingImmediateBroadcast = false;
+  let pendingImmediateIncludeSlowMeta = false;
 
-  function broadcastStateSnapshot(immediateActionSync = false) {
+  function broadcastStateSnapshot(
+    immediateActionSync = false,
+    includeSlowMeta = immediateActionSync
+  ) {
     const now = Date.now();
     // Coalescer ráfagas de broadcastStateSnapshot(true) (<25ms) para que múltiples clics simultáneos
     // no serialicen el mundo entero 10 veces seguidas sobre HTTPS/Nginx
     if (immediateActionSync && now - lastImmediateBroadcastAtMs < 25) {
       pendingImmediateBroadcast = true;
+      if (includeSlowMeta) pendingImmediateIncludeSlowMeta = true;
       return;
     }
     if (immediateActionSync) {
       lastImmediateBroadcastAtMs = now;
       pendingImmediateBroadcast = false;
+      if (pendingImmediateIncludeSlowMeta) {
+        includeSlowMeta = true;
+        pendingImmediateIncludeSlowMeta = false;
+      }
     }
 
     // Si el conteo regresivo estaba activo y el tiempo terminó, deshabilitarlo automáticamente
@@ -9699,6 +9792,7 @@ async function startServer() {
         const autoRes = autoDisableExpiredAdminAccessCountdownIfNeeded(DATA_DIR, now);
         world.accessCountdown = autoRes.accessCountdown;
         immediateActionSync = true;
+        includeSlowMeta = true;
         saveWorldToDisk(world);
       }
     }
@@ -9712,6 +9806,7 @@ async function startServer() {
         const vaultProcessed = processDueAdminBroadcastMessagesInVault(DATA_DIR, now);
         world.adminBroadcastMessages = vaultProcessed.adminBroadcastMessages;
         immediateActionSync = true;
+        includeSlowMeta = true;
         saveWorldToDisk(world);
       }
     }
@@ -9751,46 +9846,55 @@ async function startServer() {
     }
 
     const httpsTuning = computeHttpsNginxRuntimeTuning(world.httpsConfig);
-    // Espaciar snapshots completos gigantes al menos cada 30s (45s con Configuración HTTPS activo);
-    // los clientes que necesiten resync instantáneo lo reciben bajo demanda vía ws:ack / ws:request_sync.
-    const fullSyncInterval = Math.max(900, httpsTuning.fullSyncIntervalTicks);
+    // Nunca enviar un snapshot completo gigante de 400KB+ en medio de una batalla activa;
+    // solo enviarlo en calma cada ~120s (3600 ticks). La recuperación por congestión usa buildLiveCatchupDeltaObject ligero.
+    const fullSyncInterval = Math.max(3600, httpsTuning.fullSyncIntervalTicks);
     const isPeriodicFull =
-      !immediateActionSync && world.tickCount > 0 && world.tickCount % fullSyncInterval === 0;
+      !immediateActionSync &&
+      world.recentCombatFX.length === 0 &&
+      world.tickCount > 0 &&
+      world.tickCount % fullSyncInterval === 0;
     if (isPeriodicFull) {
       getCachedZoneSummaries(now, true);
       getCachedUniversalRankings(now, true);
       syncBroadcastSignaturesWithCurrentWorld();
-    } else if (immediateActionSync) {
+    } else if (includeSlowMeta) {
       getCachedZoneSummaries(now, true);
     }
 
     const payloadByZone = new Map<number, string>();
     const payloadBytesByZone = new Map<number, number>();
-    const fullPayloadByZone = new Map<number, string>();
-    const getFullZonePayload = (z: number): string => {
-      let cached = fullPayloadByZone.get(z);
+    const catchupPayloadByZone = new Map<number, string>();
+    const getLiveCatchupDeltaPayload = (z: number): string => {
+      let cached = catchupPayloadByZone.get(z);
       if (!cached) {
         cached = JSON.stringify({
-          type: 'world:tick',
+          type: 'world:delta',
           serverTime: now,
-          world: buildFullWorldObject(z),
+          immediateUiSync: false,
+          delta: buildLiveCatchupDeltaObject(z, now),
         });
-        fullPayloadByZone.set(z, cached);
+        catchupPayloadByZone.set(z, cached);
       }
       return cached;
     };
 
     for (const z of activeZones) {
       if (isPeriodicFull) {
-        const fullStr = getFullZonePayload(z);
+        const fullStr = JSON.stringify({
+          type: 'world:tick',
+          serverTime: now,
+          world: buildFullWorldObject(z),
+        });
         payloadByZone.set(z, fullStr);
-        payloadBytesByZone.set(z, Buffer.byteLength(fullStr, 'utf8'));
+        // No penalizar la ventana de deltas con el tamaño del snapshot periódico de calma
+        payloadBytesByZone.set(z, 0);
       } else {
         const deltaStr = JSON.stringify({
           type: 'world:delta',
           serverTime: now,
-          immediateUiSync: immediateActionSync,
-          delta: buildDeltaObject(z, true, immediateActionSync),
+          immediateUiSync: includeSlowMeta,
+          delta: buildDeltaObject(z, true, includeSlowMeta),
         });
         payloadByZone.set(z, deltaStr);
         payloadBytesByZone.set(z, Buffer.byteLength(deltaStr, 'utf8'));
@@ -9798,19 +9902,19 @@ async function startServer() {
     }
 
     // Control de flujo extremo-a-extremo (ws:ack + bufferedAmount):
-    // Impide que proxies HTTPS/Nginx acumulen megabytes de frames antiguos en buffer local,
-    // manteniendo a todas las PCs sincronizadas exactamente al tiempo real del servidor.
+    // Impide que proxies HTTPS/Nginx acumulen frames antiguos en buffer local sin jamás inundar
+    // con snapshots completos gigantes; las acciones del jugador tienen prioridad inmediata.
     const wsBackpressureLimit = httpsTuning.active
       ? httpsTuning.wsBackpressureBytes
-      : 192 * 1024;
+      : 384 * 1024;
     const wsRecoveryLimit = httpsTuning.active
       ? httpsTuning.wsRecoveryBytes
-      : 64 * 1024;
+      : 128 * 1024;
     for (const [ws, info] of clients.entries()) {
       if (ws.readyState !== WebSocket.OPEN) continue;
       const zPayload = payloadByZone.get(info.zoneId);
       if (!zPayload) continue;
-      const zBytes = payloadBytesByZone.get(info.zoneId) ?? zPayload.length;
+      const zBytes = payloadBytesByZone.get(info.zoneId) ?? 0;
       if (info.needsFullSync) {
         info.flow.needsLiveResync = true;
         info.needsFullSync = false;
@@ -9823,6 +9927,7 @@ async function startServer() {
         wsBackpressureLimit,
         wsRecoveryLimit,
         nowMs: now,
+        isPriorityAction: immediateActionSync,
       });
       info.flow = dispatch.nextFlow;
       if (dispatch.decision === 'skip_congested') {
@@ -9830,9 +9935,9 @@ async function startServer() {
         continue;
       }
       if (dispatch.decision === 'send_full_resync') {
-        const fullPayload = getFullZonePayload(info.zoneId);
-        info.flow.unackedBytes = Buffer.byteLength(fullPayload, 'utf8');
-        ws.send(fullPayload);
+        const catchupPayload = getLiveCatchupDeltaPayload(info.zoneId);
+        info.flow.unackedBytes = 0;
+        ws.send(catchupPayload);
         serverWsPacketsDispatchedWindow++;
         continue;
       }
@@ -9873,6 +9978,7 @@ async function startServer() {
       activeShipIds.add(world.ships[i].id);
     }
     freed += pruneStaleMapEntriesByActiveIds(lastBroadcastShipSnap, activeShipIds);
+    freed += pruneStaleMapEntriesByActiveIds(lastBroadcastShipFullSig, activeShipIds);
 
     // 2. Limpiar firmas de bases o jugadores inexistentes
     const activeBaseIds = new Set<string>();
@@ -10051,7 +10157,8 @@ async function startServer() {
       initialFlow.lastSentTick = world.tickCount;
       initialFlow.lastSentAtMs = connNow;
       initialFlow.unackedFrames = 1;
-      initialFlow.unackedBytes = Buffer.byteLength(initPayload, 'utf8');
+      // No contar el snapshot inicial de conexión contra la ventana de congestión de deltas
+      initialFlow.unackedBytes = 0;
       ws.send(initPayload);
     }
 
@@ -10079,22 +10186,24 @@ async function startServer() {
             const ackNow = Date.now();
             const ackTick = Number(msg.tick) || 0;
             curInfo.flow = recordClientRealtimeAck(curInfo.flow, ackTick, ackNow);
-            // Si el cliente estuvo retenido por congestión HTTPS/Nginx y ya drenó su buffer,
-            // enviamos al instante un snapshot actualizado al tick real actual para sincronizarlo de inmediato
+            // Si el cliente estuvo retenido por congestión y ya drenó completamente su ventana,
+            // enviar un delta ligero de recuperación (nunca un snapshot gigante de 400KB) respetando cooldown.
             if (
               curInfo.flow.needsLiveResync &&
-              curInfo.flow.unackedFrames <= 1 &&
+              curInfo.flow.unackedFrames === 0 &&
+              ackNow - curInfo.flow.lastResyncSentAtMs >= REALTIME_RESYNC_PROBE_COOLDOWN_MS &&
               ws.readyState === WebSocket.OPEN &&
               ws.bufferedAmount < 64 * 1024
             ) {
               const catchupPayload = JSON.stringify({
-                type: 'world:tick',
+                type: 'world:delta',
                 serverTime: ackNow,
-                world: buildFullWorldObject(curInfo.zoneId, curInfo.playerId),
+                immediateUiSync: false,
+                delta: buildLiveCatchupDeltaObject(curInfo.zoneId, ackNow),
               });
               curInfo.flow.needsLiveResync = false;
               curInfo.flow.unackedFrames = 1;
-              curInfo.flow.unackedBytes = Buffer.byteLength(catchupPayload, 'utf8');
+              curInfo.flow.unackedBytes = 0;
               curInfo.flow.lastSentTick = world.tickCount;
               curInfo.flow.lastSentAtMs = ackNow;
               curInfo.flow.lastResyncSentAtMs = ackNow;
@@ -10139,26 +10248,49 @@ async function startServer() {
             curInfo?.playerId ?? null,
             msg.zoneId ?? curInfo?.zoneId ?? 1
           );
+          const reason = typeof msg.reason === 'string' ? msg.reason : '';
+          const isCatchupReason =
+            reason === 'stale_delta_buffer' ||
+            reason === 'pong_tick_drift' ||
+            reason === 'tab_visible_catchup' ||
+            reason === 'catchup';
+          if (
+            isCatchupReason &&
+            curInfo &&
+            syncNow - curInfo.flow.lastResyncSentAtMs < 4000
+          ) {
+            return;
+          }
           if (curInfo) {
             curInfo.zoneId = z;
             curInfo.needsFullSync = false;
             curInfo.flow.needsLiveResync = false;
             curInfo.flow.unackedFrames = 1;
+            curInfo.flow.unackedBytes = 0;
             curInfo.flow.lastSentTick = world.tickCount;
             curInfo.flow.lastSentAtMs = syncNow;
             curInfo.flow.lastResyncSentAtMs = syncNow;
             curInfo.flow.lastAckAtMs = syncNow;
           }
           if (ws.readyState === WebSocket.OPEN) {
-            const syncPayload = JSON.stringify({
-              type: 'world:tick',
-              serverTime: syncNow,
-              world: buildFullWorldObject(z, curInfo?.playerId),
-            });
-            if (curInfo) {
-              curInfo.flow.unackedBytes = Buffer.byteLength(syncPayload, 'utf8');
+            if (isCatchupReason) {
+              ws.send(
+                JSON.stringify({
+                  type: 'world:delta',
+                  serverTime: syncNow,
+                  immediateUiSync: false,
+                  delta: buildLiveCatchupDeltaObject(z, syncNow),
+                })
+              );
+            } else {
+              ws.send(
+                JSON.stringify({
+                  type: 'world:tick',
+                  serverTime: syncNow,
+                  world: buildFullWorldObject(z, curInfo?.playerId),
+                })
+              );
             }
-            ws.send(syncPayload);
           }
           return;
         }
@@ -10238,7 +10370,7 @@ async function startServer() {
             nextFlow.lastSentTick = world.tickCount;
             nextFlow.lastSentAtMs = bindNow;
             nextFlow.unackedFrames = 1;
-            nextFlow.unackedBytes = Buffer.byteLength(bindPayload, 'utf8');
+            nextFlow.unackedBytes = 0;
             ws.send(bindPayload);
           }
         }
@@ -14551,7 +14683,7 @@ async function startServer() {
           }
 
           saveWorldToDisk(world);
-          broadcastStateSnapshot(true);
+          broadcastStateSnapshot(true, false);
           const orderLabel =
             order === 'attack_base'
               ? 'Ataque a Base'
@@ -19068,10 +19200,11 @@ async function startServer() {
     const qpPlayerId = typeof req.query?.playerId === 'string' ? req.query.playerId : null;
     const qpZoneId = req.query?.zoneId;
     const resolvedZoneId = resolveClientZoneId(qpPlayerId, qpZoneId);
+    const nowDelta = Date.now();
     res.json({
       type: 'world:delta',
-      serverTime: Date.now(),
-      delta: buildDeltaObject(resolvedZoneId, false),
+      serverTime: nowDelta,
+      delta: buildLiveCatchupDeltaObject(resolvedZoneId, nowDelta),
     });
   });
 
@@ -19109,10 +19242,12 @@ async function startServer() {
     lastSimulationStepAt = nowSim;
     simulateWorldTick(elapsedSec);
     if (pendingImmediateBroadcast) {
+      const includeMeta = pendingImmediateIncludeSlowMeta;
       pendingImmediateBroadcast = false;
-      broadcastStateSnapshot(true);
+      pendingImmediateIncludeSlowMeta = false;
+      broadcastStateSnapshot(true, includeMeta);
     } else if (world.tickCount % 2 === 0) {
-      broadcastStateSnapshot(false);
+      broadcastStateSnapshot(false, false);
     }
     if (world.tickCount % 105 === 0) {
       worldDirty = true;

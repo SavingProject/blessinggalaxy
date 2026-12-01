@@ -1951,9 +1951,14 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
           }
 
           for (const ship of world.ships) {
+            if (ship.energy <= 0) continue;
+            if (ship.ownerId && awayModeOwnerIds.has(ship.ownerId)) continue;
             if (isShipInGalacticJumpTransit(ship, Date.now())) {
               continue;
             }
+            const visPos = visualShipState.get(ship.id);
+            const drawX = visPos ? visPos.x : ship.x;
+            const drawY = visPos ? visPos.y : ship.y;
             const pad = ship.isTitanus
               ? TITANUS_VISUAL_RADIUS
               : ship.isBlessCarrier
@@ -1962,8 +1967,8 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
               ? BLESS2_SHIP_VISUAL_RADIUS
               : 0;
             if (
-              Math.abs(ship.x - cam.x) > viewHalfW + pad ||
-              Math.abs(ship.y - cam.y) > viewHalfH + pad
+              Math.abs(drawX - cam.x) > viewHalfW + pad ||
+              Math.abs(drawY - cam.y) > viewHalfH + pad
             ) {
               continue;
             }
@@ -1972,13 +1977,13 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
               ctx.save();
               ctx.fillStyle = 'rgba(56, 189, 248, 0.28)';
               ctx.beginPath();
-              ctx.arc(ship.x, ship.y, tRad * 1.45, 0, Math.PI * 2);
+              ctx.arc(drawX, drawY, tRad * 1.45, 0, Math.PI * 2);
               ctx.fill();
               ctx.fillStyle = '#e2e8f0';
               ctx.strokeStyle = '#38bdf8';
               ctx.lineWidth = 2.8 / cam.zoom;
               ctx.beginPath();
-              ctx.arc(ship.x, ship.y, tRad, 0, Math.PI * 2);
+              ctx.arc(drawX, drawY, tRad, 0, Math.PI * 2);
               ctx.fill();
               ctx.stroke();
               ctx.restore();
@@ -1989,13 +1994,13 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
               ctx.save();
               ctx.fillStyle = 'rgba(37, 99, 235, 0.34)';
               ctx.beginPath();
-              ctx.arc(ship.x, ship.y, bRad * 1.45, 0, Math.PI * 2);
+              ctx.arc(drawX, drawY, bRad * 1.45, 0, Math.PI * 2);
               ctx.fill();
               ctx.fillStyle = '#e2e8f0';
               ctx.strokeStyle = ship.blessPhase === 'stopped' ? '#38bdf8' : '#ef4444';
               ctx.lineWidth = 2.4 / cam.zoom;
               ctx.beginPath();
-              ctx.arc(ship.x, ship.y, bRad, 0, Math.PI * 2);
+              ctx.arc(drawX, drawY, bRad, 0, Math.PI * 2);
               ctx.fill();
               ctx.stroke();
               ctx.restore();
@@ -2006,13 +2011,13 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
               ctx.save();
               ctx.fillStyle = 'rgba(16, 185, 129, 0.34)';
               ctx.beginPath();
-              ctx.arc(ship.x, ship.y, b2Rad * 1.45, 0, Math.PI * 2);
+              ctx.arc(drawX, drawY, b2Rad * 1.45, 0, Math.PI * 2);
               ctx.fill();
               ctx.fillStyle = '#10b981';
               ctx.strokeStyle = '#ef4444';
               ctx.lineWidth = 2.4 / cam.zoom;
               ctx.beginPath();
-              ctx.arc(ship.x, ship.y, b2Rad, 0, Math.PI * 2);
+              ctx.arc(drawX, drawY, b2Rad, 0, Math.PI * 2);
               ctx.fill();
               ctx.stroke();
               ctx.restore();
@@ -2029,8 +2034,8 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
             ctx.fillStyle = spec.primaryColor;
             ctx.beginPath();
             ctx.arc(
-              ship.x,
-              ship.y,
+              drawX,
+              drawY,
               Math.max(35, (spec.isCruiser ? 3.5 : 2.2) / cam.zoom),
               0,
               Math.PI * 2
