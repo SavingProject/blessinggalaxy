@@ -214,6 +214,9 @@ import {
   findJoinableWarModeBattlesForClanAlly,
   evaluateWarModeParticipantVitality,
   getEffectivePlayerMaxZoom,
+  getEffectivePlayerMinZoom,
+  isCameraWithinPlayerHomeBaseZoomArea,
+  WAR_MODE_HOME_BASE_FULL_ZOOM_RADIUS,
   type WarModeBattleRoom,
 } from './rules';
 import {
@@ -9005,7 +9008,50 @@ test('Admin Modo Guerra del Juego (disabled by default): opens isolated 7,000 u 
   });
   assert.equal(vitalityEliminated.isStillAliveInBattle, false);
 
-  // 6. Outside battle max zoom is 0.14x when Modo Guerra is active, and 1.0x when inside a battle or when Modo Guerra is disabled
+  // 6. Outside battle max zoom is 0.14x when Modo Guerra is active (outside own base area),
+  //    1.00x when viewing within 2,000 u around own base while outside battle,
+  //    and 1.00x when inside a battle or when Modo Guerra is disabled
+  assert.equal(WAR_MODE_HOME_BASE_FULL_ZOOM_RADIUS, 2000);
+  assert.equal(
+    isCameraWithinPlayerHomeBaseZoomArea({
+      cameraX: 10_000,
+      cameraY: 11_800,
+      ownBaseX: 10_000,
+      ownBaseY: 10_000,
+    }),
+    true
+  );
+  assert.equal(
+    isCameraWithinPlayerHomeBaseZoomArea({
+      cameraX: 10_000,
+      cameraY: 12_100,
+      ownBaseX: 10_000,
+      ownBaseY: 10_000,
+    }),
+    false
+  );
+  assert.equal(
+    getEffectivePlayerMaxZoom({
+      warModeConfig: { enabled: true, updatedAt: 1000 },
+      isPlayerInActiveBattle: false,
+      cameraX: 10_500,
+      cameraY: 11_200,
+      ownBaseX: 10_000,
+      ownBaseY: 10_000,
+    }),
+    MAX_ZOOM
+  );
+  assert.equal(
+    getEffectivePlayerMaxZoom({
+      warModeConfig: { enabled: true, updatedAt: 1000 },
+      isPlayerInActiveBattle: false,
+      cameraX: 15_000,
+      cameraY: 10_000,
+      ownBaseX: 10_000,
+      ownBaseY: 10_000,
+    }),
+    0.14
+  );
   assert.equal(
     getEffectivePlayerMaxZoom({
       warModeConfig: { enabled: true, updatedAt: 1000 },
@@ -9026,6 +9072,22 @@ test('Admin Modo Guerra del Juego (disabled by default): opens isolated 7,000 u 
       isPlayerInActiveBattle: false,
     }),
     MAX_ZOOM
+  );
+
+  // Inside battle room, min zoom lets the player zoom out only to perceive the full battle arena (not the entire galaxy map)
+  const battleMinZoom = getEffectivePlayerMinZoom({
+    warModeConfig: { enabled: true, updatedAt: 1000 },
+    activeBattleRoom: mockRoom,
+    viewportWidth: 1280,
+    viewportHeight: 720,
+  });
+  assert.ok(battleMinZoom >= 0.045 && battleMinZoom <= 0.22);
+  assert.equal(
+    getEffectivePlayerMinZoom({
+      warModeConfig: { enabled: true, updatedAt: 1000 },
+      activeBattleRoom: null,
+    }),
+    0.008
   );
 
   // 7. Admin Vault persistence for warModeConfig

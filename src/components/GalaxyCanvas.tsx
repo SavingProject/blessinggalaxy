@@ -55,6 +55,7 @@ import {
   pruneExpiredTimestampMap,
   findPlayerActiveWarModeBattleRoom,
   getEffectivePlayerMaxZoom,
+  getEffectivePlayerMinZoom,
   WAR_MODE_LUMINOUS_POWER_DURATION_MS,
   type WarModeBattleRoom,
 } from '../game/rules';
@@ -1027,11 +1028,23 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         myZoomId,
         wZoom?.activeBattleRooms
       );
+      const myOwnBaseZoom =
+        myZoomId && wZoom?.bases ? wZoom.bases.find((b) => b.ownerId === myZoomId) || null : null;
+      const effMinZoom = getEffectivePlayerMinZoom({
+        warModeConfig: wZoom?.warModeConfig,
+        activeBattleRoom: myBattleRoomZoom,
+        viewportWidth: width,
+        viewportHeight: height,
+      });
       const effMaxZoom = getEffectivePlayerMaxZoom({
         warModeConfig: wZoom?.warModeConfig,
         isPlayerInActiveBattle: Boolean(myBattleRoomZoom),
+        cameraX: mouseWorldX,
+        cameraY: mouseWorldY,
+        ownBaseX: myOwnBaseZoom?.x ?? null,
+        ownBaseY: myOwnBaseZoom?.y ?? null,
       });
-      const nextZoom = clampCameraZoom(cam.targetZoom * factor, MIN_ZOOM, effMaxZoom);
+      const nextZoom = clampCameraZoom(cam.targetZoom * factor, effMinZoom, effMaxZoom);
       const nextRenderZoom = getEffectiveViewportRenderZoom(nextZoom, width, height);
 
       cam.targetZoom = nextZoom;
@@ -1119,15 +1132,28 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         const dist = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
         const ratio = dist / touchPinchStartDist;
         const wPinch = worldRef.current;
+        const myPinchId = propsRef.current.currentPlayerId;
         const myPinchBattle = findPlayerActiveWarModeBattleRoom(
-          propsRef.current.currentPlayerId,
+          myPinchId,
           wPinch?.activeBattleRooms
         );
+        const myPinchBase =
+          myPinchId && wPinch?.bases ? wPinch.bases.find((b) => b.ownerId === myPinchId) || null : null;
+        const effPinchMinZoom = getEffectivePlayerMinZoom({
+          warModeConfig: wPinch?.warModeConfig,
+          activeBattleRoom: myPinchBattle,
+          viewportWidth: width,
+          viewportHeight: height,
+        });
         const effPinchMaxZoom = getEffectivePlayerMaxZoom({
           warModeConfig: wPinch?.warModeConfig,
           isPlayerInActiveBattle: Boolean(myPinchBattle),
+          cameraX: cameraRef.current.targetX,
+          cameraY: cameraRef.current.targetY,
+          ownBaseX: myPinchBase?.x ?? null,
+          ownBaseY: myPinchBase?.y ?? null,
         });
-        const nextZoom = clampCameraZoom(touchPinchStartZoom * ratio, MIN_ZOOM, effPinchMaxZoom);
+        const nextZoom = clampCameraZoom(touchPinchStartZoom * ratio, effPinchMinZoom, effPinchMaxZoom);
         const cam = cameraRef.current;
         cam.targetZoom = nextZoom;
         cam.zoom = nextZoom;
@@ -1267,12 +1293,29 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         myId,
         wFrame?.activeBattleRooms
       );
+      const myOwnBaseFrame =
+        myId && wFrame?.bases ? wFrame.bases.find((b) => b.ownerId === myId) || null : null;
+      const effFrameMinZoom = getEffectivePlayerMinZoom({
+        warModeConfig: wFrame?.warModeConfig,
+        activeBattleRoom: myActiveBattleRoomFrame,
+        viewportWidth: width,
+        viewportHeight: height,
+      });
       const effFrameMaxZoom = getEffectivePlayerMaxZoom({
         warModeConfig: wFrame?.warModeConfig,
         isPlayerInActiveBattle: Boolean(myActiveBattleRoomFrame),
+        cameraX: cam.targetX,
+        cameraY: cam.targetY,
+        ownBaseX: myOwnBaseFrame?.x ?? null,
+        ownBaseY: myOwnBaseFrame?.y ?? null,
       });
-      if (curState === 'playing' && cam.targetZoom > effFrameMaxZoom) {
-        cam.targetZoom = effFrameMaxZoom;
+      if (curState === 'playing') {
+        if (cam.targetZoom > effFrameMaxZoom) {
+          cam.targetZoom = effFrameMaxZoom;
+        }
+        if (cam.targetZoom < effFrameMinZoom) {
+          cam.targetZoom = effFrameMinZoom;
+        }
       }
 
       if (curState === 'title') {
@@ -1314,7 +1357,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
       }
       cam.zoom += (cam.targetZoom - cam.zoom) * camSmoothAlpha;
       cam.zoom = Math.max(
-        MIN_ZOOM,
+        curState === 'playing' ? effFrameMinZoom : MIN_ZOOM,
         Math.min(curState === 'playing' ? effFrameMaxZoom : MAX_ZOOM, cam.zoom)
       );
 
@@ -2260,34 +2303,62 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
             ctx.fill();
           }
 
-          // Cuando el cotejo "Disparos visibles a cualquier distancia" está activo en Admin > Ráfagas disparos,
-          // renderizar los disparos, impactos y explosiones también en vista macro/lejana (zoom < 0.30),
-          // escalados claramente según la distancia actual.
-          if (shotsVisibleAtAnyDistance) {
+          // Renderizar los disparos, impactos y explosiones en vista desde arriba (zoom < 0.30) con su forma real escalada según la distancia
+          // tanto para quienes están batallando como para quienes observan desde afuera (hasta distancia perceptible >= 0.03x o a cualquier distancia si el cotejo está activo).
+          if (shotsVisibleAtAnyDistance || renderZoom >= 0.03) {
             const macroCullX = viewHalfW + 1400;
             const macroCullY = viewHalfH + 1400;
-            for (const entry of rafagasActiveFxPool.values()) {
-              const fx = entry.fx;
-              const minFxX = Math.min(fx.fromX, fx.toX);
-              const maxFxX = Math.max(fx.fromX, fx.toX);
-              const minFxY = Math.min(fx.fromY, fx.toY);
-              const maxFxY = Math.max(fx.fromY, fx.toY);
-              if (
-                maxFxX < cam.x - macroCullX ||
-                minFxX > cam.x + macroCullX ||
-                maxFxY < cam.y - macroCullY ||
-                minFxY > cam.y + macroCullY
-              ) {
-                continue;
+            if (useResilientShotPool) {
+              for (const entry of rafagasActiveFxPool.values()) {
+                const fx = entry.fx;
+                const minFxX = Math.min(fx.fromX, fx.toX);
+                const maxFxX = Math.max(fx.fromX, fx.toX);
+                const minFxY = Math.min(fx.fromY, fx.toY);
+                const maxFxY = Math.max(fx.fromY, fx.toY);
+                if (
+                  maxFxX < cam.x - macroCullX ||
+                  minFxX > cam.x + macroCullX ||
+                  maxFxY < cam.y - macroCullY ||
+                  minFxY > cam.y + macroCullY
+                ) {
+                  continue;
+                }
+                const elapsedOnClient = Math.max(0, nowMs - entry.clientStartMs);
+                drawDistanceScaledCombatFX(
+                  ctx,
+                  fx,
+                  fx.timestamp + elapsedOnClient,
+                  renderZoom,
+                  1
+                );
               }
-              const elapsedOnClient = Math.max(0, nowMs - entry.clientStartMs);
-              drawDistanceScaledCombatFX(
-                ctx,
-                fx,
-                fx.timestamp + elapsedOnClient,
-                renderZoom,
-                1
-              );
+            } else {
+              for (const fx of world.recentCombatFX) {
+                const minFxX = Math.min(fx.fromX, fx.toX);
+                const maxFxX = Math.max(fx.fromX, fx.toX);
+                const minFxY = Math.min(fx.fromY, fx.toY);
+                const maxFxY = Math.max(fx.fromY, fx.toY);
+                if (
+                  maxFxX < cam.x - macroCullX ||
+                  minFxX > cam.x + macroCullX ||
+                  maxFxY < cam.y - macroCullY ||
+                  minFxY > cam.y + macroCullY
+                ) {
+                  continue;
+                }
+                const clientStart = fxClientStartMap.get(fx.id) ?? nowMs;
+                const elapsedOnClient = Math.max(0, nowMs - clientStart);
+                if ((world.arregloDisparosEnabled || world.websocket3Enabled) && elapsedOnClient > 1100) {
+                  continue;
+                }
+                drawDistanceScaledCombatFX(
+                  ctx,
+                  fx,
+                  fx.timestamp + elapsedOnClient,
+                  renderZoom,
+                  1
+                );
+              }
             }
           }
         } else {
@@ -3253,7 +3324,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
             }
             const elapsedOnClient = Math.max(0, nowMs - entry.clientStartMs);
             draw25DCombatFX(ctx, fx, fx.timestamp + elapsedOnClient);
-            if (shotsVisibleAtAnyDistance && renderZoom < 0.55) {
+            if (renderZoom < 0.55) {
               const distMetrics = computeDistanceScaledShotVisualMetrics(renderZoom, fx.type);
               if (distMetrics.midRangeOverlayBlend > 0.02) {
                 drawDistanceScaledCombatFX(
@@ -3274,6 +3345,18 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
               continue;
             }
             draw25DCombatFX(ctx, fx, fx.timestamp + elapsedOnClient);
+            if (renderZoom < 0.55) {
+              const distMetrics = computeDistanceScaledShotVisualMetrics(renderZoom, fx.type);
+              if (distMetrics.midRangeOverlayBlend > 0.02) {
+                drawDistanceScaledCombatFX(
+                  ctx,
+                  fx,
+                  fx.timestamp + elapsedOnClient,
+                  renderZoom,
+                  distMetrics.midRangeOverlayBlend
+                );
+              }
+            }
           }
         }
 

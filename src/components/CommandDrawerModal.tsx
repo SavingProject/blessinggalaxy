@@ -3692,20 +3692,36 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                             )}
                             {otherBase && isAtWar && (
                               <>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    onAction('fleet_order', {
-                                      order: 'attack_base',
-                                      targetBaseId: otherBase.id,
-                                    });
-                                    onFocusCoords(otherBase.x, otherBase.y, 0.9);
-                                    onClose();
-                                  }}
-                                  className="flex-1 py-1.5 px-3 rounded bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
-                                >
-                                  Atacar Base
-                                </button>
+                                {world.warModeConfig?.enabled ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onAction('declare_war', {
+                                        targetBaseId: otherBase.id,
+                                        targetPlayerId: other.id,
+                                      });
+                                      onClose();
+                                    }}
+                                    className="flex-1 py-1.5 px-3 rounded bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                                  >
+                                    Atacar
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onAction('fleet_order', {
+                                        order: 'attack_base',
+                                        targetBaseId: otherBase.id,
+                                      });
+                                      onFocusCoords(otherBase.x, otherBase.y, 0.9);
+                                      onClose();
+                                    }}
+                                    className="flex-1 py-1.5 px-3 rounded bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                                  >
+                                    Atacar Base
+                                  </button>
+                                )}
                                 {iDeclaredWar && (
                                   <button
                                     type="button"
@@ -3984,7 +4000,7 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                   base.ownerId!,
                                   warsMap
                                 );
-                                if (!atWar) {
+                                if (world.warModeConfig?.enabled || !atWar) {
                                   onAction('declare_war', {
                                     targetBaseId: base.id,
                                     targetPlayerId: base.ownerId,
@@ -3994,8 +4010,8 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                     order: 'attack_base',
                                     targetBaseId: base.id,
                                   });
+                                  onFocusCoords(base.x, base.y, 0.95);
                                 }
-                                onFocusCoords(base.x, base.y, 0.95);
                                 onClose();
                               }}
                               className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 text-xs text-white font-semibold whitespace-nowrap cursor-pointer"
@@ -5258,6 +5274,30 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                               </div>
 
                               <div className="flex items-center gap-1.5 shrink-0">
+                                {enemyBase && !enemyBase.isDestroyed && (
+                                  <button
+                                    type="button"
+                                    data-testid={`war-list-attack-btn-${enemy.id}`}
+                                    onClick={() => {
+                                      if (world.warModeConfig?.enabled) {
+                                        onAction('declare_war', {
+                                          targetBaseId: enemyBase.id,
+                                          targetPlayerId: enemy.id,
+                                        });
+                                      } else {
+                                        onAction('fleet_order', {
+                                          order: 'attack_base',
+                                          targetBaseId: enemyBase.id,
+                                        });
+                                        onFocusCoords(enemyBase.x, enemyBase.y, 0.95);
+                                      }
+                                      onClose();
+                                    }}
+                                    className="px-3 py-1.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold whitespace-nowrap cursor-pointer"
+                                  >
+                                    Atacar
+                                  </button>
+                                )}
                                 {enemyBase && (
                                   <button
                                     type="button"
@@ -5458,12 +5498,15 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                   <button
                                     type="button"
                                     data-testid={`declare-war-btn-${neutral.id}`}
-                                    onClick={() =>
+                                    onClick={() => {
                                       onAction('declare_war', {
                                         targetBaseId: nBase.id,
                                         targetPlayerId: neutral.id,
-                                      })
-                                    }
+                                      });
+                                      if (world.warModeConfig?.enabled) {
+                                        onClose();
+                                      }
+                                    }}
                                     className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-extrabold cursor-pointer"
                                   >
                                     Atacar

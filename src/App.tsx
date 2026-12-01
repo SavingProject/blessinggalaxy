@@ -118,6 +118,7 @@ import {
   findPlayerActiveWarModeBattleRoom,
   findJoinableWarModeBattlesForClanAlly,
   getEffectivePlayerMaxZoom,
+  getEffectivePlayerMinZoom,
 } from './game/rules';
 import { getSharedWebsocket3Coordinator } from './game/websocket3Workers';
 import {
@@ -464,14 +465,25 @@ export default function App() {
     cameraRef.current.targetY = y;
     if (typeof zoom === 'number') {
       const curWorld = worldRef.current;
-      const inBattle = Boolean(
-        findPlayerActiveWarModeBattleRoom(currentPlayerIdRef.current, curWorld?.activeBattleRooms)
-      );
+      const myPid = currentPlayerIdRef.current;
+      const activeRoom = findPlayerActiveWarModeBattleRoom(myPid, curWorld?.activeBattleRooms);
+      const myOwnB =
+        myPid && curWorld?.bases ? curWorld.bases.find((b) => b.ownerId === myPid) || null : null;
+      const effMinZoom = getEffectivePlayerMinZoom({
+        warModeConfig: curWorld?.warModeConfig,
+        activeBattleRoom: activeRoom,
+        viewportWidth: typeof window !== 'undefined' ? window.innerWidth : 1280,
+        viewportHeight: typeof window !== 'undefined' ? window.innerHeight : 720,
+      });
       const effMaxZoom = getEffectivePlayerMaxZoom({
         warModeConfig: curWorld?.warModeConfig,
-        isPlayerInActiveBattle: inBattle,
+        isPlayerInActiveBattle: Boolean(activeRoom),
+        cameraX: x,
+        cameraY: y,
+        ownBaseX: myOwnB?.x ?? null,
+        ownBaseY: myOwnB?.y ?? null,
       });
-      const clamped = clampCameraZoom(zoom, MIN_ZOOM, effMaxZoom);
+      const clamped = clampCameraZoom(zoom, effMinZoom, effMaxZoom);
       cameraRef.current.targetZoom = clamped;
       setZoomReadout(clamped);
     }
@@ -2822,6 +2834,10 @@ export default function App() {
 
   const triggerAttackMode = useCallback(() => {
     if (selectedShipIdsRef.current.length === 0) return;
+    if (worldRef.current?.warModeConfig?.enabled) {
+      setCommandMode(null);
+      return;
+    }
     setDefensePlacementMode(null);
     setCommandMode((prev) => {
       const next = prev === 'attack_move' ? null : 'attack_move';
@@ -3075,7 +3091,7 @@ export default function App() {
           setActiveDockTab(null);
         }
       } else if (e.code === 'KeyF' && gameState === 'playing') {
-        if (selectedShipIdsRef.current.length > 0) {
+        if (selectedShipIdsRef.current.length > 0 && !worldRef.current?.warModeConfig?.enabled) {
           e.preventDefault();
           triggerAttackMode();
         }
@@ -3359,9 +3375,19 @@ export default function App() {
     clans: world.clans || [],
     activeBattleRooms: world.activeBattleRooms,
   });
+  const effectiveMinZoom = getEffectivePlayerMinZoom({
+    warModeConfig: world.warModeConfig,
+    activeBattleRoom: myActiveBattleRoom,
+    viewportWidth: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    viewportHeight: typeof window !== 'undefined' ? window.innerHeight : 720,
+  });
   const effectiveMaxZoom = getEffectivePlayerMaxZoom({
     warModeConfig: world.warModeConfig,
     isPlayerInActiveBattle: Boolean(myActiveBattleRoom),
+    cameraX: cameraRef.current.targetX,
+    cameraY: cameraRef.current.targetY,
+    ownBaseX: myBase?.x ?? null,
+    ownBaseY: myBase?.y ?? null,
   });
 
   const prevBattleRoomIdRef = useRef<string | null>(null);
@@ -3370,13 +3396,30 @@ export default function App() {
     if (prevBattleRoomIdRef.current !== currentRoomId) {
       const wasInBattle = prevBattleRoomIdRef.current !== null;
       prevBattleRoomIdRef.current = currentRoomId;
-      if (currentRoomId && myBase) {
-        focusCameraOn(myBase.x, myBase.y, 0.26);
+      if (currentRoomId && myActiveBattleRoom) {
+        // Al entrar a la Sala de Batalla (tanto el atacante como el defensor atacado), cerrar cualquier ventana/menú
+        // y enfocar automáticamente en el escenario de batalla; si es el defensor atacado, mostrar alerta inmediata.
+        setActiveDockTab(null);
+        setIsBottomMenuOpen(false);
+        const myPart = myActiveBattleRoom.participants.find((p) => p.playerId === currentPlayerId);
+        const focusX = myBase ? myBase.x : myActiveBattleRoom.arenaBounds.centerX;
+        const focusY = myBase ? myBase.y : myActiveBattleRoom.arenaBounds.centerY;
+        focusCameraOn(focusX, focusY, 0.28);
+        if (myPart && myPart.side === 'defenders' && myPart.isLeader) {
+          const attName =
+            myActiveBattleRoom.attackerLeaderName ||
+            myActiveBattleRoom.attackerLeaderUsername ||
+            'Un Comandante';
+          showNotice(
+            `¡ALERTA DE BATALLA EN MODO GUERRA! ${attName} está atacando tu Base Estelar a 7,000 u. Has entrado automáticamente al escenario de batalla.`,
+            true
+          );
+        }
       } else if (wasInBattle && !currentRoomId && myBase) {
-        focusCameraOn(myBase.x, myBase.y, effectiveMaxZoom);
+        focusCameraOn(myBase.x, myBase.y, 1.0);
       }
     }
-  }, [myActiveBattleRoom?.id, myBase, focusCameraOn, effectiveMaxZoom]);
+  }, [myActiveBattleRoom, currentPlayerId, myBase, focusCameraOn, showNotice]);
 
   useEffect(() => {
     if (cameraRef.current.targetZoom > effectiveMaxZoom) {
@@ -3385,23 +3428,44 @@ export default function App() {
         cameraRef.current.zoom = effectiveMaxZoom;
       }
       setZoomReadout(effectiveMaxZoom);
+    } else if (cameraRef.current.targetZoom < effectiveMinZoom) {
+      cameraRef.current.targetZoom = effectiveMinZoom;
+      if (cameraRef.current.zoom < effectiveMinZoom) {
+        cameraRef.current.zoom = effectiveMinZoom;
+      }
+      setZoomReadout(effectiveMinZoom);
     }
-  }, [effectiveMaxZoom]);
+  }, [effectiveMaxZoom, effectiveMinZoom]);
 
   const adjustZoomByStep = (factor: number) => {
     const cam = cameraRef.current;
-    const next = clampCameraZoom(cam.targetZoom * factor, MIN_ZOOM, effectiveMaxZoom);
+    const curMaxZ = getEffectivePlayerMaxZoom({
+      warModeConfig: world.warModeConfig,
+      isPlayerInActiveBattle: Boolean(myActiveBattleRoom),
+      cameraX: cam.targetX,
+      cameraY: cam.targetY,
+      ownBaseX: myBase?.x ?? null,
+      ownBaseY: myBase?.y ?? null,
+    });
+    const next = clampCameraZoom(cam.targetZoom * factor, effectiveMinZoom, curMaxZ);
     cam.targetZoom = next;
-    const zb = getZoneBounds(activeZoneId);
-    const centerX = zb.centerX;
-    const centerY = zb.centerY;
-    if (next <= MIN_ZOOM * 1.08) {
-      cam.targetX = centerX;
-      cam.targetY = centerY;
-    } else if (factor < 1 && next < 0.035) {
-      const blend = Math.min(1, Math.max(0.32, (0.035 - next) / (0.035 - MIN_ZOOM)));
-      cam.targetX = cam.targetX + (centerX - cam.targetX) * blend;
-      cam.targetY = cam.targetY + (centerY - cam.targetY) * blend;
+    if (myActiveBattleRoom) {
+      if (next <= effectiveMinZoom * 1.08) {
+        cam.targetX = myActiveBattleRoom.arenaBounds.centerX;
+        cam.targetY = myActiveBattleRoom.arenaBounds.centerY;
+      }
+    } else {
+      const zb = getZoneBounds(activeZoneId);
+      const centerX = zb.centerX;
+      const centerY = zb.centerY;
+      if (next <= MIN_ZOOM * 1.08) {
+        cam.targetX = centerX;
+        cam.targetY = centerY;
+      } else if (factor < 1 && next < 0.035) {
+        const blend = Math.min(1, Math.max(0.32, (0.035 - next) / (0.035 - MIN_ZOOM)));
+        cam.targetX = cam.targetX + (centerX - cam.targetX) * blend;
+        cam.targetY = cam.targetY + (centerY - cam.targetY) * blend;
+      }
     }
     setZoomReadout(next);
   };
@@ -5045,6 +5109,21 @@ export default function App() {
                         <span className="px-2 py-0.5 rounded bg-rose-950/90 border border-rose-500/60 text-[10px] font-extrabold uppercase text-rose-300">
                           En Guerra
                         </span>
+                        {world.warModeConfig?.enabled && !myActiveBattleRoom && (
+                          <button
+                            type="button"
+                            data-testid="top-center-declare-war-btn"
+                            onClick={() =>
+                              sendAction('declare_war', {
+                                targetBaseId: selectedBase.id,
+                                targetPlayerId: selectedBase.ownerId,
+                              })
+                            }
+                            className="px-3.5 py-1 rounded-lg bg-gradient-to-b from-rose-500 to-rose-700 hover:from-rose-400 hover:to-rose-600 border-t border-rose-300 border-b-2 border-rose-950 text-white font-extrabold whitespace-nowrap shadow-[0_0_14px_rgba(244,63,94,0.55)] cursor-pointer"
+                          >
+                            Atacar
+                          </button>
+                        )}
                         {(currentPlayer.declaredWarOnIds || []).includes(selectedBase.ownerId) && (
                           <button
                             type="button"
@@ -5320,19 +5399,36 @@ export default function App() {
                                 <span className="px-2 py-0.5 rounded bg-rose-950/90 border border-rose-500/60 text-[10px] font-extrabold uppercase text-rose-300">
                                   En Guerra
                                 </span>
-                                <button
-                                  type="button"
-                                  data-testid="top-center-attack-fleet-btn"
-                                  onClick={() =>
-                                    sendAction('fleet_order', {
-                                      order: 'attack_base',
-                                      targetBaseId: selectedBase.id,
-                                    })
-                                  }
-                                  className="px-3 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold whitespace-nowrap cursor-pointer"
-                                >
-                                  Atacar Base con Flota
-                                </button>
+                                {world.warModeConfig?.enabled && !myActiveBattleRoom && (
+                                  <button
+                                    type="button"
+                                    data-testid="top-center-declare-war-btn"
+                                    onClick={() =>
+                                      sendAction('declare_war', {
+                                        targetBaseId: selectedBase.id,
+                                        targetPlayerId: selectedBase.ownerId,
+                                      })
+                                    }
+                                    className="px-3.5 py-1 rounded-lg bg-gradient-to-b from-rose-500 to-rose-700 hover:from-rose-400 hover:to-rose-600 border-t border-rose-300 border-b-2 border-rose-950 text-white font-extrabold whitespace-nowrap shadow-[0_0_14px_rgba(244,63,94,0.55)] cursor-pointer"
+                                  >
+                                    Atacar
+                                  </button>
+                                )}
+                                {(!world.warModeConfig?.enabled || Boolean(myActiveBattleRoom)) && (
+                                  <button
+                                    type="button"
+                                    data-testid="top-center-attack-fleet-btn"
+                                    onClick={() =>
+                                      sendAction('fleet_order', {
+                                        order: 'attack_base',
+                                        targetBaseId: selectedBase.id,
+                                      })
+                                    }
+                                    className="px-3 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold whitespace-nowrap cursor-pointer"
+                                  >
+                                    Atacar Base con Flota
+                                  </button>
+                                )}
                                 {iDeclaredWar && (
                                   <button
                                     type="button"
@@ -5511,12 +5607,20 @@ export default function App() {
                 type="button"
                 aria-label={t.universeBtn}
                 onClick={() => {
-                  const zb = getZoneBounds(activeZoneId);
-                  focusCameraOn(zb.centerX, zb.centerY, MIN_ZOOM);
+                  if (myActiveBattleRoom) {
+                    focusCameraOn(
+                      myActiveBattleRoom.arenaBounds.centerX,
+                      myActiveBattleRoom.arenaBounds.centerY,
+                      effectiveMinZoom
+                    );
+                  } else {
+                    const zb = getZoneBounds(activeZoneId);
+                    focusCameraOn(zb.centerX, zb.centerY, MIN_ZOOM);
+                  }
                 }}
                 className="px-2 py-1 rounded bg-slate-800/90 hover:bg-slate-700 border-b-2 border-slate-950 text-[11px] font-mono-num text-slate-200 whitespace-nowrap"
               >
-                {t.universeBtn}
+                {myActiveBattleRoom ? (lang === 'en' ? 'Arena' : 'Escenario') : t.universeBtn}
               </button>
               <button
                 type="button"
@@ -5544,7 +5648,15 @@ export default function App() {
                 type="button"
                 aria-label="Zoom 1.00x"
                 onClick={() => {
-                  const targetZ = Math.min(MAX_ZOOM, effectiveMaxZoom);
+                  const curMaxZ = getEffectivePlayerMaxZoom({
+                    warModeConfig: world.warModeConfig,
+                    isPlayerInActiveBattle: Boolean(myActiveBattleRoom),
+                    cameraX: cameraRef.current.targetX,
+                    cameraY: cameraRef.current.targetY,
+                    ownBaseX: myBase?.x ?? null,
+                    ownBaseY: myBase?.y ?? null,
+                  });
+                  const targetZ = Math.min(MAX_ZOOM, curMaxZ);
                   cameraRef.current.targetZoom = targetZ;
                   setZoomReadout(targetZ);
                 }}
@@ -6329,19 +6441,21 @@ export default function App() {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  data-testid="tactical-btn-attack"
-                  onClick={triggerAttackMode}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer border-t border-b-[3px] ${
-                    commandMode === 'attack_move'
-                      ? 'bg-gradient-to-b from-rose-400 to-rose-600 text-white border-t-rose-200 border-b-rose-950 ring-2 ring-rose-300 translate-y-[1px]'
-                      : 'bg-gradient-to-b from-rose-500/90 to-rose-700/90 hover:from-rose-400 hover:to-rose-600 text-white border-t-rose-300/60 border-b-rose-950'
-                  }`}
-                >
-                  <span className="inline-block w-2.5 h-2.5 rounded-full bg-red-200 border border-white" />
-                  <span>{t.attackBtn}</span>
-                </button>
+                {!world.warModeConfig?.enabled && (
+                  <button
+                    type="button"
+                    data-testid="tactical-btn-attack"
+                    onClick={triggerAttackMode}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer border-t border-b-[3px] ${
+                      commandMode === 'attack_move'
+                        ? 'bg-gradient-to-b from-rose-400 to-rose-600 text-white border-t-rose-200 border-b-rose-950 ring-2 ring-rose-300 translate-y-[1px]'
+                        : 'bg-gradient-to-b from-rose-500/90 to-rose-700/90 hover:from-rose-400 hover:to-rose-600 text-white border-t-rose-300/60 border-b-rose-950'
+                    }`}
+                  >
+                    <span className="inline-block w-2.5 h-2.5 rounded-full bg-red-200 border border-white" />
+                    <span>{t.attackBtn}</span>
+                  </button>
+                )}
 
                 <button
                   type="button"

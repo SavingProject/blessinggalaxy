@@ -6358,6 +6358,14 @@ export function drawDistanceScaledCombatFX(
     const tailX = curX - ux * tailLen;
     const tailY = curY - uy * tailLen;
 
+    // Forma auténtica del proyectil vista desde arriba (según el tipo de arma/nave), escalada hasta cierta distancia
+    const ang = Math.atan2(uy, ux);
+    const px = -uy;
+    const py = ux;
+    // Escala de forma para que el proyectil real se perciba claramente desde arriba (ej. 0.05x .. 0.30x) sin exagerar en vista de universo completo
+    const shapeZoom = Math.max(0.055, renderZoom);
+    const shapeUnit = Math.min(24, Math.max(1.8, 1.35 / shapeZoom));
+
     // Capa 1: Halo de plasma exterior del color del arma
     ctx.globalAlpha = effectiveAlpha * 0.42;
     ctx.strokeStyle = baseColor;
@@ -6385,11 +6393,163 @@ export function drawDistanceScaledCombatFX(
     ctx.lineTo(curX, curY);
     ctx.stroke();
 
-    // Punta luminosa del proyectil (siempre perceptible según la distancia)
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath();
-    ctx.arc(curX, curY, m.worldHeadRadius, 0, Math.PI * 2);
-    ctx.fill();
+    // Capa 4: Forma real y característica de cada disparo vista desde arriba (hasta distancia perceptible >= 0.03x)
+    if (renderZoom >= 0.03) {
+      if (fx.type === 'cruiser_salvo') {
+        // Salva triple del Crucero (proyectil central + 2 proyectiles laterales escalonados)
+        const latOff = shapeUnit * 3.2;
+        const backOff = shapeUnit * 2.8;
+        const boltLen = shapeUnit * 7.5;
+        ctx.strokeStyle = '#f97316';
+        ctx.lineWidth = Math.max(1.2, m.worldLineWidth * 0.82);
+        for (const side of [-1, 1]) {
+          const sx = curX - ux * backOff + px * latOff * side;
+          const sy = curY - uy * backOff + py * latOff * side;
+          ctx.beginPath();
+          ctx.moveTo(sx - ux * boltLen, sy - uy * boltLen);
+          ctx.lineTo(sx, sy);
+          ctx.stroke();
+          ctx.fillStyle = '#fef08a';
+          ctx.beginPath();
+          ctx.arc(sx, sy, m.worldHeadRadius * 0.78, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(curX, curY, m.worldHeadRadius * 1.15, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (
+        fx.type === 'laser' ||
+        fx.type === 'emerald_beam' ||
+        fx.type === 'pirate_short_laser' ||
+        fx.type === 'titanus_mini_laser'
+      ) {
+        // Doble haz láser paralelo característico de interceptores, fragatas esmeralda y láseres cortos
+        const dualOff = shapeUnit * 2.15;
+        const dualLen = Math.min(tailLen * 0.85, shapeUnit * 8.2);
+        ctx.strokeStyle = baseColor;
+        ctx.lineWidth = Math.max(1.1, m.worldLineWidth * 0.78);
+        for (const side of [-1, 1]) {
+          const bx = curX + px * dualOff * side;
+          const by = curY + py * dualOff * side;
+          ctx.beginPath();
+          ctx.moveTo(bx - ux * dualLen, by - uy * dualLen);
+          ctx.lineTo(bx, by);
+          ctx.stroke();
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(bx, by, m.worldHeadRadius * 0.7, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (
+        fx.type === 'base_missile' ||
+        fx.type === 'super_orbital_missile'
+      ) {
+        // Silueta real de misil con ojiva puntiaguda, cuerpo blindado, aletas y llama propulsora trasera
+        const mScale =
+          (fx.type === 'super_orbital_missile' ? 1.45 : 1.1) * shapeUnit;
+        ctx.save();
+        ctx.translate(curX, curY);
+        ctx.rotate(ang);
+        // Llama trasera del propulsor
+        ctx.fillStyle = '#fde047';
+        ctx.beginPath();
+        ctx.moveTo(-2.2 * mScale, 0);
+        ctx.lineTo(-5.8 * mScale, -1.4 * mScale);
+        ctx.lineTo(-4.4 * mScale, 0);
+        ctx.lineTo(-5.8 * mScale, 1.4 * mScale);
+        ctx.closePath();
+        ctx.fill();
+        // Cuerpo y aletas del misil
+        ctx.fillStyle = '#f8fafc';
+        ctx.beginPath();
+        ctx.moveTo(3.4 * mScale, 0);
+        ctx.lineTo(1.1 * mScale, -1.35 * mScale);
+        ctx.lineTo(-2.4 * mScale, -1.35 * mScale);
+        ctx.lineTo(-3.2 * mScale, -2.3 * mScale);
+        ctx.lineTo(-3.2 * mScale, 2.3 * mScale);
+        ctx.lineTo(-2.4 * mScale, 1.35 * mScale);
+        ctx.lineTo(1.1 * mScale, 1.35 * mScale);
+        ctx.closePath();
+        ctx.fill();
+        // Ojiva guiada
+        ctx.fillStyle = fx.type === 'super_orbital_missile' ? '#f97316' : '#38bdf8';
+        ctx.beginPath();
+        ctx.moveTo(3.6 * mScale, 0);
+        ctx.lineTo(1.1 * mScale, -1.25 * mScale);
+        ctx.lineTo(1.1 * mScale, 1.25 * mScale);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      } else if (fx.type === 'kinetic_shot') {
+        // Ráfaga cinética escalonada de 3 proyectiles
+        const kStep = shapeUnit * 2.5;
+        ctx.fillStyle = '#fef08a';
+        for (let k = 0; k < 3; k++) {
+          const kx = curX - ux * k * kStep + px * (k === 1 ? shapeUnit * 1.1 : -shapeUnit * 0.8);
+          const ky = curY - uy * k * kStep + py * (k === 1 ? shapeUnit * 1.1 : -shapeUnit * 0.8);
+          ctx.beginPath();
+          ctx.arc(kx, ky, m.worldHeadRadius * (0.85 - k * 0.12), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (
+        fx.type === 'pirate_plasma_ball' ||
+        fx.type === 'titanus_green_plasma' ||
+        fx.type === 'torpedo' ||
+        fx.type === 'plasma_bolt'
+      ) {
+        // Esfera de plasma / torpedo con anillo energético exterior y núcleo incandescente
+        const orbR =
+          m.worldHeadRadius *
+          (fx.type === 'titanus_green_plasma'
+            ? 1.75
+            : fx.type === 'pirate_plasma_ball'
+            ? 1.45
+            : 1.35);
+        ctx.fillStyle = baseColor;
+        ctx.globalAlpha = effectiveAlpha * 0.65;
+        ctx.beginPath();
+        ctx.arc(curX, curY, orbR * 1.35, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = effectiveAlpha;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = Math.max(1, m.worldLineWidth * 0.45);
+        ctx.beginPath();
+        ctx.arc(curX, curY, orbR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(curX, curY, orbR * 0.58, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (fx.type === 'solar_lance' || fx.type === 'titanus_solar_plasma') {
+        // Lanza solar en punta de diamante con escoltas laterales
+        const lanceScale = shapeUnit * 1.25;
+        ctx.save();
+        ctx.translate(curX, curY);
+        ctx.rotate(ang);
+        ctx.fillStyle = '#fef08a';
+        ctx.beginPath();
+        ctx.moveTo(3.2 * lanceScale, 0);
+        ctx.lineTo(0, -1.45 * lanceScale);
+        ctx.lineTo(-3.4 * lanceScale, 0);
+        ctx.lineTo(0, 1.45 * lanceScale);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      } else {
+        // Punta luminosa del proyectil estándar
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(curX, curY, m.worldHeadRadius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // A distancias extremas (< 0.03x), mantener punta luminosa ligera
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(curX, curY, m.worldHeadRadius, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // Breve destello en la boca del arma al disparar
     if (progress < 0.28) {

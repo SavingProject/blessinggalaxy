@@ -17873,22 +17873,110 @@ export function evaluateWarModeParticipantVitality(params: {
   };
 }
 
+export const WAR_MODE_HOME_BASE_FULL_ZOOM_RADIUS = 2000;
+export const WAR_MODE_BATTLE_ROOM_DEFAULT_MIN_ZOOM = 0.055;
+
+/**
+ * Determina si una coordenada de cámara (cameraX, cameraY) se encuentra dentro del área de la
+ * propia base del jugador (hasta 2,000 u alrededor de su base), donde se le permite hacer zoom hasta 1.00x
+ * mientras no esté en batalla en Modo Guerra.
+ */
+export function isCameraWithinPlayerHomeBaseZoomArea(params: {
+  cameraX?: number | null;
+  cameraY?: number | null;
+  ownBaseX?: number | null;
+  ownBaseY?: number | null;
+  radiusU?: number;
+}): boolean {
+  if (
+    typeof params.cameraX !== 'number' ||
+    typeof params.cameraY !== 'number' ||
+    typeof params.ownBaseX !== 'number' ||
+    typeof params.ownBaseY !== 'number' ||
+    !Number.isFinite(params.cameraX) ||
+    !Number.isFinite(params.cameraY) ||
+    !Number.isFinite(params.ownBaseX) ||
+    !Number.isFinite(params.ownBaseY)
+  ) {
+    return false;
+  }
+  const radius =
+    typeof params.radiusU === 'number' && Number.isFinite(params.radiusU) && params.radiusU > 0
+      ? params.radiusU
+      : WAR_MODE_HOME_BASE_FULL_ZOOM_RADIUS;
+  return Math.hypot(params.cameraX - params.ownBaseX, params.cameraY - params.ownBaseY) <= radius;
+}
+
 /**
  * Calcula el zoom máximo permitido para un jugador:
- * - Si Modo Guerra está activo y el jugador NO está dentro de una sala de batalla, puede ver
- *   desde arriba hasta 0.14x cualquier lugar del mapa (evitando saturar recursos y frizado).
- * - Si está dentro de una batalla o Modo Guerra está desactivado, puede acercar hasta MAX_ZOOM (1.0x).
+ * - Si Modo Guerra está activo y el jugador NO está dentro de una sala de batalla:
+ *   - Si la cámara está dentro del área de su propia base (hasta 2,000 u alrededor de su base),
+ *     puede hacer zoom hasta MAX_ZOOM (1.00x).
+ *   - Fuera del área de su propia base, puede ver desde arriba hasta 0.14x cualquier lugar del mapa.
+ * - Si está dentro de una batalla o Modo Guerra está desactivado, puede acercar hasta MAX_ZOOM (1.00x).
  */
 export function getEffectivePlayerMaxZoom(params: {
   warModeConfig?: Partial<AdminWarModeConfig> | null;
   isPlayerInActiveBattle: boolean;
+  cameraX?: number | null;
+  cameraY?: number | null;
+  ownBaseX?: number | null;
+  ownBaseY?: number | null;
+  homeBaseZoomRadiusU?: number;
 }): number {
   const cfg = normalizeAdminWarModeConfig(params.warModeConfig);
   if (cfg.enabled && !params.isPlayerInActiveBattle) {
+    if (
+      isCameraWithinPlayerHomeBaseZoomArea({
+        cameraX: params.cameraX,
+        cameraY: params.cameraY,
+        ownBaseX: params.ownBaseX,
+        ownBaseY: params.ownBaseY,
+        radiusU: params.homeBaseZoomRadiusU ?? WAR_MODE_HOME_BASE_FULL_ZOOM_RADIUS,
+      })
+    ) {
+      return MAX_ZOOM;
+    }
     return cfg.outsideBattleMaxZoom;
   }
   return MAX_ZOOM;
 }
+
+/**
+ * Calcula el zoom mínimo permitido (qué tanto puede alejarse el jugador):
+ * - Si el jugador está dentro de un escenario/sala de batalla en Modo Guerra, puede alejarse
+ *   únicamente hasta donde se perciba todo el espacio de ese escenario de batalla (`arenaBounds`),
+ *   sin salirse a ver el resto del mapa galáctico.
+ * - Fuera de una sala de batalla (o con Modo Guerra inactivo), puede alejarse hasta `MIN_ZOOM`.
+ */
+export function getEffectivePlayerMinZoom(params: {
+  warModeConfig?: Partial<AdminWarModeConfig> | null;
+  activeBattleRoom?: WarModeBattleRoom | null;
+  viewportWidth?: number;
+  viewportHeight?: number;
+}): number {
+  const cfg = normalizeAdminWarModeConfig(params.warModeConfig);
+  const room = params.activeBattleRoom;
+  if (!cfg.enabled || !room || room.status === 'concluded' || !room.arenaBounds) {
+    return MIN_ZOOM;
+  }
+  const arenaW = Math.max(2000, room.arenaBounds.maxX - room.arenaBounds.minX);
+  const arenaH = Math.max(2000, room.arenaBounds.maxY - room.arenaBounds.minY);
+  const vw =
+    typeof params.viewportWidth === 'number' && params.viewportWidth > 200
+      ? params.viewportWidth
+      : 1280;
+  const vh =
+    typeof params.viewportHeight === 'number' && params.viewportHeight > 200
+      ? params.viewportHeight
+      : 720;
+  // Escalar el zoom mínimo para que el escenario de batalla completo (+12% de margen visual) abarque la pantalla
+  const fitZoomX = vw / (arenaW * 1.12);
+  const fitZoomY = vh / (arenaH * 1.12);
+  const computedMin = Math.min(fitZoomX, fitZoomY);
+  return Math.max(0.045, Math.min(0.22, Number(computedMin.toFixed(4))));
+}
+
 
 
 
