@@ -114,6 +114,15 @@ import {
   normalizeAdminHttpsNginxConfig,
   setGlobalAdminHttpsNginxConfig,
   generateOptimizedNginxHttpsConfig,
+  AdminWarModeConfig,
+  createDefaultAdminWarModeConfig,
+  normalizeAdminWarModeConfig,
+  setGlobalAdminWarModeConfig,
+  WAR_MODE_ATTACKER_SPAWN_DISTANCE,
+  WAR_MODE_ALLY_SPAWN_DISTANCE,
+  WAR_MODE_ARENA_NAVIGATION_MARGIN,
+  WAR_MODE_MAX_PLAYERS_PER_SIDE,
+  WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM,
   SHIP_CATALOG,
 } from '../game/rules';
 import { DynamicAssetIcon } from './DynamicAssetIcon';
@@ -342,6 +351,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [httpsDiagnostics, setHttpsDiagnostics] = useState<HttpsRuntimeDiagnostics | null>(null);
   const [httpsNginxCopied, setHttpsNginxCopied] = useState<boolean>(false);
   const [httpsCleanupBusy, setHttpsCleanupBusy] = useState<boolean>(false);
+  const [warModeConfig, setWarModeConfig] = useState<AdminWarModeConfig>(() =>
+    createDefaultAdminWarModeConfig()
+  );
 
   // Estado para el Gestor Multi-Red / Multi-Token del Exchange y Checklists de usuarios
   const [tokenList, setTokenList] = useState<AdminExchangeTokenItem[]>([]);
@@ -472,6 +484,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     const normalizedHttps = normalizeAdminHttpsNginxConfig(cfg.httpsConfig);
     setHttpsConfig(normalizedHttps);
     setGlobalAdminHttpsNginxConfig(normalizedHttps);
+    const normalizedWarMode = normalizeAdminWarModeConfig(cfg.warModeConfig);
+    setWarModeConfig(normalizedWarMode);
+    setGlobalAdminWarModeConfig(normalizedWarMode);
     setTokenList(cfg.tokens);
 
     const netMap: Record<string, boolean> = {};
@@ -1293,6 +1308,65 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     } catch {
       setHttpsNginxCopied(false);
     }
+  };
+
+  const handleSaveWarModeConfig = async (
+    nextConfigOverride?: AdminWarModeConfig,
+    customFeedback?: string
+  ) => {
+    if (!sessionToken) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setSavingBusy(true);
+    try {
+      const normalized = normalizeAdminWarModeConfig(nextConfigOverride ?? warModeConfig);
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          warModeConfig: normalized,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(
+          data.error || 'No se pudo guardar la configuración del Modo Guerra del juego.'
+        );
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      setFeedbackMsg(
+        customFeedback ||
+          (normalized.enabled
+            ? 'Modo Guerra del Juego ACTIVADO: salas de batalla aisladas (7,000 u con Poder Luminoso, límite 2,000 u, aliados de clan a 700 u hasta 3 vs 3, retirada inferior y vista superior 0.14x fuera de batalla).'
+            : 'Modo Guerra del Juego DESACTIVADO (estado por defecto).')
+      );
+    } catch (err) {
+      setErrorMsg(
+        (err as Error)?.message || 'Error al guardar la configuración del Modo Guerra del juego.'
+      );
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleToggleWarModeConfig = async (nextEnabled?: boolean) => {
+    const targetEnabled =
+      typeof nextEnabled === 'boolean' ? nextEnabled : !warModeConfig.enabled;
+    const updatedCfg: AdminWarModeConfig = {
+      ...warModeConfig,
+      enabled: targetEnabled,
+    };
+    setWarModeConfig(updatedCfg);
+    await handleSaveWarModeConfig(
+      updatedCfg,
+      targetEnabled
+        ? 'Modo Guerra del Juego ACTIVADO: ataques abren sala de batalla dedicada a 7,000 u con Poder Luminoso, alertas a defensor y clan, integración de aliados a 700 u (hasta 3 vs 3), botón de retirada inferior y zoom aéreo hasta 0.14x para observadores.'
+        : 'Modo Guerra del Juego DESACTIVADO: todas las salas de batalla activas se han cerrado y el juego regresó al modo normal.'
+    );
   };
 
   // Suscripción en vivo a las métricas de diagnóstico cuando el admin está autenticado
@@ -2508,6 +2582,19 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               title="Ir a la sección Configuración HTTPS (WebSocket + HTTPS + Nginx anti-lag y limpieza automática de memoria · Desactivado por defecto)"
             >
               Configuración HTTPS {httpsConfig.enabled ? '(ON)' : '(OFF)'}
+            </button>
+            <button
+              type="button"
+              data-testid="admin-nav-war-mode-btn"
+              onClick={() => scrollToAdminSection('admin-section-war-mode')}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-extrabold transition cursor-pointer inline-flex items-center gap-1.5 ${
+                warModeConfig.enabled
+                  ? 'border-rose-300 bg-rose-600/40 text-rose-100 shadow-lg'
+                  : 'border-rose-500/45 bg-rose-950/55 hover:bg-rose-900/60 text-rose-200'
+              }`}
+              title="Ir a la sección Modo Guerra del Juego (Salas de batalla aisladas 1v1..3v3 a 7,000 u con Poder Luminoso, aliados de clan a 700 u, límite 2,000 u y vista superior 0.14x · Desactivado por defecto)"
+            >
+              Modo Guerra {warModeConfig.enabled ? '(ON)' : '(OFF)'}
             </button>
             <button
               type="button"
@@ -3954,6 +4041,96 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             >
               {generateOptimizedNginxHttpsConfig(httpsConfig)}
             </pre>
+          </div>
+        </div>
+
+        {/* Segmento Modo Guerra del Juego (Por Defecto Desactivado) */}
+        <div
+          id="admin-section-war-mode"
+          data-testid="admin-war-mode-section"
+          className={`scroll-mt-16 rounded-2xl border p-5 shadow-xl space-y-4 transition ${
+            warModeConfig.enabled
+              ? 'border-rose-400 bg-slate-900/95 ring-1 ring-rose-400/40'
+              : 'border-rose-500/40 bg-slate-900/90'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div
+                className={`p-2.5 rounded-xl border shrink-0 ${
+                  warModeConfig.enabled
+                    ? 'bg-rose-500/20 border-rose-400/60 text-rose-300'
+                    : 'bg-rose-500/10 border-rose-500/40 text-rose-300'
+                }`}
+              >
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                    Modo Guerra del Juego · Salas de Batalla Aisladas (Hasta 3 vs 3) y Vista Superior 0.14x
+                  </h2>
+                  <span
+                    data-testid="admin-war-mode-status-badge"
+                    className={`px-2 py-0.5 rounded text-[0.68rem] font-extrabold border ${
+                      warModeConfig.enabled
+                        ? 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+                        : 'bg-slate-800 border-slate-600 text-slate-300'
+                    }`}
+                  >
+                    {warModeConfig.enabled ? 'ACTIVO' : 'DESACTIVADO POR DEFECTO'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300 mt-1 max-w-4xl leading-relaxed">
+                  Cuando está activado, al pulsar el botón <strong className="text-rose-200">Atacar</strong> se envía alerta urgente al comandante objetivo y a los miembros de su clan, abriendo una <strong className="text-amber-200">Sala de Batalla aislada</strong> donde el atacante aparece con <strong className="text-cyan-200">Poder Luminoso a {WAR_MODE_ATTACKER_SPAWN_DISTANCE.toLocaleString()} u</strong> de su objetivo con toda su base, defensas y naves. Entre ellos solo se ven y procesan quienes participan en esa batalla (navegación hasta <strong className="text-cyan-200">{WAR_MODE_ARENA_NAVIGATION_MARGIN.toLocaleString()} u</strong> alrededor del escenario), descargando por completo al servidor y a los jugadores de cargar toda la zona.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                data-testid="admin-toggle-war-mode-btn"
+                disabled={savingBusy}
+                onClick={() => void handleToggleWarModeConfig(!warModeConfig.enabled)}
+                className={`rounded-xl border px-4 py-2 text-xs font-extrabold uppercase tracking-wider transition cursor-pointer inline-flex items-center gap-2 ${
+                  warModeConfig.enabled
+                    ? 'border-emerald-300 bg-emerald-600/35 hover:bg-emerald-600/45 text-emerald-100 shadow-lg'
+                    : 'border-rose-500/50 bg-rose-950/70 hover:bg-rose-900/70 text-rose-100'
+                }`}
+              >
+                <span>{warModeConfig.enabled ? 'Modo Guerra: ON' : 'Modo Guerra: OFF'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 space-y-1.5">
+              <div className="font-extrabold text-amber-300 uppercase tracking-wide">
+                1. Sala de Batalla a {WAR_MODE_ATTACKER_SPAWN_DISTANCE.toLocaleString()} u y Límite {WAR_MODE_ARENA_NAVIGATION_MARGIN.toLocaleString()} u
+              </div>
+              <p className="text-slate-300 leading-relaxed">
+                Al pulsar <strong>Atacar</strong>, el atacante aparece con Poder Luminoso a <strong>{WAR_MODE_ATTACKER_SPAWN_DISTANCE.toLocaleString()} u</strong> del defensor junto con su Base Estelar, nodo de cristal, defensas y naves de guerra. Los participantes solo ven a los integrantes de su sala y navegan hasta <strong>{WAR_MODE_ARENA_NAVIGATION_MARGIN.toLocaleString()} u</strong> alrededor del escenario entre las bases.
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 space-y-1.5">
+              <div className="font-extrabold text-rose-300 uppercase tracking-wide">
+                2. Aliados de Clan a {WAR_MODE_ALLY_SPAWN_DISTANCE} u (Hasta {WAR_MODE_MAX_PLAYERS_PER_SIDE} vs {WAR_MODE_MAX_PLAYERS_PER_SIDE}) y Retirada
+              </div>
+              <p className="text-slate-300 leading-relaxed">
+                Hasta 2 aliados pertenecientes al clan pueden integrarse mediante el <strong>botón rojo parpadeante arriba a la derecha</strong>, apareciendo al lado de su aliado a <strong>{WAR_MODE_ALLY_SPAWN_DISTANCE} u</strong> con su base, defensas y naves. Cualquiera puede retirarse cuando quiera con el <strong>botón combinado en el menú inferior central</strong> y reaparecer en su lugar original.
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 space-y-1.5">
+              <div className="font-extrabold text-cyan-300 uppercase tracking-wide">
+                3. Vista Aérea {WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM.toFixed(2)}x y Limpieza Automática
+              </div>
+              <p className="text-slate-300 leading-relaxed">
+                Quienes no están dentro de una batalla pueden ver cualquier lugar del mapa desde arriba hasta <strong>{WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM.toFixed(2)}x</strong> (incluyendo observar una batalla desde arriba al asomarse al jugador atacado) sin saturar ni frizar el juego. Si una base es destruida aparece destruida en su lugar, y al culminar la batalla el escenario desaparece automáticamente.
+              </p>
+            </div>
           </div>
         </div>
 

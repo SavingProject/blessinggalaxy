@@ -3,6 +3,8 @@ import {
   AdminBroadcastMessageItem,
   AdminGameplayPricingConfig,
   AdminHttpsNginxConfig,
+  AdminWarModeConfig,
+  WarModeBattleRoom,
   AdminRenderFpsOption,
   AdminSpecialShipsScheduleConfig,
   AwayModeScheduleConfig,
@@ -11,6 +13,7 @@ import {
   BASES_PER_ZONE,
   createDefaultAdminAccessCountdownConfig,
   createDefaultAdminHttpsNginxConfig,
+  createDefaultAdminWarModeConfig,
   createDefaultAdminSpecialShipsScheduleConfig,
   DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
   DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
@@ -743,6 +746,10 @@ export interface GalaxyWorldState {
   rafagasDisparos?: AdminRafagasDisparosConfig;
   // Segmento Configuración HTTPS en Admin (desactivado por defecto): combinación WebSocket + HTTPS + Nginx + limpieza automática de memoria en tiempo real
   httpsConfig?: AdminHttpsNginxConfig;
+  // Segmento Modo Guerra del Juego en Admin (desactivado por defecto): salas de batalla aisladas (7000u atacante con poder luminoso, aliados de clan a 700u hasta 3v3, límite 2000u, vista superior hasta 0.14x fuera de batalla)
+  warModeConfig?: AdminWarModeConfig;
+  // Salas/escenarios de batalla activos del Modo Guerra (desaparecen al culminar la batalla)
+  activeBattleRooms?: WarModeBattleRoom[];
   // Segmento de conteo regresivo en Admin (por defecto desactivado; cuando está activado nadie puede acceder al juego hasta terminar, y al terminar se deshabilita automáticamente)
   accessCountdown?: AdminAccessCountdownConfig;
   // Botón para optimización gráfico en el Admin (por defecto false = inactivo; reduce el peso de la imagen de fondo del espacio hasta un 85% menos o porcentaje editable)
@@ -1673,5 +1680,7 @@ export function createInitialGalaxyWorld(): GalaxyWorldState {
     specialShipsSchedule: createDefaultAdminSpecialShipsScheduleConfig(),
     rafagasDisparos: createDefaultAdminRafagasDisparosConfig(),
     httpsConfig: createDefaultAdminHttpsNginxConfig(),
+    warModeConfig: createDefaultAdminWarModeConfig(),
+    activeBattleRooms: [],
   };
 }

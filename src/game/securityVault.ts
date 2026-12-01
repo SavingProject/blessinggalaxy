@@ -18,6 +18,9 @@ import {
   AdminHttpsNginxConfig,
   normalizeAdminHttpsNginxConfig,
   setGlobalAdminHttpsNginxConfig,
+  AdminWarModeConfig,
+  normalizeAdminWarModeConfig,
+  setGlobalAdminWarModeConfig,
   BLESSING_CHAIN_ID,
   BLESSING_DEFAULT_RPC_URL,
   BLOCK_TO_WBLESS_SELL_RATE,
@@ -2994,6 +2997,7 @@ export function updateAdminBlockchainDashboardConfig(params: {
   specialShipsSchedule?: Partial<AdminSpecialShipsScheduleConfig> | null;
   rafagasDisparos?: Partial<AdminRafagasDisparosConfig> | null;
   httpsConfig?: Partial<AdminHttpsNginxConfig> | null;
+  warModeConfig?: Partial<AdminWarModeConfig> | null;
 }): {
   ok: boolean;
   config: AdminBlockchainDashboardConfig;
@@ -3799,6 +3803,17 @@ export function updateAdminBlockchainDashboardConfig(params: {
   }
   setGlobalAdminHttpsNginxConfig(currentConfig.httpsConfig);
 
+  if (params.warModeConfig && typeof params.warModeConfig === 'object') {
+    const prevWarMode = normalizeAdminWarModeConfig(currentConfig.warModeConfig);
+    currentConfig.warModeConfig = normalizeAdminWarModeConfig({
+      ...prevWarMode,
+      ...params.warModeConfig,
+    });
+  } else {
+    currentConfig.warModeConfig = normalizeAdminWarModeConfig(currentConfig.warModeConfig);
+  }
+  setGlobalAdminWarModeConfig(currentConfig.warModeConfig);
+
   const finalNormalized = normalizeAdminBlockchainConfig(currentConfig);
   finalNormalized.updatedAt = Date.now();
   const saved = saveEncryptedAdminVault(params.dataDir, {
@@ -3932,6 +3947,7 @@ export function getPublicActiveBlockchainConfig(
   specialShipsSchedule: AdminSpecialShipsScheduleConfig;
   rafagasDisparos: AdminRafagasDisparosConfig;
   httpsConfig: AdminHttpsNginxConfig;
+  warModeConfig: AdminWarModeConfig;
   networks: AdminBlockchainNetworkItem[];
   tokens: AdminExchangeTokenItem[];
   enabledNetworks: AdminBlockchainNetworkItem[];
@@ -4069,6 +4085,7 @@ export function getPublicActiveBlockchainConfig(
     specialShipsSchedule: normalizeAdminSpecialShipsScheduleConfig(cfg.specialShipsSchedule),
     rafagasDisparos: normalizeAdminRafagasDisparosConfig(cfg.rafagasDisparos),
     httpsConfig: normalizeAdminHttpsNginxConfig(cfg.httpsConfig),
+    warModeConfig: normalizeAdminWarModeConfig(cfg.warModeConfig),
     networks: cfg.networks,
     tokens: cfg.tokens,
     enabledNetworks: catalog.enabledNetworks,

@@ -1246,9 +1246,13 @@ export function canTradeResourcesBetweenPlayers(): {
 /**
  * Clamp de zoom entre MIN_ZOOM (vista de todo el universo) y 5.0x (acercar 5x).
  */
-export function clampCameraZoom(zoom: number): number {
+export function clampCameraZoom(
+  zoom: number,
+  minZoom = MIN_ZOOM,
+  maxZoom = MAX_ZOOM
+): number {
   if (!Number.isFinite(zoom)) return DEFAULT_ZOOM;
-  return Number(Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom)).toFixed(4));
+  return Number(Math.max(minZoom, Math.min(maxZoom, zoom)).toFixed(4));
 }
 
 /**
@@ -6414,6 +6418,7 @@ export interface AdminBlockchainDashboardConfig {
   arregloDisparosEnabled?: boolean; // Si es true, activa Arreglo Disparos que soluciona la fluidez en las batallas para que los disparos y lo que sucede no tenga pausas (por defecto false)
   rafagasDisparos?: AdminRafagasDisparosConfig; // Sección Ráfagas disparos en Admin (deshabilitado por defecto): soluciona disparos invisibles en batallas grupales/defensas y permite editar ráfagas, recarga e intervalo entre disparos por nave
   httpsConfig?: AdminHttpsNginxConfig; // Segmento Configuración HTTPS en Admin (desactivado por defecto): optimización combinada WebSocket + HTTPS + Nginx + limpieza automática de memoria sin lag ni pausas
+  warModeConfig?: AdminWarModeConfig; // Segmento Modo Guerra del Juego en Admin (desactivado por defecto): salas de batalla aisladas (7000u atacante con poder luminoso, aliados de clan a 700u hasta 3v3, límite 2000u, vista superior hasta 0.14x fuera de batalla)
   accessCountdown?: AdminAccessCountdownConfig; // Segmento de conteo regresivo en Admin (por defecto desactivado; bloquea acceso hasta finalizar y se deshabilita automáticamente al terminar)
   graphicOptimizationEnabled?: boolean; // Botón de optimización gráfico en Admin (por defecto false = inactivo) para reducir el peso de la imagen de fondo del espacio
   spaceBgWeightReductionPercent?: number; // Porcentaje editable de reducción de peso de la imagen de fondo del espacio cuando Optimización Gráfico está activo (por defecto 85%)
@@ -6640,6 +6645,7 @@ export function createDefaultAdminBlockchainConfig(): AdminBlockchainDashboardCo
     arregloDisparosEnabled: DEFAULT_ARREGLO_DISPAROS_ENABLED,
     rafagasDisparos: createDefaultAdminRafagasDisparosConfig(),
     httpsConfig: createDefaultAdminHttpsNginxConfig(),
+    warModeConfig: createDefaultAdminWarModeConfig(),
     accessCountdown: createDefaultAdminAccessCountdownConfig(),
     graphicOptimizationEnabled: DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
     spaceBgWeightReductionPercent: DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT,
@@ -6892,6 +6898,7 @@ export function normalizeAdminBlockchainConfig(
         : DEFAULT_ARREGLO_DISPAROS_ENABLED,
     rafagasDisparos: normalizeAdminRafagasDisparosConfig(base.rafagasDisparos),
     httpsConfig: normalizeAdminHttpsNginxConfig(base.httpsConfig),
+    warModeConfig: normalizeAdminWarModeConfig(base.warModeConfig),
     accessCountdown: normalizeAdminAccessCountdownConfig(base.accessCountdown),
     graphicOptimizationEnabled:
       typeof base.graphicOptimizationEnabled === 'boolean'
@@ -17317,6 +17324,570 @@ export function evaluateIncomingFrameRealTimeLag(
     isStale: lagMs >= REALTIME_CLIENT_STALE_FRAME_LAG_MS,
     dropStaleCombatFx: lagMs >= REALTIME_CLIENT_STALE_FRAME_LAG_MS,
   };
+}
+
+/**
+ * ============================================================================
+ * MODO GUERRA DEL JUEGO (Salas de Batalla Aisladas 1v1 hasta 3v3 con Clanes)
+ * ============================================================================
+ * - Desactivado por defecto en Admin (`DEFAULT_ADMIN_WAR_MODE_ENABLED = false`).
+ * - Al pulsar "Atacar", genera alerta al jugador atacado y a los miembros de su clan,
+ *   abriendo un escenario/sala de batalla donde el atacante aparece con poder luminoso
+ *   a 7,000 u del defensor y entre ellos solo se ven los participantes de la batalla.
+ * - Navegación limitada hasta 2,000 u alrededor del escenario de la batalla entre las bases.
+ * - Hasta 2 aliados del mismo clan por bando (máximo 3 vs 3) pueden unirse mediante un botón
+ *   arriba a la derecha parpadeando en rojo, apareciendo al lado de su aliado a 700 u con su
+ *   base, defensas y naves de guerra.
+ * - Retirada/rendición voluntaria mediante un botón en el menú inferior central combinado:
+ *   al retirarse desaparece de la sala de batalla y reaparece en su lugar original.
+ * - Cualquiera que no esté dentro de una batalla puede ver desde arriba hasta zoom 0.14x
+ *   cualquier lugar del mapa (incluyendo observar desde arriba las batallas en curso).
+ * - Si una base es destruida en la batalla, aparece destruida en su lugar original.
+ * - Mientras haya una base, nave o defensa viva en ambos bandos la batalla continúa
+ *   (salvo rendición/retirada). Al culminar, el escenario desaparece del juego.
+ */
+export const DEFAULT_ADMIN_WAR_MODE_ENABLED = false;
+export const WAR_MODE_ATTACKER_SPAWN_DISTANCE = 7000;
+export const WAR_MODE_ALLY_SPAWN_DISTANCE = 700;
+export const WAR_MODE_ARENA_NAVIGATION_MARGIN = 2000;
+export const WAR_MODE_MAX_PLAYERS_PER_SIDE = 3;
+export const WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM = 0.14;
+export const WAR_MODE_LUMINOUS_POWER_DURATION_MS = 6500;
+
+export interface AdminWarModeConfig {
+  enabled: boolean; // Desactivado por defecto (false)
+  attackerSpawnDistanceU: number; // 7000 u
+  allySpawnDistanceU: number; // 700 u
+  arenaNavigationMarginU: number; // 2000 u
+  maxPlayersPerSide: number; // 3 (hasta 3 contra 3)
+  outsideBattleMaxZoom: number; // 0.14x
+  updatedAt: number;
+}
+
+export function createDefaultAdminWarModeConfig(nowMs = 0): AdminWarModeConfig {
+  return {
+    enabled: DEFAULT_ADMIN_WAR_MODE_ENABLED,
+    attackerSpawnDistanceU: WAR_MODE_ATTACKER_SPAWN_DISTANCE,
+    allySpawnDistanceU: WAR_MODE_ALLY_SPAWN_DISTANCE,
+    arenaNavigationMarginU: WAR_MODE_ARENA_NAVIGATION_MARGIN,
+    maxPlayersPerSide: WAR_MODE_MAX_PLAYERS_PER_SIDE,
+    outsideBattleMaxZoom: WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM,
+    updatedAt: typeof nowMs === 'number' && Number.isFinite(nowMs) && nowMs >= 0 ? Math.floor(nowMs) : 0,
+  };
+}
+
+export function normalizeAdminWarModeConfig(
+  raw?: Partial<AdminWarModeConfig> | null
+): AdminWarModeConfig {
+  const defaults = createDefaultAdminWarModeConfig();
+  if (!raw || typeof raw !== 'object') {
+    return defaults;
+  }
+  return {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : defaults.enabled,
+    attackerSpawnDistanceU: WAR_MODE_ATTACKER_SPAWN_DISTANCE,
+    allySpawnDistanceU: WAR_MODE_ALLY_SPAWN_DISTANCE,
+    arenaNavigationMarginU: WAR_MODE_ARENA_NAVIGATION_MARGIN,
+    maxPlayersPerSide: WAR_MODE_MAX_PLAYERS_PER_SIDE,
+    outsideBattleMaxZoom: WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM,
+    updatedAt:
+      typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) && raw.updatedAt >= 0
+        ? Math.floor(raw.updatedAt)
+        : defaults.updatedAt,
+  };
+}
+
+let globalAdminWarModeConfig: AdminWarModeConfig = createDefaultAdminWarModeConfig();
+
+export function setGlobalAdminWarModeConfig(
+  raw?: Partial<AdminWarModeConfig> | null
+): AdminWarModeConfig {
+  globalAdminWarModeConfig = normalizeAdminWarModeConfig(raw);
+  return normalizeAdminWarModeConfig(globalAdminWarModeConfig);
+}
+
+export function getGlobalAdminWarModeConfig(): AdminWarModeConfig {
+  return normalizeAdminWarModeConfig(globalAdminWarModeConfig);
+}
+
+export type WarModeBattleSide = 'attackers' | 'defenders';
+
+export interface WarModeBattleParticipant {
+  playerId: string;
+  username?: string;
+  playerName?: string;
+  clanId?: string | null;
+  baseId: string | null;
+  side: WarModeBattleSide;
+  isLeader: boolean;
+  joinedAt: number;
+  luminousPowerUntil: number;
+  savedHomeX: number;
+  savedHomeY: number;
+  savedCrystalNodeX?: number;
+  savedCrystalNodeY?: number;
+  savedCrystalOffsetX?: number;
+  savedCrystalOffsetY?: number;
+  battleX?: number;
+  battleY?: number;
+  battleBaseX?: number;
+  battleBaseY?: number;
+  arenaBaseX?: number;
+  arenaBaseY?: number;
+  withdrawn?: boolean;
+}
+
+export interface WarModeBattleArenaBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  centerX: number;
+  centerY: number;
+}
+
+export interface WarModeBattleRoom {
+  id: string;
+  zoneId: number;
+  createdAt: number;
+  status?: 'active' | 'concluded';
+  attackerLeaderId: string;
+  attackerLeaderName?: string;
+  attackerLeaderUsername?: string;
+  attackerClanId?: string | null;
+  defenderLeaderId: string;
+  defenderLeaderName?: string;
+  defenderLeaderUsername?: string;
+  defenderClanId?: string | null;
+  defenderBaseId?: string;
+  defenderAnchorX?: number;
+  defenderAnchorY?: number;
+  attackerAnchorX?: number;
+  attackerAnchorY?: number;
+  battleAngleRad?: number;
+  arenaBounds: WarModeBattleArenaBounds;
+  participants: WarModeBattleParticipant[];
+}
+
+export function computeWarModeAttackerAnchorPosition(params: {
+  defenderX?: number;
+  defenderY?: number;
+  defenderBaseX?: number;
+  defenderBaseY?: number;
+  preferredFromX?: number;
+  preferredFromY?: number;
+  attackerOriginalX?: number;
+  attackerOriginalY?: number;
+  zoneId?: number;
+  distanceU?: number;
+  attackDistance?: number;
+  otherBases?: ReadonlyArray<{ id?: string; x: number; y: number }>;
+}): {
+  x: number;
+  y: number;
+  angleRad: number;
+} {
+  const defX = params.defenderX ?? params.defenderBaseX ?? 0;
+  const defY = params.defenderY ?? params.defenderBaseY ?? 0;
+  const fromX = params.preferredFromX ?? params.attackerOriginalX;
+  const fromY = params.preferredFromY ?? params.attackerOriginalY;
+  const dist = params.distanceU ?? params.attackDistance ?? WAR_MODE_ATTACKER_SPAWN_DISTANCE;
+  const zb = getZoneBounds(params.zoneId ?? 1);
+  const pad = 2200;
+  const minX = zb.minX + pad;
+  const maxX = zb.maxX - pad;
+  const minY = zb.minY + pad;
+  const maxY = zb.maxY - pad;
+
+  const baseAngle =
+    typeof fromX === 'number' &&
+    typeof fromY === 'number' &&
+    (Math.abs(fromX - defX) > 10 || Math.abs(fromY - defY) > 10)
+      ? Math.atan2(fromY - defY, fromX - defX)
+      : 0;
+
+  let bestX = Math.round(defX + Math.cos(baseAngle) * dist);
+  let bestY = Math.round(defY + Math.sin(baseAngle) * dist);
+  let bestAngle = baseAngle;
+  let bestScore = -Infinity;
+
+  const candidateCount = 16;
+  for (let i = 0; i < candidateCount; i++) {
+    const ang = baseAngle + (i * Math.PI * 2) / candidateCount;
+    const cx = Math.round(defX + Math.cos(ang) * dist);
+    const cy = Math.round(defY + Math.sin(ang) * dist);
+    const inBounds = cx >= minX && cx <= maxX && cy >= minY && cy <= maxY;
+    let minOtherDist = 20_000;
+    if (params.otherBases && params.otherBases.length > 0) {
+      for (let j = 0; j < params.otherBases.length; j++) {
+        const ob = params.otherBases[j];
+        const d = Math.hypot(ob.x - cx, ob.y - cy);
+        if (d < minOtherDist) minOtherDist = d;
+      }
+    }
+    const anglePenalty = i * 40;
+    const boundsScore = inBounds ? 50_000 : 0;
+    const score = boundsScore + Math.min(8000, minOtherDist) - anglePenalty;
+    if (score > bestScore) {
+      bestScore = score;
+      bestX = cx;
+      bestY = cy;
+      bestAngle = ang;
+    }
+  }
+
+  return {
+    x: bestX,
+    y: bestY,
+    angleRad: bestAngle,
+  };
+}
+
+/**
+ * Calcula la posición exacta a 700 u al lado de su aliado líder para el 1er o 2do aliado de clan
+ * que se integra a la batalla (hasta 3 contra 3).
+ */
+export function computeWarModeAllySpawnPosition(params: {
+  leaderX?: number;
+  leaderY?: number;
+  allyAnchorX?: number;
+  allyAnchorY?: number;
+  enemyLeaderX?: number;
+  enemyLeaderY?: number;
+  opposingAnchorX?: number;
+  opposingAnchorY?: number;
+  battleAngleRad?: number;
+  allySlotIndex: number; // 1 para el primer aliado, 2 para el segundo aliado
+  zoneId?: number;
+  allyDistanceU?: number;
+  allyDistance?: number;
+}): {
+  x: number;
+  y: number;
+} {
+  const lx = params.leaderX ?? params.allyAnchorX ?? 0;
+  const ly = params.leaderY ?? params.allyAnchorY ?? 0;
+  const ex = params.enemyLeaderX ?? params.opposingAnchorX;
+  const ey = params.enemyLeaderY ?? params.opposingAnchorY;
+  const angleRad =
+    typeof params.battleAngleRad === 'number'
+      ? params.battleAngleRad
+      : typeof ex === 'number' && typeof ey === 'number'
+      ? Math.atan2(ey - ly, ex - lx)
+      : 0;
+  const dist = params.allyDistanceU ?? params.allyDistance ?? WAR_MODE_ALLY_SPAWN_DISTANCE;
+  const slot = Math.max(1, Math.floor(params.allySlotIndex));
+  const perpAngle =
+    slot % 2 === 1 ? angleRad + Math.PI / 2 : angleRad - Math.PI / 2;
+  const tierMultiplier = slot <= 2 ? 1 : Math.ceil(slot / 2);
+  return {
+    x: Math.round(lx + Math.cos(perpAngle) * dist * tierMultiplier),
+    y: Math.round(ly + Math.sin(perpAngle) * dist * tierMultiplier),
+  };
+}
+
+/**
+ * Calcula los límites navegables del escenario de batalla: hasta 2,000 u alrededor de las bases en combate.
+ */
+export function computeWarModeBattleArenaBounds(
+  points: ReadonlyArray<{
+    x?: number;
+    y?: number;
+    battleX?: number;
+    battleY?: number;
+    battleBaseX?: number;
+    battleBaseY?: number;
+    arenaBaseX?: number;
+    arenaBaseY?: number;
+    savedHomeX?: number;
+    savedHomeY?: number;
+  }>,
+  marginU = WAR_MODE_ARENA_NAVIGATION_MARGIN
+): WarModeBattleArenaBounds {
+  const safeMargin = Math.max(500, Math.round(marginU));
+  if (!points || points.length === 0) {
+    return {
+      minX: -safeMargin,
+      maxX: safeMargin,
+      minY: -safeMargin,
+      maxY: safeMargin,
+      centerX: 0,
+      centerY: 0,
+    };
+  }
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    const px =
+      pt.x ?? pt.battleX ?? pt.battleBaseX ?? pt.arenaBaseX ?? pt.savedHomeX ?? 0;
+    const py =
+      pt.y ?? pt.battleY ?? pt.battleBaseY ?? pt.arenaBaseY ?? pt.savedHomeY ?? 0;
+    if (px < minX) minX = px;
+    if (px > maxX) maxX = px;
+    if (py < minY) minY = py;
+    if (py > maxY) maxY = py;
+  }
+  const bMinX = Math.round(minX - safeMargin);
+  const bMaxX = Math.round(maxX + safeMargin);
+  const bMinY = Math.round(minY - safeMargin);
+  const bMaxY = Math.round(maxY + safeMargin);
+  return {
+    minX: bMinX,
+    maxX: bMaxX,
+    minY: bMinY,
+    maxY: bMaxY,
+    centerX: Math.round((bMinX + bMaxX) / 2),
+    centerY: Math.round((bMinY + bMaxY) / 2),
+  };
+}
+
+export function clampPointToWarModeBattleArena(
+  x: number,
+  y: number,
+  bounds: WarModeBattleArenaBounds,
+  insetPadding = 0
+): { x: number; y: number; clamped: boolean; wasClamped: boolean } {
+  const pad = Math.max(0, insetPadding);
+  const minX = Math.min(bounds.centerX, bounds.minX + pad);
+  const maxX = Math.max(bounds.centerX, bounds.maxX - pad);
+  const minY = Math.min(bounds.centerY, bounds.minY + pad);
+  const maxY = Math.max(bounds.centerY, bounds.maxY - pad);
+  const cx = Math.max(minX, Math.min(maxX, x));
+  const cy = Math.max(minY, Math.min(maxY, y));
+  const isClamped = cx !== x || cy !== y;
+  return {
+    x: cx,
+    y: cy,
+    clamped: isClamped,
+    wasClamped: isClamped,
+  };
+}
+
+export function findPlayerActiveWarModeBattleRoom(
+  playerId: string | null | undefined,
+  rooms: ReadonlyArray<WarModeBattleRoom> | null | undefined
+): WarModeBattleRoom | null {
+  if (!playerId || !Array.isArray(rooms) || rooms.length === 0) return null;
+  for (let i = 0; i < rooms.length; i++) {
+    const room = rooms[i];
+    if (room.status === 'concluded') continue;
+    if (room.participants.some((p: WarModeBattleParticipant) => p.playerId === playerId && !p.withdrawn)) {
+      return room;
+    }
+  }
+  return null;
+}
+
+export interface JoinableWarModeBattleOffer {
+  battleId: string;
+  zoneId: number;
+  side: WarModeBattleSide;
+  allySide: WarModeBattleSide;
+  allyLeaderId: string;
+  allyLeaderName: string;
+  allyUsername: string;
+  opponentLeaderName: string;
+  attackerLeaderUsername: string;
+  defenderLeaderUsername: string;
+  currentSideCount: number;
+  currentAlliesOnSide: number;
+  maxSideCount: number;
+  maxPerSide: number;
+}
+
+/**
+ * Determina si el jugador actual pertenece a un clan con un aliado combatiendo en una sala activa
+ * con cupo disponible (hasta 3 contra 3) para mostrar el botón rojo parpadeante arriba a la derecha.
+ */
+export function findJoinableWarModeBattlesForClanAlly(params: {
+  playerId: string | null | undefined;
+  playerClanId?: string | null;
+  playerZoneId?: number;
+  clans?: ReadonlyArray<GalaxyClan> | null;
+  activeBattleRooms?: ReadonlyArray<WarModeBattleRoom> | null;
+  warModeConfig?: Partial<AdminWarModeConfig> | null;
+}): JoinableWarModeBattleOffer[] {
+  if (!params.playerId) return [];
+  if (params.warModeConfig && params.warModeConfig.enabled === false) {
+    return [];
+  }
+  const cfg = normalizeAdminWarModeConfig(
+    params.warModeConfig ?? { enabled: true }
+  );
+  const rooms = params.activeBattleRooms || [];
+  if (rooms.length === 0) return [];
+
+  // Si ya está dentro de una sala de batalla, no mostrar invitación para unirse
+  if (findPlayerActiveWarModeBattleRoom(params.playerId, rooms)) {
+    return [];
+  }
+
+  const clansList = params.clans || [];
+  const myClan =
+    clansList.find(
+      (c) =>
+        (params.playerClanId && c.id === params.playerClanId) ||
+        (Array.isArray(c.memberIds) && c.memberIds.includes(params.playerId!))
+    ) || null;
+  if (!myClan) return [];
+
+  const myClanMemberSet = new Set(myClan.memberIds || []);
+  const offers: JoinableWarModeBattleOffer[] = [];
+
+  for (let i = 0; i < rooms.length; i++) {
+    const room = rooms[i];
+    if (room.status === 'concluded') continue;
+    if (
+      typeof params.playerZoneId === 'number' &&
+      params.playerZoneId > 0 &&
+      room.zoneId !== params.playerZoneId
+    ) {
+      continue;
+    }
+    const attackers = room.participants.filter((p) => p.side === 'attackers' && !p.withdrawn);
+    const defenders = room.participants.filter((p) => p.side === 'defenders' && !p.withdrawn);
+
+    const attLeaderName =
+      room.attackerLeaderName ||
+      room.attackerLeaderUsername ||
+      attackers[0]?.username ||
+      attackers[0]?.playerName ||
+      'Atacante';
+    const defLeaderName =
+      room.defenderLeaderName ||
+      room.defenderLeaderUsername ||
+      defenders[0]?.username ||
+      defenders[0]?.playerName ||
+      'Defensor';
+
+    const isAttackerClanAlly =
+      room.attackerClanId === myClan.id ||
+      myClanMemberSet.has(room.attackerLeaderId) ||
+      attackers.some((p) => myClanMemberSet.has(p.playerId));
+    const isDefenderClanAlly =
+      room.defenderClanId === myClan.id ||
+      myClanMemberSet.has(room.defenderLeaderId) ||
+      defenders.some((p) => myClanMemberSet.has(p.playerId));
+
+    if (isDefenderClanAlly && defenders.length < cfg.maxPlayersPerSide) {
+      offers.push({
+        battleId: room.id,
+        zoneId: room.zoneId,
+        side: 'defenders',
+        allySide: 'defenders',
+        allyLeaderId: room.defenderLeaderId,
+        allyLeaderName: defLeaderName,
+        allyUsername: defLeaderName,
+        opponentLeaderName: attLeaderName,
+        attackerLeaderUsername: attLeaderName,
+        defenderLeaderUsername: defLeaderName,
+        currentSideCount: defenders.length,
+        currentAlliesOnSide: defenders.length,
+        maxSideCount: cfg.maxPlayersPerSide,
+        maxPerSide: cfg.maxPlayersPerSide,
+      });
+    } else if (isAttackerClanAlly && attackers.length < cfg.maxPlayersPerSide) {
+      offers.push({
+        battleId: room.id,
+        zoneId: room.zoneId,
+        side: 'attackers',
+        allySide: 'attackers',
+        allyLeaderId: room.attackerLeaderId,
+        allyLeaderName: attLeaderName,
+        allyUsername: attLeaderName,
+        opponentLeaderName: defLeaderName,
+        attackerLeaderUsername: attLeaderName,
+        defenderLeaderUsername: defLeaderName,
+        currentSideCount: attackers.length,
+        currentAlliesOnSide: attackers.length,
+        maxSideCount: cfg.maxPlayersPerSide,
+        maxPerSide: cfg.maxPlayersPerSide,
+      });
+    }
+  }
+
+  return offers;
+}
+
+/**
+ * Verifica si un participante aún tiene al menos una base viva, una nave de guerra viva o una defensa viva.
+ */
+export function evaluateWarModeParticipantVitality(params: {
+  playerId: string;
+  baseId?: string | null;
+  bases: ReadonlyArray<{
+    id: string;
+    ownerId: string | null;
+    isDestroyed?: boolean;
+    energy: number;
+    defenses?: ReadonlyArray<{ energy: number }>;
+  }>;
+  ships: ReadonlyArray<{
+    ownerId: string;
+    energy: number;
+    typeId?: ShipTypeId;
+  }>;
+}): {
+  hasLivingBase: boolean;
+  hasLivingDefenses: boolean;
+  hasLivingShips: boolean;
+  isAliveInBattle: boolean;
+  hasAliveBase: boolean;
+  hasAliveDefenses: boolean;
+  hasAliveShip: boolean;
+  isStillAliveInBattle: boolean;
+} {
+  const base =
+    params.bases.find(
+      (b) => (params.baseId && b.id === params.baseId) || b.ownerId === params.playerId
+    ) || null;
+  const hasLivingBase = Boolean(base && !base.isDestroyed && base.energy > 0);
+  const hasLivingDefenses = Boolean(
+    base &&
+      !base.isDestroyed &&
+      Array.isArray(base.defenses) &&
+      base.defenses.some((d) => d.energy > 0)
+  );
+  let hasLivingShips = false;
+  for (let i = 0; i < params.ships.length; i++) {
+    const s = params.ships[i];
+    const isHarvester = s.typeId ? Boolean(SHIP_CATALOG[s.typeId]?.isHarvester) : false;
+    if (s.ownerId === params.playerId && s.energy > 0 && !isHarvester) {
+      hasLivingShips = true;
+      break;
+    }
+  }
+  const alive = hasLivingBase || hasLivingDefenses || hasLivingShips;
+  return {
+    hasLivingBase,
+    hasLivingDefenses,
+    hasLivingShips,
+    isAliveInBattle: alive,
+    hasAliveBase: hasLivingBase,
+    hasAliveDefenses: hasLivingDefenses,
+    hasAliveShip: hasLivingShips,
+    isStillAliveInBattle: alive,
+  };
+}
+
+/**
+ * Calcula el zoom máximo permitido para un jugador:
+ * - Si Modo Guerra está activo y el jugador NO está dentro de una sala de batalla, puede ver
+ *   desde arriba hasta 0.14x cualquier lugar del mapa (evitando saturar recursos y frizado).
+ * - Si está dentro de una batalla o Modo Guerra está desactivado, puede acercar hasta MAX_ZOOM (1.0x).
+ */
+export function getEffectivePlayerMaxZoom(params: {
+  warModeConfig?: Partial<AdminWarModeConfig> | null;
+  isPlayerInActiveBattle: boolean;
+}): number {
+  const cfg = normalizeAdminWarModeConfig(params.warModeConfig);
+  if (cfg.enabled && !params.isPlayerInActiveBattle) {
+    return cfg.outsideBattleMaxZoom;
+  }
+  return MAX_ZOOM;
 }
 
 

@@ -195,6 +195,26 @@ import {
   createClientClockDriftState,
   updateClientClockOffsetFromPong,
   evaluateIncomingFrameRealTimeLag,
+  DEFAULT_ADMIN_WAR_MODE_ENABLED,
+  WAR_MODE_ATTACKER_SPAWN_DISTANCE,
+  WAR_MODE_ALLY_SPAWN_DISTANCE,
+  WAR_MODE_ARENA_NAVIGATION_MARGIN,
+  WAR_MODE_MAX_PLAYERS_PER_SIDE,
+  WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM,
+  WAR_MODE_LUMINOUS_POWER_DURATION_MS,
+  createDefaultAdminWarModeConfig,
+  normalizeAdminWarModeConfig,
+  setGlobalAdminWarModeConfig,
+  getGlobalAdminWarModeConfig,
+  computeWarModeAttackerAnchorPosition,
+  computeWarModeAllySpawnPosition,
+  computeWarModeBattleArenaBounds,
+  clampPointToWarModeBattleArena,
+  findPlayerActiveWarModeBattleRoom,
+  findJoinableWarModeBattlesForClanAlly,
+  evaluateWarModeParticipantVitality,
+  getEffectivePlayerMaxZoom,
+  type WarModeBattleRoom,
 } from './rules';
 import {
   createBless2CarrierShipInstance,
@@ -8807,6 +8827,232 @@ test('HTTPS/Nginx Reverse-Proxy Anti-Bufferbloat: end-to-end ws:ack flow control
   assert.equal(resetSnap.accepted, true);
   assert.equal(resetSnap.nextCoordinator.lastTickCount, 42);
 });
+
+test('Admin Modo Guerra del Juego (disabled by default): opens isolated 7,000 u battle room with luminous power, enforces 2,000 u navigation limit, supports up to 3v3 clan allies at 700 u, caps outside zoom at 0.14x, and persists in Admin Vault', () => {
+  // 1. Default state is disabled
+  assert.equal(DEFAULT_ADMIN_WAR_MODE_ENABLED, false);
+  assert.equal(WAR_MODE_ATTACKER_SPAWN_DISTANCE, 7000);
+  assert.equal(WAR_MODE_ALLY_SPAWN_DISTANCE, 700);
+  assert.equal(WAR_MODE_ARENA_NAVIGATION_MARGIN, 2000);
+  assert.equal(WAR_MODE_MAX_PLAYERS_PER_SIDE, 3);
+  assert.equal(WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM, 0.14);
+  assert.equal(WAR_MODE_LUMINOUS_POWER_DURATION_MS, 6500);
+
+  const defCfg = createDefaultAdminWarModeConfig(10_000);
+  assert.equal(defCfg.enabled, false);
+
+  const activeCfg = normalizeAdminWarModeConfig({ enabled: true, updatedAt: 20_000 });
+  assert.equal(activeCfg.enabled, true);
+  setGlobalAdminWarModeConfig(activeCfg);
+  assert.equal(getGlobalAdminWarModeConfig().enabled, true);
+
+  // 2. Attacker spawns at 7,000 u from defender base
+  const defenderPos = { x: 50_000, y: 50_000 };
+  const attackerHomePos = { x: 20_000, y: 50_000 };
+  const attackerSpawn = computeWarModeAttackerAnchorPosition({
+    defenderBaseX: defenderPos.x,
+    defenderBaseY: defenderPos.y,
+    attackerOriginalX: attackerHomePos.x,
+    attackerOriginalY: attackerHomePos.y,
+    zoneId: 1,
+  });
+  const distAttackerToDefender = Math.hypot(
+    attackerSpawn.x - defenderPos.x,
+    attackerSpawn.y - defenderPos.y
+  );
+  assert.ok(
+    Math.abs(distAttackerToDefender - WAR_MODE_ATTACKER_SPAWN_DISTANCE) <= 2,
+    `Expected ~7000 u distance, got ${distAttackerToDefender}`
+  );
+
+  // 3. Clan allies spawn at 700 u beside their ally leader (slot 1 and slot 2 for up to 3 vs 3)
+  const ally1Pos = computeWarModeAllySpawnPosition({
+    leaderX: attackerSpawn.x,
+    leaderY: attackerSpawn.y,
+    enemyLeaderX: defenderPos.x,
+    enemyLeaderY: defenderPos.y,
+    allySlotIndex: 1,
+    zoneId: 1,
+  });
+  const ally2Pos = computeWarModeAllySpawnPosition({
+    leaderX: attackerSpawn.x,
+    leaderY: attackerSpawn.y,
+    enemyLeaderX: defenderPos.x,
+    enemyLeaderY: defenderPos.y,
+    allySlotIndex: 2,
+    zoneId: 1,
+  });
+  assert.ok(
+    Math.abs(Math.hypot(ally1Pos.x - attackerSpawn.x, ally1Pos.y - attackerSpawn.y) - 700) <= 2
+  );
+  assert.ok(
+    Math.abs(Math.hypot(ally2Pos.x - attackerSpawn.x, ally2Pos.y - attackerSpawn.y) - 700) <= 2
+  );
+  assert.ok(Math.hypot(ally1Pos.x - ally2Pos.x, ally1Pos.y - ally2Pos.y) >= 1200);
+
+  // 4. 2,000 u navigation limit around the battle scenario between the bases
+  const arenaBounds = computeWarModeBattleArenaBounds(
+    [defenderPos, attackerSpawn],
+    WAR_MODE_ARENA_NAVIGATION_MARGIN
+  );
+  assert.equal(arenaBounds.minX, Math.min(defenderPos.x, attackerSpawn.x) - 2000);
+  assert.equal(arenaBounds.maxX, Math.max(defenderPos.x, attackerSpawn.x) + 2000);
+  assert.equal(arenaBounds.minY, Math.min(defenderPos.y, attackerSpawn.y) - 2000);
+  assert.equal(arenaBounds.maxY, Math.max(defenderPos.y, attackerSpawn.y) + 2000);
+
+  const clampedOutside = clampPointToWarModeBattleArena(
+    arenaBounds.maxX + 4500,
+    arenaBounds.minY - 3200,
+    arenaBounds
+  );
+  assert.equal(clampedOutside.x, arenaBounds.maxX);
+  assert.equal(clampedOutside.y, arenaBounds.minY);
+
+  // 5. Up to 3 vs 3 clan ally join offers & vitality evaluation while base, ship, or defense lives
+  const mockRoom: WarModeBattleRoom = {
+    id: 'war-room-1',
+    zoneId: 1,
+    createdAt: 100_000,
+    status: 'active',
+    attackerLeaderId: 'p-att-1',
+    attackerLeaderUsername: 'AtacanteAlfa',
+    defenderLeaderId: 'p-def-1',
+    defenderLeaderUsername: 'DefensorBeta',
+    arenaBounds,
+    participants: [
+      {
+        playerId: 'p-att-1',
+        username: 'AtacanteAlfa',
+        side: 'attackers',
+        isLeader: true,
+        clanId: 'clan-red',
+        baseId: 'base-att-1',
+        savedHomeX: attackerHomePos.x,
+        savedHomeY: attackerHomePos.y,
+        savedCrystalOffsetX: 300,
+        savedCrystalOffsetY: 0,
+        battleBaseX: attackerSpawn.x,
+        battleBaseY: attackerSpawn.y,
+        joinedAt: 100_000,
+        luminousPowerUntil: 100_000 + WAR_MODE_LUMINOUS_POWER_DURATION_MS,
+        withdrawn: false,
+      },
+      {
+        playerId: 'p-def-1',
+        username: 'DefensorBeta',
+        side: 'defenders',
+        isLeader: true,
+        clanId: 'clan-blue',
+        baseId: 'base-def-1',
+        savedHomeX: defenderPos.x,
+        savedHomeY: defenderPos.y,
+        savedCrystalOffsetX: -300,
+        savedCrystalOffsetY: 0,
+        battleBaseX: defenderPos.x,
+        battleBaseY: defenderPos.y,
+        joinedAt: 100_000,
+        luminousPowerUntil: 0,
+        withdrawn: false,
+      },
+    ],
+  };
+
+  assert.equal(findPlayerActiveWarModeBattleRoom('p-att-1', [mockRoom])?.id, 'war-room-1');
+  assert.equal(findPlayerActiveWarModeBattleRoom('p-spectator', [mockRoom]), null);
+
+  // Clan ally of defender sees the joinable battle offer (1/3 on defenders side)
+  const offersForDefAlly = findJoinableWarModeBattlesForClanAlly({
+    playerId: 'p-def-ally-1',
+    clans: [
+      {
+        id: 'clan-blue',
+        name: 'Guardianes Azules',
+        zoneId: 1,
+        ownerId: 'p-def-1',
+        ownerName: 'DefensorBeta',
+        memberIds: ['p-def-1', 'p-def-ally-1', 'p-def-ally-2'],
+        memberRestoreAuthorizations: {},
+        pendingJoinRequestPlayerIds: [],
+        pendingInvitePlayerIds: [],
+        createdAt: 50_000,
+        updatedAt: 50_000,
+      },
+    ],
+    activeBattleRooms: [mockRoom],
+  });
+  assert.equal(offersForDefAlly.length, 1);
+  assert.equal(offersForDefAlly[0].battleId, 'war-room-1');
+  assert.equal(offersForDefAlly[0].allySide, 'defenders');
+  assert.equal(offersForDefAlly[0].currentAlliesOnSide, 1);
+  assert.equal(offersForDefAlly[0].maxPerSide, 3);
+
+  // Vitality: even if a base is destroyed, if the participant still has 1 living ship or 1 living defense, they are still alive in the battle
+  const vitalityWithShipOnly = evaluateWarModeParticipantVitality({
+    playerId: 'p-def-1',
+    baseId: 'base-def-1',
+    bases: [{ id: 'base-def-1', ownerId: 'p-def-1', isDestroyed: true, energy: 0, defenses: [] }],
+    ships: [{ ownerId: 'p-def-1', energy: 120 }],
+  });
+  assert.equal(vitalityWithShipOnly.hasAliveBase, false);
+  assert.equal(vitalityWithShipOnly.hasAliveShip, true);
+  assert.equal(vitalityWithShipOnly.isStillAliveInBattle, true);
+
+  const vitalityEliminated = evaluateWarModeParticipantVitality({
+    playerId: 'p-def-1',
+    baseId: 'base-def-1',
+    bases: [{ id: 'base-def-1', ownerId: 'p-def-1', isDestroyed: true, energy: 0, defenses: [] }],
+    ships: [{ ownerId: 'p-def-1', energy: 0 }],
+  });
+  assert.equal(vitalityEliminated.isStillAliveInBattle, false);
+
+  // 6. Outside battle max zoom is 0.14x when Modo Guerra is active, and 1.0x when inside a battle or when Modo Guerra is disabled
+  assert.equal(
+    getEffectivePlayerMaxZoom({
+      warModeConfig: { enabled: true, updatedAt: 1000 },
+      isPlayerInActiveBattle: false,
+    }),
+    0.14
+  );
+  assert.equal(
+    getEffectivePlayerMaxZoom({
+      warModeConfig: { enabled: true, updatedAt: 1000 },
+      isPlayerInActiveBattle: true,
+    }),
+    MAX_ZOOM
+  );
+  assert.equal(
+    getEffectivePlayerMaxZoom({
+      warModeConfig: { enabled: false, updatedAt: 1000 },
+      isPlayerInActiveBattle: false,
+    }),
+    MAX_ZOOM
+  );
+
+  // 7. Admin Vault persistence for warModeConfig
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'war-mode-vault-test-'));
+  try {
+    initOrLoadInvisibleBlessingWallet(tmpDir);
+    assert.equal(getPublicActiveBlockchainConfig(tmpDir).warModeConfig.enabled, false);
+    const auth = setupOrAuthenticateSingleAdmin({
+      dataDir: tmpDir,
+      username: 'admin',
+      password: 'TestAdminPassword123!',
+    });
+    assert.equal(auth.authenticated, true);
+    const updated = updateAdminBlockchainDashboardConfig({
+      dataDir: tmpDir,
+      sessionToken: auth.sessionToken!,
+      warModeConfig: { enabled: true },
+    });
+    assert.equal(updated.ok, true);
+    assert.equal(updated.config?.warModeConfig?.enabled, true);
+    assert.equal(getPublicActiveBlockchainConfig(tmpDir).warModeConfig.enabled, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    setGlobalAdminWarModeConfig(createDefaultAdminWarModeConfig());
+  }
+});
+
 
 
 

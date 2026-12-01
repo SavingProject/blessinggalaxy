@@ -109,6 +109,15 @@ import {
   getPendingUnreadAdminBroadcastsForUser,
   normalizeAdminBroadcastMessages,
   processDueAdminBroadcastMessages,
+  type AdminWarModeConfig,
+  type WarModeBattleRoom,
+  type JoinableWarModeBattleOffer,
+  WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM,
+  normalizeAdminWarModeConfig,
+  setGlobalAdminWarModeConfig,
+  findPlayerActiveWarModeBattleRoom,
+  findJoinableWarModeBattlesForClanAlly,
+  getEffectivePlayerMaxZoom,
 } from './game/rules';
 import { getSharedWebsocket3Coordinator } from './game/websocket3Workers';
 import {
@@ -454,7 +463,15 @@ export default function App() {
     cameraRef.current.targetX = x;
     cameraRef.current.targetY = y;
     if (typeof zoom === 'number') {
-      const clamped = clampCameraZoom(zoom);
+      const curWorld = worldRef.current;
+      const inBattle = Boolean(
+        findPlayerActiveWarModeBattleRoom(currentPlayerIdRef.current, curWorld?.activeBattleRooms)
+      );
+      const effMaxZoom = getEffectivePlayerMaxZoom({
+        warModeConfig: curWorld?.warModeConfig,
+        isPlayerInActiveBattle: inBattle,
+      });
+      const clamped = clampCameraZoom(zoom, MIN_ZOOM, effMaxZoom);
       cameraRef.current.targetZoom = clamped;
       setZoomReadout(clamped);
     }
@@ -709,6 +726,8 @@ export default function App() {
           arregloDisparosEnabled?: GalaxyWorldState['arregloDisparosEnabled'];
           rafagasDisparos?: GalaxyWorldState['rafagasDisparos'];
           httpsConfig?: GalaxyWorldState['httpsConfig'];
+          warModeConfig?: GalaxyWorldState['warModeConfig'];
+          activeBattleRooms?: GalaxyWorldState['activeBattleRooms'];
           accessCountdown?: GalaxyWorldState['accessCountdown'];
           graphicOptimizationEnabled?: GalaxyWorldState['graphicOptimizationEnabled'];
           spaceBgWeightReductionPercent?: GalaxyWorldState['spaceBgWeightReductionPercent'];
@@ -841,6 +860,9 @@ export default function App() {
         }
         if (msg.world.httpsConfig) {
           setGlobalAdminHttpsNginxConfig(msg.world.httpsConfig);
+        }
+        if (msg.world.warModeConfig) {
+          setGlobalAdminWarModeConfig(msg.world.warModeConfig);
         }
         // Con Ráfagas disparos, Disparos visibles a cualquier distancia o Configuración HTTPS activo, preservar disparos recientes al recibir un snapshot completo periódico
         if (
@@ -1074,6 +1096,12 @@ export default function App() {
               : cur.arregloDisparosEnabled,
           rafagasDisparos: nextRafagasDisparos,
           httpsConfig: nextHttpsConfig,
+          warModeConfig: d.warModeConfig
+            ? normalizeAdminWarModeConfig(d.warModeConfig)
+            : cur.warModeConfig,
+          activeBattleRooms: Array.isArray(d.activeBattleRooms)
+            ? d.activeBattleRooms
+            : cur.activeBattleRooms,
           accessCountdown: d.accessCountdown
             ? normalizeAdminAccessCountdownConfig(d.accessCountdown)
             : cur.accessCountdown,
@@ -1128,6 +1156,9 @@ export default function App() {
         if (d.httpsConfig) {
           setGlobalAdminHttpsNginxConfig(d.httpsConfig);
         }
+        if (d.warModeConfig) {
+          setGlobalAdminWarModeConfig(d.warModeConfig);
+        }
         const ws3Coord = getSharedWebsocket3Coordinator();
         if (nextWorld.websocket3Enabled) {
           ws3Coord.start();
@@ -1165,6 +1196,10 @@ export default function App() {
             JSON.stringify(d.rafagasDisparos) !== JSON.stringify(cur.rafagasDisparos)) ||
           (d.httpsConfig !== undefined &&
             JSON.stringify(d.httpsConfig) !== JSON.stringify(cur.httpsConfig)) ||
+          (d.warModeConfig !== undefined &&
+            JSON.stringify(d.warModeConfig) !== JSON.stringify(cur.warModeConfig)) ||
+          (Array.isArray(d.activeBattleRooms) &&
+            JSON.stringify(d.activeBattleRooms) !== JSON.stringify(cur.activeBattleRooms)) ||
           (typeof d.graphicOptimizationEnabled === 'boolean' &&
             d.graphicOptimizationEnabled !== Boolean(cur.graphicOptimizationEnabled)) ||
           (typeof d.spaceBgWeightReductionPercent === 'number' &&
@@ -1282,6 +1317,8 @@ export default function App() {
                   'arregloDisparosEnabled',
                   'rafagasDisparos',
                   'httpsConfig',
+                  'warModeConfig',
+                  'activeBattleRooms',
                   'accessCountdown',
                   'graphicOptimizationEnabled',
                   'spaceBgWeightReductionPercent',
@@ -1845,6 +1882,8 @@ export default function App() {
         action === 'declare_war_all' ||
         action === 'suspend_war' ||
         action === 'suspend_war_all' ||
+        action === 'war_mode_join_battle' ||
+        action === 'war_mode_leave_battle' ||
         action === 'propose_alliance' ||
         action === 'accept_alliance' ||
         action === 'reject_alliance' ||
@@ -1986,6 +2025,11 @@ export default function App() {
             const zbNext = getZoneBounds(normalizeZoneId(data.zoneId ?? data.world.activeZoneId, 1));
             focusCameraOn(zbNext.centerX, zbNext.centerY, 0.28);
           }
+        }
+        if (typeof data.battleX === 'number' && typeof data.battleY === 'number') {
+          focusCameraOn(data.battleX, data.battleY, 0.28);
+        } else if (typeof data.homeX === 'number' && typeof data.homeY === 'number') {
+          focusCameraOn(data.homeX, data.homeY, WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM);
         }
         if (data.message) {
           showNotice(data.message, isWarOrMessageAction);
@@ -3306,9 +3350,47 @@ export default function App() {
     ]
   );
 
+  const myActiveBattleRoom: WarModeBattleRoom | null = findPlayerActiveWarModeBattleRoom(
+    currentPlayerId,
+    world.activeBattleRooms
+  );
+  const joinableClanBattles: JoinableWarModeBattleOffer[] = findJoinableWarModeBattlesForClanAlly({
+    playerId: currentPlayerId,
+    clans: world.clans || [],
+    activeBattleRooms: world.activeBattleRooms,
+  });
+  const effectiveMaxZoom = getEffectivePlayerMaxZoom({
+    warModeConfig: world.warModeConfig,
+    isPlayerInActiveBattle: Boolean(myActiveBattleRoom),
+  });
+
+  const prevBattleRoomIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const currentRoomId = myActiveBattleRoom?.id || null;
+    if (prevBattleRoomIdRef.current !== currentRoomId) {
+      const wasInBattle = prevBattleRoomIdRef.current !== null;
+      prevBattleRoomIdRef.current = currentRoomId;
+      if (currentRoomId && myBase) {
+        focusCameraOn(myBase.x, myBase.y, 0.26);
+      } else if (wasInBattle && !currentRoomId && myBase) {
+        focusCameraOn(myBase.x, myBase.y, effectiveMaxZoom);
+      }
+    }
+  }, [myActiveBattleRoom?.id, myBase, focusCameraOn, effectiveMaxZoom]);
+
+  useEffect(() => {
+    if (cameraRef.current.targetZoom > effectiveMaxZoom) {
+      cameraRef.current.targetZoom = effectiveMaxZoom;
+      if (cameraRef.current.zoom > effectiveMaxZoom) {
+        cameraRef.current.zoom = effectiveMaxZoom;
+      }
+      setZoomReadout(effectiveMaxZoom);
+    }
+  }, [effectiveMaxZoom]);
+
   const adjustZoomByStep = (factor: number) => {
     const cam = cameraRef.current;
-    const next = clampCameraZoom(cam.targetZoom * factor);
+    const next = clampCameraZoom(cam.targetZoom * factor, MIN_ZOOM, effectiveMaxZoom);
     cam.targetZoom = next;
     const zb = getZoneBounds(activeZoneId);
     const centerX = zb.centerX;
@@ -5462,12 +5544,15 @@ export default function App() {
                 type="button"
                 aria-label="Zoom 1.00x"
                 onClick={() => {
-                  cameraRef.current.targetZoom = MAX_ZOOM;
-                  setZoomReadout(MAX_ZOOM);
+                  const targetZ = Math.min(MAX_ZOOM, effectiveMaxZoom);
+                  cameraRef.current.targetZoom = targetZ;
+                  setZoomReadout(targetZ);
                 }}
                 className="px-2 py-1 rounded bg-slate-800/90 hover:bg-slate-700 border-b-2 border-slate-950 text-[11px] font-mono-num text-slate-200 whitespace-nowrap"
               >
-                {t.closeZoomBtn}
+                {effectiveMaxZoom <= WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM
+                  ? `${WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM.toFixed(2)}x`
+                  : t.closeZoomBtn}
               </button>
 
               {myBase && (
@@ -5476,7 +5561,7 @@ export default function App() {
                   tabIndex={-1}
                   onClick={(e) => {
                     e.currentTarget.blur();
-                    focusCameraOn(myBase.x, myBase.y, 1.15);
+                    focusCameraOn(myBase.x, myBase.y, Math.min(1.15, effectiveMaxZoom));
                   }}
                   className="px-2.5 py-1 rounded bg-sky-600/95 hover:bg-sky-500 border-b-2 border-sky-900 text-white text-xs font-semibold whitespace-nowrap"
                 >
@@ -5486,8 +5571,45 @@ export default function App() {
             </div>
           </div>
 
-          {/* VENTANITAS DE INFORMACIÓN A LA DERECHA ARRIBA (Nave de Recompensas "Bless 2", Nave de Intercambios "Bless" y Super Nave "Titanus") */}
+          {/* VENTANITAS DE INFORMACIÓN A LA DERECHA ARRIBA (Modo Guerra Botón Rojo Parpadeante para Aliados de Clan, Nave de Recompensas "Bless 2", Nave de Intercambios "Bless" y Super Nave "Titanus") */}
           <div className="fixed right-3.5 top-16 z-25 flex flex-col items-end gap-2.5 pointer-events-none">
+            {world.warModeConfig?.enabled &&
+              !myActiveBattleRoom &&
+              joinableClanBattles.map((offer) => {
+                const sideLabel =
+                  offer.allySide === 'attackers'
+                    ? lang === 'en'
+                      ? 'Attacking Side'
+                      : 'Bando Atacante'
+                    : lang === 'en'
+                    ? 'Defending Side'
+                    : 'Bando Defensor';
+                return (
+                  <button
+                    key={offer.battleId}
+                    type="button"
+                    data-testid="war-mode-ally-join-battle-btn"
+                    onClick={() =>
+                      sendAction('war_mode_join_battle', { battleId: offer.battleId })
+                    }
+                    className="pointer-events-auto flex items-center gap-2.5 px-4 py-2.5 rounded-2xl bg-gradient-to-r from-red-600 via-rose-600 to-red-700 hover:from-red-500 hover:to-rose-500 text-white border-2 border-red-200 shadow-[0_0_28px_rgba(239,68,68,0.95)] animate-pulse cursor-pointer transition-all"
+                  >
+                    <span className="inline-block w-3 h-3 rounded-full bg-white ring-4 ring-red-300 animate-ping shrink-0" />
+                    <div className="flex flex-col items-start text-left leading-tight">
+                      <span className="text-xs font-black uppercase tracking-wider text-white drop-shadow">
+                        {lang === 'en'
+                          ? `⚔ JOIN CLAN ALLY BATTLE (${offer.currentAlliesOnSide}/${offer.maxPerSide})`
+                          : `⚔ UNIRSE A BATALLA DE ALIADO (${offer.currentAlliesOnSide}/${offer.maxPerSide})`}
+                      </span>
+                      <span className="text-[10px] font-bold text-red-100">
+                        {lang === 'en'
+                          ? `Beside ${offer.allyUsername} at 700 u · ${sideLabel} (${offer.attackerLeaderUsername} vs ${offer.defenderLeaderUsername})`
+                          : `Al lado de ${offer.allyUsername} a 700 u · ${sideLabel} (${offer.attackerLeaderUsername} vs ${offer.defenderLeaderUsername})`}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
             {/* 0. VENTANITA A LA DERECHA DE RECOMPENSA DEL RANKING "BLESS 2" (Informa al ganador el tiempo en que llegará la navecita de tamaño 17 a velocidad 500 u/s a entregarle su regalo de BLOCK) */}
             {(() => {
               const bless2State = world.bless2State;
@@ -6108,6 +6230,43 @@ export default function App() {
 
           {/* BOTTOM-CENTER: 2.5D Tactical Ship Menu positioned almost at the bottom edge in the center */}
           <div className="fixed bottom-1 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-1.5 pointer-events-none">
+            {/* MODO GUERRA: BOTÓN COMBINADO EN EL MENÚ DE ABAJO EN MEDIO PARA RETIRARSE DE LA BATALLA SIN MOLESTAR LA VISIÓN */}
+            {myActiveBattleRoom && (() => {
+              const attackersList = myActiveBattleRoom.participants.filter(
+                (p) => p.side === 'attackers' && !p.withdrawn
+              );
+              const defendersList = myActiveBattleRoom.participants.filter(
+                (p) => p.side === 'defenders' && !p.withdrawn
+              );
+              return (
+                <div
+                  data-testid="war-mode-active-battle-bottom-bar"
+                  className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 px-3 py-1 rounded-xl bg-gradient-to-b from-[#2a0c18]/92 via-[#170710]/94 to-[#090307]/96 backdrop-blur-md border border-rose-400/70 shadow-[0_6px_20px_rgba(244,63,94,0.45)]"
+                >
+                  <span className="text-[11px] font-extrabold text-rose-200 whitespace-nowrap">
+                    ⚔{' '}
+                    {lang === 'en'
+                      ? `Battle Room (${attackersList.length} vs ${defendersList.length} · 2,000 u Limit)`
+                      : `Sala de Batalla (${attackersList.length} vs ${defendersList.length} · Límite 2,000 u)`}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="war-mode-withdraw-battle-btn"
+                    onClick={() =>
+                      sendAction('war_mode_leave_battle', { battleId: myActiveBattleRoom.id })
+                    }
+                    title={
+                      lang === 'en'
+                        ? 'Withdraw from the Battle Room and return your base, defenses, and ships to your original location'
+                        : 'Retirarse de la Sala de Batalla y regresar tu base, defensas y naves a tu lugar original'
+                    }
+                    className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-gradient-to-b from-rose-500 via-red-600 to-rose-800 hover:from-rose-400 hover:to-red-600 text-white border-t border-t-rose-200/80 border-b-[2px] border-b-rose-950 text-[11px] font-black uppercase tracking-wide shadow cursor-pointer transition-all"
+                  >
+                    <span>🏳 {lang === 'en' ? 'Withdraw from Battle' : 'Retirarse de la Batalla'}</span>
+                  </button>
+                </div>
+              );
+            })()}
             {!hideTutorialInfo && defensePlacementMode && myBase && (
               <div
                 data-testid="defense-placement-banner"

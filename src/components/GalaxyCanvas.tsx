@@ -53,6 +53,10 @@ import {
   computeHttpsNginxRuntimeTuning,
   pruneStaleMapEntriesByActiveIds,
   pruneExpiredTimestampMap,
+  findPlayerActiveWarModeBattleRoom,
+  getEffectivePlayerMaxZoom,
+  WAR_MODE_LUMINOUS_POWER_DURATION_MS,
+  type WarModeBattleRoom,
 } from '../game/rules';
 import {
   ActiveBaseSuperWeaponInstance,
@@ -528,12 +532,22 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
     const findShipAtWorldPt = (worldX: number, worldY: number): ShipInstance | null => {
       const world = worldRef.current;
       if (!world) return null;
+      const myBattleRoom = findPlayerActiveWarModeBattleRoom(
+        propsRef.current.currentPlayerId,
+        world.activeBattleRooms
+      );
+      const roomPlayerIds = myBattleRoom
+        ? new Set(
+            myBattleRoom.participants.filter((p) => !p.withdrawn).map((p) => p.playerId)
+          )
+        : null;
       const renderZoom = getEffectiveViewportRenderZoom(cameraRef.current.zoom, width, height);
       const defaultHitRadiusShip = Math.max(36, 36 / renderZoom);
       let clickedShip: ShipInstance | null = null;
       let minShipDist = Infinity;
       for (const s of world.ships) {
         if (s.energy <= 0) continue;
+        if (roomPlayerIds && (!s.ownerId || !roomPlayerIds.has(s.ownerId))) continue;
         const vis = visualShipState.get(s.id);
         const sx = vis ? vis.x : s.x;
         const sy = vis ? vis.y : s.y;
@@ -612,12 +626,17 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
           const stepY = e.clientY - dragCurrentY;
           const w = worldRef.current;
           const myId = propsRef.current.currentPlayerId;
+          const myBattleRoom = findPlayerActiveWarModeBattleRoom(myId, w?.activeBattleRooms);
           const zb = getZoneBounds(
             normalizeZoneId(w?.activeZoneId ?? (myId && w?.players ? w.players[myId]?.zoneId : undefined), 1)
           );
+          const minBoundX = myBattleRoom ? myBattleRoom.arenaBounds.minX : zb.minX;
+          const maxBoundX = myBattleRoom ? myBattleRoom.arenaBounds.maxX : zb.maxX;
+          const minBoundY = myBattleRoom ? myBattleRoom.arenaBounds.minY : zb.minY;
+          const maxBoundY = myBattleRoom ? myBattleRoom.arenaBounds.maxY : zb.maxY;
           const renderZoom = getEffectiveViewportRenderZoom(cam.zoom, width, height);
-          cam.targetX = Math.max(zb.minX, Math.min(zb.maxX, cam.targetX - stepX / renderZoom));
-          cam.targetY = Math.max(zb.minY, Math.min(zb.maxY, cam.targetY - stepY / renderZoom));
+          cam.targetX = Math.max(minBoundX, Math.min(maxBoundX, cam.targetX - stepX / renderZoom));
+          cam.targetY = Math.max(minBoundY, Math.min(maxBoundY, cam.targetY - stepY / renderZoom));
         }
         dragCurrentX = e.clientX;
         dragCurrentY = e.clientY;
@@ -856,6 +875,17 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
           }
 
           // 3. Check 2x Star Base hit (scaled so bases remain easily clickable even when zoomed out to full universe)
+          const myBattleRoomForHit = findPlayerActiveWarModeBattleRoom(
+            myId,
+            world.activeBattleRooms
+          );
+          const hitRoomPlayerIds = myBattleRoomForHit
+            ? new Set(
+                myBattleRoomForHit.participants
+                  .filter((p) => !p.withdrawn)
+                  .map((p) => p.playerId)
+              )
+            : null;
           const renderZoomForBaseHit = getEffectiveViewportRenderZoom(
             cameraRef.current.zoom,
             width,
@@ -865,6 +895,9 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
           let clickedBase: StarBaseInstance | null = null;
           let minBaseDist = hitRadiusBase;
           for (const b of world.bases) {
+            if (hitRoomPlayerIds && (!b.ownerId || !hitRoomPlayerIds.has(b.ownerId))) {
+              continue;
+            }
             const d = Math.hypot(b.x - worldPt.x, b.y - worldPt.y);
             if (d <= minBaseDist) {
               minBaseDist = d;
@@ -988,28 +1021,40 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
 
       const isZoomingOut = e.deltaY > 0;
       const factor = e.deltaY < 0 ? 1.15 : 0.87;
-      const nextZoom = clampCameraZoom(cam.targetZoom * factor);
+      const wZoom = worldRef.current;
+      const myZoomId = propsRef.current.currentPlayerId;
+      const myBattleRoomZoom = findPlayerActiveWarModeBattleRoom(
+        myZoomId,
+        wZoom?.activeBattleRooms
+      );
+      const effMaxZoom = getEffectivePlayerMaxZoom({
+        warModeConfig: wZoom?.warModeConfig,
+        isPlayerInActiveBattle: Boolean(myBattleRoomZoom),
+      });
+      const nextZoom = clampCameraZoom(cam.targetZoom * factor, MIN_ZOOM, effMaxZoom);
       const nextRenderZoom = getEffectiveViewportRenderZoom(nextZoom, width, height);
 
       cam.targetZoom = nextZoom;
       cam.zoom = nextZoom;
 
-      const wZoom = worldRef.current;
-      const myZoomId = propsRef.current.currentPlayerId;
       const zbZoom = getZoneBounds(
         normalizeZoneId(
           wZoom?.activeZoneId ?? (myZoomId && wZoom?.players ? wZoom.players[myZoomId]?.zoneId : undefined),
           1
         )
       );
-      const centerX = zbZoom.centerX;
-      const centerY = zbZoom.centerY;
+      const minBoundX = myBattleRoomZoom ? myBattleRoomZoom.arenaBounds.minX : zbZoom.minX;
+      const maxBoundX = myBattleRoomZoom ? myBattleRoomZoom.arenaBounds.maxX : zbZoom.maxX;
+      const minBoundY = myBattleRoomZoom ? myBattleRoomZoom.arenaBounds.minY : zbZoom.minY;
+      const maxBoundY = myBattleRoomZoom ? myBattleRoomZoom.arenaBounds.maxY : zbZoom.maxY;
+      const centerX = myBattleRoomZoom ? myBattleRoomZoom.arenaBounds.centerX : zbZoom.centerX;
+      const centerY = myBattleRoomZoom ? myBattleRoomZoom.arenaBounds.centerY : zbZoom.centerY;
 
-      if (nextZoom <= MIN_ZOOM * 1.08) {
+      if (!myBattleRoomZoom && nextZoom <= MIN_ZOOM * 1.08) {
         // En el zoom completo de alejarse, centrar exactamente en el medio de la zona activa para visualizar todas sus 30 bases adaptadas a la pantalla
         cam.targetX = centerX;
         cam.targetY = centerY;
-      } else if (isZoomingOut && nextZoom < 0.035) {
+      } else if (!myBattleRoomZoom && isZoomingOut && nextZoom < 0.035) {
         // Al alejarse hacia la vista completa de la zona, converger suavemente hacia el centro de la zona
         const blend = Math.min(
           1,
@@ -1018,9 +1063,9 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         cam.targetX = cam.x + (centerX - cam.x) * blend;
         cam.targetY = cam.y + (centerY - cam.y) * blend;
       } else {
-        // Zoom táctico normal: anclar al punto del cursor dentro de los límites de la zona activa
-        cam.targetX = Math.max(zbZoom.minX, Math.min(zbZoom.maxX, mouseWorldX - offsetX / nextRenderZoom));
-        cam.targetY = Math.max(zbZoom.minY, Math.min(zbZoom.maxY, mouseWorldY - offsetY / nextRenderZoom));
+        // Zoom táctico normal: anclar al punto del cursor dentro de los límites de la zona activa (o de la Sala de Batalla de 2,000 u)
+        cam.targetX = Math.max(minBoundX, Math.min(maxBoundX, mouseWorldX - offsetX / nextRenderZoom));
+        cam.targetY = Math.max(minBoundY, Math.min(maxBoundY, mouseWorldY - offsetY / nextRenderZoom));
       }
 
       cam.x = cam.targetX;
@@ -1073,7 +1118,16 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         const t1 = e.touches[1];
         const dist = Math.max(10, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
         const ratio = dist / touchPinchStartDist;
-        const nextZoom = clampCameraZoom(touchPinchStartZoom * ratio);
+        const wPinch = worldRef.current;
+        const myPinchBattle = findPlayerActiveWarModeBattleRoom(
+          propsRef.current.currentPlayerId,
+          wPinch?.activeBattleRooms
+        );
+        const effPinchMaxZoom = getEffectivePlayerMaxZoom({
+          warModeConfig: wPinch?.warModeConfig,
+          isPlayerInActiveBattle: Boolean(myPinchBattle),
+        });
+        const nextZoom = clampCameraZoom(touchPinchStartZoom * ratio, MIN_ZOOM, effPinchMaxZoom);
         const cam = cameraRef.current;
         cam.targetZoom = nextZoom;
         cam.zoom = nextZoom;
@@ -1209,13 +1263,34 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
       }
       void lastActiveZoneId;
 
+      const myActiveBattleRoomFrame: WarModeBattleRoom | null = findPlayerActiveWarModeBattleRoom(
+        myId,
+        wFrame?.activeBattleRooms
+      );
+      const effFrameMaxZoom = getEffectivePlayerMaxZoom({
+        warModeConfig: wFrame?.warModeConfig,
+        isPlayerInActiveBattle: Boolean(myActiveBattleRoomFrame),
+      });
+      if (curState === 'playing' && cam.targetZoom > effFrameMaxZoom) {
+        cam.targetZoom = effFrameMaxZoom;
+      }
+
       if (curState === 'title') {
         const t = nowMs * 0.00022;
         cam.targetX = zb.centerX + Math.cos(t) * 440;
         cam.targetY = zb.centerY + Math.sin(t * 0.8) * 280;
         cam.targetZoom = 1.0;
       } else if (curState === 'playing') {
-        if (cam.targetZoom <= MIN_ZOOM * 1.08) {
+        if (myActiveBattleRoomFrame) {
+          const ab = myActiveBattleRoomFrame.arenaBounds;
+          const panSpeed = (620 / Math.max(0.25, cam.zoom)) * dt;
+          if (keysHeld.has('KeyW') || keysHeld.has('ArrowUp')) cam.targetY -= panSpeed;
+          if (keysHeld.has('KeyS') || keysHeld.has('ArrowDown')) cam.targetY += panSpeed;
+          if (keysHeld.has('KeyA') || keysHeld.has('ArrowLeft')) cam.targetX -= panSpeed;
+          if (keysHeld.has('KeyD') || keysHeld.has('ArrowRight')) cam.targetX += panSpeed;
+          cam.targetX = Math.max(ab.minX, Math.min(ab.maxX, cam.targetX));
+          cam.targetY = Math.max(ab.minY, Math.min(ab.maxY, cam.targetY));
+        } else if (cam.targetZoom <= MIN_ZOOM * 1.08) {
           cam.targetX = zb.centerX;
           cam.targetY = zb.centerY;
         } else {
@@ -1232,8 +1307,16 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
       const camSmoothAlpha = 1 - Math.exp(-14 * dt);
       cam.x += (cam.targetX - cam.x) * camSmoothAlpha;
       cam.y += (cam.targetY - cam.y) * camSmoothAlpha;
+      if (curState === 'playing' && myActiveBattleRoomFrame) {
+        const ab = myActiveBattleRoomFrame.arenaBounds;
+        cam.x = Math.max(ab.minX, Math.min(ab.maxX, cam.x));
+        cam.y = Math.max(ab.minY, Math.min(ab.maxY, cam.y));
+      }
       cam.zoom += (cam.targetZoom - cam.zoom) * camSmoothAlpha;
-      cam.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, cam.zoom));
+      cam.zoom = Math.max(
+        MIN_ZOOM,
+        Math.min(curState === 'playing' ? effFrameMaxZoom : MAX_ZOOM, cam.zoom)
+      );
 
       cam.trauma = Math.max(0, cam.trauma - dt * 1.4);
       const shakeMag = cam.trauma * cam.trauma * 16;
@@ -1351,6 +1434,15 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         const myBase =
           myId !== null ? world.bases.find((b) => b.ownerId === myId) || null : null;
 
+        const warModeActive = Boolean(world.warModeConfig?.enabled);
+        const myBattleParticipantPlayerIds = myActiveBattleRoomFrame
+          ? new Set(
+              myActiveBattleRoomFrame.participants
+                .filter((p) => !p.withdrawn)
+                .map((p) => p.playerId)
+            )
+          : null;
+
         // ====================================================================
         // SEPARACIÓN ENTRE SIMULACIÓN CINEMÁTICA Y RENDERIZADO:
         // Buffer de Estados de Movimiento + Interpolación Continua por requestAnimationFrame
@@ -1380,6 +1472,13 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         for (let si = 0; si < world.ships.length; si++) {
           const ship = world.ships[si];
           if (ship.energy <= 0) continue;
+          // En Sala de Batalla (Modo Guerra), aislar completamente el escenario a solo los participantes de la batalla
+          if (
+            myBattleParticipantPlayerIds &&
+            (!ship.ownerId || !myBattleParticipantPlayerIds.has(ship.ownerId))
+          ) {
+            continue;
+          }
           // En Modo Ausente las naves quedan 100% inactivas como si no existieran para no consumir recursos
           if (ship.ownerId && awayModeOwnerIds.has(ship.ownerId)) continue;
           activeShipsCount++;
@@ -1488,10 +1587,12 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         // Process newly arrived Combat FX into +30% enhanced particles & distance-attenuated context-specific sounds
         // Con Websocket2, Websocket3, Arreglo Disparos, Ráfagas disparos o Configuración HTTPS activo, aplicamos cola fluida de efectos por frame para que combates masivos no pausen el hilo de renderizado
         const rafagasDisparosActive = Boolean(world.rafagasDisparos?.enabled);
-        const shotsVisibleAtAnyDistance = Boolean(world.rafagasDisparos?.visibleAtAnyDistance);
+        const shotsVisibleAtAnyDistance = Boolean(
+          world.rafagasDisparos?.visibleAtAnyDistance || warModeActive
+        );
         const httpsConfigActive = Boolean(world.httpsConfig?.enabled);
         const useResilientShotPool =
-          rafagasDisparosActive || shotsVisibleAtAnyDistance || httpsConfigActive;
+          rafagasDisparosActive || shotsVisibleAtAnyDistance || httpsConfigActive || warModeActive;
         if (useResilientShotPool) {
           syncActiveVisualShotPool({
             pool: rafagasActiveFxPool,
@@ -1783,24 +1884,134 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
           void distU;
         }
 
+        // En Modo Guerra: dibujar el límite navegable de 2,000 u alrededor del escenario de la batalla entre las bases
+        // (visible tanto para los combatientes dentro de su Sala de Batalla como para los espectadores que observan desde arriba a <= 0.14x)
+        const roomsToDrawBounds = myActiveBattleRoomFrame
+          ? [myActiveBattleRoomFrame]
+          : warModeActive
+          ? (world.activeBattleRooms || []).filter(
+              (r) => r.status === 'active' && r.zoneId === activeZoneId
+            )
+          : [];
+        if (roomsToDrawBounds.length > 0) {
+          for (const bRoom of roomsToDrawBounds) {
+            const ab = bRoom.arenaBounds;
+            const bWidth = Math.max(100, ab.maxX - ab.minX);
+            const bHeight = Math.max(100, ab.maxY - ab.minY);
+            if (
+              ab.maxX < cam.x - viewHalfW - 600 ||
+              ab.minX > cam.x + viewHalfW + 600 ||
+              ab.maxY < cam.y - viewHalfH - 600 ||
+              ab.minY > cam.y + viewHalfH + 600
+            ) {
+              continue;
+            }
+            ctx.save();
+            const pulseArena = 0.55 + 0.45 * Math.sin(nowMs * 0.0045);
+            ctx.fillStyle = myActiveBattleRoomFrame
+              ? 'rgba(244, 63, 94, 0.025)'
+              : 'rgba(244, 63, 94, 0.045)';
+            ctx.fillRect(ab.minX, ab.minY, bWidth, bHeight);
+
+            ctx.strokeStyle = `rgba(244, 63, 94, ${0.48 + 0.32 * pulseArena})`;
+            ctx.lineWidth = Math.max(2, 2.8 / cam.zoom);
+            ctx.setLineDash([22 / cam.zoom, 12 / cam.zoom]);
+            ctx.strokeRect(ab.minX, ab.minY, bWidth, bHeight);
+            ctx.setLineDash([]);
+
+            if (!myActiveBattleRoomFrame && cam.zoom < 0.3) {
+              const attCount = bRoom.participants.filter(
+                (p) => p.side === 'attackers' && !p.withdrawn
+              ).length;
+              const defCount = bRoom.participants.filter(
+                (p) => p.side === 'defenders' && !p.withdrawn
+              ).length;
+              ctx.fillStyle = '#fecdd3';
+              ctx.font = `800 ${Math.max(11, Math.round(12 / cam.zoom))}px "Space Grotesk", sans-serif`;
+              ctx.textAlign = 'center';
+              ctx.fillText(
+                `⚔ BATALLA EN CURSO (${attCount} vs ${defCount})`,
+                ab.centerX,
+                ab.minY - 14 / cam.zoom
+              );
+            }
+            ctx.restore();
+
+            // Poder Luminoso en los participantes atacantes (a 7,000 u) o aliados de clan (a 700 u)
+            for (const part of bRoom.participants) {
+              if (part.withdrawn || !part.baseId) continue;
+              const pBase = baseByIdLookup.get(part.baseId);
+              if (!pBase || pBase.isDestroyed) continue;
+              const isLuminousBurstActive = part.luminousPowerUntil > serverWallNowMs;
+              const isAttackerOrAlly =
+                part.side === 'attackers' || part.playerId !== bRoom.defenderLeaderId;
+              if (!isLuminousBurstActive && !isAttackerOrAlly) continue;
+
+              const lumRemainingRatio = isLuminousBurstActive
+                ? Math.max(
+                    0.18,
+                    Math.min(
+                      1,
+                      (part.luminousPowerUntil - serverWallNowMs) /
+                        Math.max(1, WAR_MODE_LUMINOUS_POWER_DURATION_MS)
+                    )
+                  )
+                : 0.32;
+              const lumPulse = 0.65 + 0.35 * Math.sin(nowMs * 0.009);
+              const auraRad = (isLuminousBurstActive ? 390 : 255) * (0.92 + 0.14 * lumPulse);
+
+              ctx.save();
+              ctx.translate(pBase.x, pBase.y);
+              ctx.globalCompositeOperation = 'lighter';
+              const lGrad = ctx.createRadialGradient(0, 0, 18, 0, 0, auraRad);
+              lGrad.addColorStop(0, `rgba(255, 255, 255, ${0.72 * lumRemainingRatio})`);
+              lGrad.addColorStop(0.32, `rgba(56, 189, 248, ${0.58 * lumRemainingRatio})`);
+              lGrad.addColorStop(0.68, `rgba(250, 204, 21, ${0.38 * lumRemainingRatio})`);
+              lGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+              ctx.fillStyle = lGrad;
+              ctx.beginPath();
+              ctx.arc(0, 0, auraRad, 0, Math.PI * 2);
+              ctx.fill();
+
+              ctx.strokeStyle =
+                part.side === 'attackers'
+                  ? `rgba(250, 204, 21, ${0.85 * lumRemainingRatio})`
+                  : `rgba(56, 189, 248, ${0.85 * lumRemainingRatio})`;
+              ctx.lineWidth = Math.max(2.2, 2.6 / cam.zoom);
+              ctx.beginPath();
+              ctx.arc(0, 0, auraRad * 0.72, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
+        }
+
         // Macro Zone Overview when zoomed out (0.008x to 0.30x) showing the 25 Star Bases of the active Zone
         if (cam.zoom < 0.3) {
           // Subtle galactic radar rings centered in the active zone (without visible box border or zone name text)
-          ctx.save();
-          const cx = zb.centerX;
-          const cy = zb.centerY;
-          ctx.strokeStyle = 'rgba(99, 102, 241, 0.14)';
-          ctx.lineWidth = 2.4 / cam.zoom;
-          for (const rad of [14000, 26000, 38000, 52000]) {
-            ctx.beginPath();
-            ctx.arc(cx, cy, rad, 0, Math.PI * 2);
-            ctx.stroke();
+          if (!myActiveBattleRoomFrame) {
+            ctx.save();
+            const cx = zb.centerX;
+            const cy = zb.centerY;
+            ctx.strokeStyle = 'rgba(99, 102, 241, 0.14)';
+            ctx.lineWidth = 2.4 / cam.zoom;
+            for (const rad of [14000, 26000, 38000, 52000]) {
+              ctx.beginPath();
+              ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+            ctx.restore();
           }
-          ctx.restore();
 
           const showFullMapSignal = isFullMapWarAllySignalVisible(cam.zoom);
 
           for (const base of world.bases) {
+            if (
+              myBattleParticipantPlayerIds &&
+              (!base.ownerId || !myBattleParticipantPlayerIds.has(base.ownerId))
+            ) {
+              continue;
+            }
             if (
               Math.abs(base.x - cam.x) > viewHalfW ||
               Math.abs(base.y - cam.y) > viewHalfH
@@ -1952,6 +2163,12 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
 
           for (const ship of world.ships) {
             if (ship.energy <= 0) continue;
+            if (
+              myBattleParticipantPlayerIds &&
+              (!ship.ownerId || !myBattleParticipantPlayerIds.has(ship.ownerId))
+            ) {
+              continue;
+            }
             if (ship.ownerId && awayModeOwnerIds.has(ship.ownerId)) continue;
             if (isShipInGalacticJumpTransit(ship, Date.now())) {
               continue;
@@ -2112,6 +2329,12 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
             if (typeof base.zoneId === 'number' && base.zoneId !== activeZoneId) {
               continue;
             }
+            if (
+              myBattleParticipantPlayerIds &&
+              (!base.ownerId || !myBattleParticipantPlayerIds.has(base.ownerId))
+            ) {
+              continue;
+            }
             const validCrystal = ensureValidBaseCrystalNodePosition({
               baseId: base.id,
               baseIndex: base.index,
@@ -2136,6 +2359,12 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
           const serverNowForJump = Date.now();
           for (const ship of world.ships) {
             if (typeof ship.zoneId === 'number' && ship.zoneId !== activeZoneId) {
+              continue;
+            }
+            if (
+              myBattleParticipantPlayerIds &&
+              (!ship.ownerId || !myBattleParticipantPlayerIds.has(ship.ownerId))
+            ) {
               continue;
             }
             // En Modo Ausente las naves quedan 100% inactivas como si no existieran
