@@ -108,6 +108,12 @@ import {
   createDefaultAdminRafagasDisparosConfig,
   normalizeAdminRafagasDisparosConfig,
   setGlobalAdminRafagasDisparosConfig,
+  AdminHttpsNginxConfig,
+  HttpsRuntimeDiagnostics,
+  createDefaultAdminHttpsNginxConfig,
+  normalizeAdminHttpsNginxConfig,
+  setGlobalAdminHttpsNginxConfig,
+  generateOptimizedNginxHttpsConfig,
   SHIP_CATALOG,
 } from '../game/rules';
 import { DynamicAssetIcon } from './DynamicAssetIcon';
@@ -330,6 +336,12 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [rafagasDisparos, setRafagasDisparos] = useState<AdminRafagasDisparosConfig>(() =>
     createDefaultAdminRafagasDisparosConfig()
   );
+  const [httpsConfig, setHttpsConfig] = useState<AdminHttpsNginxConfig>(() =>
+    createDefaultAdminHttpsNginxConfig()
+  );
+  const [httpsDiagnostics, setHttpsDiagnostics] = useState<HttpsRuntimeDiagnostics | null>(null);
+  const [httpsNginxCopied, setHttpsNginxCopied] = useState<boolean>(false);
+  const [httpsCleanupBusy, setHttpsCleanupBusy] = useState<boolean>(false);
 
   // Estado para el Gestor Multi-Red / Multi-Token del Exchange y Checklists de usuarios
   const [tokenList, setTokenList] = useState<AdminExchangeTokenItem[]>([]);
@@ -457,6 +469,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     const normalizedRafagas = normalizeAdminRafagasDisparosConfig(cfg.rafagasDisparos);
     setRafagasDisparos(normalizedRafagas);
     setGlobalAdminRafagasDisparosConfig(normalizedRafagas);
+    const normalizedHttps = normalizeAdminHttpsNginxConfig(cfg.httpsConfig);
+    setHttpsConfig(normalizedHttps);
+    setGlobalAdminHttpsNginxConfig(normalizedHttps);
     setTokenList(cfg.tokens);
 
     const netMap: Record<string, boolean> = {};
@@ -1112,17 +1127,172 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     );
   };
 
+  const handleToggleRafagasVisibleAtAnyDistance = async (nextVisible: boolean) => {
+    const updatedCfg: AdminRafagasDisparosConfig = {
+      ...rafagasDisparos,
+      visibleAtAnyDistance: nextVisible,
+    };
+    setRafagasDisparos(updatedCfg);
+    await handleSaveRafagasDisparos(
+      updatedCfg,
+      nextVisible
+        ? 'Disparos visibles a cualquier distancia ACTIVADO: los disparos e impactos se perciben y escalan claramente según la distancia desde cualquier zoom.'
+        : 'Disparos visibles a cualquier distancia DESACTIVADO (sin cotejo).'
+    );
+  };
+
   const handleResetRafagasDisparosDefaults = async () => {
     const defaults = createDefaultAdminRafagasDisparosConfig();
     const preserved: AdminRafagasDisparosConfig = {
       ...defaults,
       enabled: rafagasDisparos.enabled,
+      visibleAtAnyDistance: rafagasDisparos.visibleAtAnyDistance,
     };
     setRafagasDisparos(preserved);
     await handleSaveRafagasDisparos(
       preserved,
       'Valores por defecto de ráfagas, recarga e intervalo entre disparos restaurados y guardados.'
     );
+  };
+
+  const handleRefreshHttpsDiagnostics = useCallback(
+    async (tokenOverride?: string | null) => {
+      const tok = tokenOverride ?? sessionToken;
+      if (!tok) return;
+      try {
+        const res = await fetch('/api/admin/https-diagnostics', {
+          headers: { Authorization: `Bearer ${tok}` },
+          cache: 'no-store',
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data?.ok && data.httpsDiagnostics) {
+          setHttpsDiagnostics(data.httpsDiagnostics);
+        }
+      } catch {
+        // ignore network poll errors
+      }
+    },
+    [sessionToken]
+  );
+
+  const handleSaveHttpsConfig = async (
+    nextConfigOverride?: AdminHttpsNginxConfig,
+    customFeedback?: string
+  ) => {
+    if (!sessionToken) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setSavingBusy(true);
+    try {
+      const normalized = normalizeAdminHttpsNginxConfig(nextConfigOverride ?? httpsConfig);
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          httpsConfig: normalized,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(
+          data.error || 'No se pudo guardar la configuración de la sección Configuración HTTPS.'
+        );
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      if (data.httpsDiagnostics) {
+        setHttpsDiagnostics(data.httpsDiagnostics);
+      }
+      setFeedbackMsg(
+        customFeedback ||
+          (normalized.enabled
+            ? 'Configuración HTTPS guardada y ACTIVA: combinación optimizada WebSocket + HTTPS + Nginx, anti-buffering, timeouts extendidos, diferimiento de escritura a disco en combate y limpieza automática de memoria en tiempo real.'
+            : 'Configuración HTTPS guardada (actualmente desactivada por defecto).')
+      );
+    } catch (err) {
+      setErrorMsg(
+        (err as Error)?.message || 'Error al guardar la configuración de Configuración HTTPS.'
+      );
+    } finally {
+      setSavingBusy(false);
+    }
+  };
+
+  const handleToggleHttpsConfig = async (nextEnabled?: boolean) => {
+    const targetEnabled = typeof nextEnabled === 'boolean' ? nextEnabled : !httpsConfig.enabled;
+    const updatedCfg: AdminHttpsNginxConfig = {
+      ...httpsConfig,
+      enabled: targetEnabled,
+    };
+    setHttpsConfig(updatedCfg);
+    await handleSaveHttpsConfig(
+      updatedCfg,
+      targetEnabled
+        ? 'Configuración HTTPS ACTIVADA: optimización combinada WebSocket + HTTPS + Nginx y limpieza automática de memoria en tiempo real en ejecución.'
+        : 'Configuración HTTPS DESACTIVADA: el servidor y el cliente regresaron a los parámetros estándar.'
+    );
+  };
+
+  const handleResetHttpsConfigDefaults = async () => {
+    const defaults = createDefaultAdminHttpsNginxConfig();
+    const preserved: AdminHttpsNginxConfig = {
+      ...defaults,
+      enabled: httpsConfig.enabled,
+      domain: httpsConfig.domain,
+    };
+    setHttpsConfig(preserved);
+    await handleSaveHttpsConfig(
+      preserved,
+      'Parámetros recomendados de Configuración HTTPS + Nginx restaurados y aplicados.'
+    );
+  };
+
+  const handleRunHttpsCleanupNow = async () => {
+    if (!sessionToken) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setHttpsCleanupBusy(true);
+    try {
+      const res = await fetch('/api/admin/https-cleanup-now', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(data.error || 'No se pudo ejecutar la limpieza inmediata de memoria.');
+        return;
+      }
+      if (data.httpsDiagnostics) {
+        setHttpsDiagnostics(data.httpsDiagnostics);
+      }
+      setFeedbackMsg(
+        `Limpieza de memoria en tiempo real completada sin afectar partidas activas: ${data.freedEntries ?? 0} registros obsoletos liberados (Heap actual: ${data.httpsDiagnostics?.serverHeapUsedMb ?? '-'} MB).`
+      );
+    } catch (err) {
+      setErrorMsg((err as Error)?.message || 'Error al ejecutar la limpieza de memoria.');
+    } finally {
+      setHttpsCleanupBusy(false);
+    }
+  };
+
+  const handleCopyNginxConfig = async () => {
+    try {
+      const snippet = generateOptimizedNginxHttpsConfig(httpsConfig);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(snippet);
+      }
+      setHttpsNginxCopied(true);
+      window.setTimeout(() => setHttpsNginxCopied(false), 2200);
+    } catch {
+      setHttpsNginxCopied(false);
+    }
   };
 
   // Suscripción en vivo a las métricas de diagnóstico cuando el admin está autenticado
@@ -1261,9 +1431,13 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               if (typeof cfgData.gameWalletAddress === 'string') {
                 setGameWalletAddress(cfgData.gameWalletAddress);
               }
+              if (cfgData.httpsDiagnostics) {
+                setHttpsDiagnostics(cfgData.httpsDiagnostics);
+              }
               syncLocalEditorsFromConfig(cfgData.config, cfgData.username || 'admin');
               void fetchGameWalletBalances(sessionToken, 'all');
               void fetchAdminZoneSummaries();
+              void handleRefreshHttpsDiagnostics(sessionToken);
             }
           } else {
             sessionStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
@@ -1320,6 +1494,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       syncLocalEditorsFromConfig(data.config, data.username || 'admin');
       void fetchGameWalletBalances(data.sessionToken, 'all');
       void fetchAdminZoneSummaries();
+      void handleRefreshHttpsDiagnostics(data.sessionToken);
       if (data.isInitialSetup) {
         setFeedbackMsg(
           'Clave del único administrador creada y guardada cifrada en disco correctamente.'
@@ -2323,6 +2498,19 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </button>
             <button
               type="button"
+              data-testid="admin-nav-https-config-btn"
+              onClick={() => scrollToAdminSection('admin-section-https-config')}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-extrabold transition cursor-pointer inline-flex items-center gap-1.5 ${
+                httpsConfig.enabled
+                  ? 'border-emerald-300 bg-emerald-600/35 text-emerald-100 shadow-lg'
+                  : 'border-sky-500/45 bg-sky-950/55 hover:bg-sky-900/60 text-sky-200'
+              }`}
+              title="Ir a la sección Configuración HTTPS (WebSocket + HTTPS + Nginx anti-lag y limpieza automática de memoria · Desactivado por defecto)"
+            >
+              Configuración HTTPS {httpsConfig.enabled ? '(ON)' : '(OFF)'}
+            </button>
+            <button
+              type="button"
               data-testid="admin-nav-graphic-optimization-btn"
               disabled={savingBusy}
               onClick={() => {
@@ -3156,6 +3344,51 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </div>
           </div>
 
+          {/* Cotejo: Disparos perceptibles y visibles a cualquier distancia (desactivado / sin cotejo por defecto) */}
+          <label
+            htmlFor="admin-rafagas-visible-any-distance-checkbox"
+            data-testid="admin-rafagas-visible-any-distance-row"
+            className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 cursor-pointer transition select-none ${
+              rafagasDisparos.visibleAtAnyDistance
+                ? 'border-cyan-400/70 bg-cyan-950/35 ring-1 ring-cyan-400/30'
+                : 'border-slate-700/80 bg-slate-950/70 hover:border-slate-600'
+            }`}
+          >
+            <div className="flex items-start gap-3">
+              <input
+                id="admin-rafagas-visible-any-distance-checkbox"
+                type="checkbox"
+                data-testid="admin-rafagas-visible-any-distance-checkbox"
+                disabled={savingBusy}
+                checked={Boolean(rafagasDisparos.visibleAtAnyDistance)}
+                onChange={(e) => void handleToggleRafagasVisibleAtAnyDistance(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-600 bg-slate-900 accent-cyan-400 cursor-pointer shrink-0 disabled:opacity-50"
+              />
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-white">
+                    Ver disparos a cualquier distancia (según la distancia)
+                  </span>
+                  <span
+                    data-testid="admin-rafagas-visible-any-distance-badge"
+                    className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                      rafagasDisparos.visibleAtAnyDistance
+                        ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200'
+                        : 'border-slate-600 bg-slate-800/80 text-slate-400'
+                    }`}
+                  >
+                    {rafagasDisparos.visibleAtAnyDistance ? 'COTEJADO · ACTIVO' : 'SIN COTEJO (DESACTIVADO)'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-300 mt-1 leading-relaxed">
+                  Al marcar este cotejo, todos los disparos, impactos y explosiones se perciben y
+                  se pueden ver desde cualquier distancia o nivel de zoom, ajustando su tamaño y
+                  claridad proporcionalmente según qué tan lejos o cerca se encuentre la cámara.
+                </p>
+              </div>
+            </div>
+          </label>
+
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {ADMIN_BURST_SHIP_KEYS.map((shipKey: AdminBurstShipKey) => {
               const profile = rafagasDisparos.ships[shipKey];
@@ -3312,6 +3545,415 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                 </div>
               );
             })}
+          </div>
+        </div>
+
+        {/* Sección Configuración HTTPS (Desactivado por defecto): Combinación optimizada WebSocket + HTTPS + Nginx + Limpieza automática de memoria sin pausas en combates */}
+        <div
+          id="admin-section-https-config"
+          data-testid="admin-https-config-section"
+          className={`scroll-mt-16 rounded-2xl border p-5 shadow-xl space-y-5 transition ${
+            httpsConfig.enabled
+              ? 'border-emerald-400 bg-gradient-to-br from-slate-900/95 via-sky-950/25 to-slate-900/95 ring-1 ring-emerald-400/40'
+              : 'border-sky-500/45 bg-slate-900/92'
+          }`}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-4">
+            <div className="flex items-start gap-2.5">
+              <div
+                className={`p-2.5 rounded-xl border shrink-0 ${
+                  httpsConfig.enabled
+                    ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-300'
+                    : 'bg-sky-500/15 border-sky-400/40 text-sky-300'
+                }`}
+              >
+                <Lock className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                    Configuración HTTPS
+                  </h2>
+                  <span
+                    data-testid="admin-https-config-status-badge"
+                    className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                      httpsConfig.enabled
+                        ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                        : 'border-slate-600 bg-slate-800/80 text-slate-300'
+                    }`}
+                  >
+                    {httpsConfig.enabled ? 'ACTIVO' : 'DESACTIVADO POR DEFECTO'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300 mt-1 max-w-3xl leading-relaxed">
+                  Optimización combinada de{' '}
+                  <strong className="text-sky-300">WebSocket (WSS) + HTTPS + Nginx</strong> para
+                  eliminar lag, micro-pausas y disparos invisibles al acceder por dominio HTTPS en
+                  un VPS: aplica cabeceras anti-buffering (<code className="text-cyan-300">X-Accel-Buffering: no</code>),
+                  keep-alive sincronizado con Nginx, coalescencia de ráfagas TLS sin perder disparos,
+                  diferimiento de escritura pesada a disco durante batallas y{' '}
+                  <strong className="text-emerald-300">
+                    limpieza automática de memoria y cachés en tiempo real
+                  </strong>{' '}
+                  sin interrumpir la jugabilidad.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="admin-toggle-https-config-btn"
+                disabled={savingBusy}
+                onClick={() => void handleToggleHttpsConfig(!httpsConfig.enabled)}
+                className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-xs font-extrabold transition cursor-pointer shadow-md disabled:opacity-50 ${
+                  httpsConfig.enabled
+                    ? 'border-emerald-300 bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                    : 'border-sky-400/60 bg-sky-600 hover:bg-sky-500 text-white'
+                }`}
+              >
+                <span>Configuración HTTPS</span>
+                <span className="px-1.5 py-0.5 rounded bg-black/25 text-[0.66rem] font-mono">
+                  {httpsConfig.enabled ? 'ON' : 'OFF'}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-testid="admin-https-cleanup-now-btn"
+                disabled={httpsCleanupBusy}
+                onClick={() => void handleRunHttpsCleanupNow()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/60 bg-cyan-950/75 hover:bg-cyan-900/80 px-3 py-2 text-xs font-bold text-cyan-200 transition cursor-pointer disabled:opacity-50"
+                title="Liberar ahora mismo entradas obsoletas de memoria y cachés sin afectar partidas activas"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${httpsCleanupBusy ? 'animate-spin' : ''}`} />
+                <span>Limpiar memoria ahora</span>
+              </button>
+              <button
+                type="button"
+                data-testid="admin-reset-https-config-btn"
+                disabled={savingBusy}
+                onClick={() => void handleResetHttpsConfigDefaults()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900/90 hover:bg-slate-800 px-3 py-2 text-xs font-bold text-slate-300 transition cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Valores recomendados</span>
+              </button>
+              <button
+                type="button"
+                data-testid="admin-save-https-config-btn"
+                disabled={savingBusy}
+                onClick={() => void handleSaveHttpsConfig()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/70 bg-gradient-to-r from-sky-600 via-cyan-600 to-emerald-600 hover:from-sky-500 hover:to-emerald-500 px-4 py-2 text-xs font-extrabold uppercase tracking-wider text-white shadow-lg transition cursor-pointer disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Guardar y Aplicar</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Diagnóstico en vivo del servidor HTTPS / Nginx / Memoria */}
+          <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-sky-300 inline-flex items-center gap-1.5">
+                <Network className="w-3.5 h-3.5" />
+                Estado en vivo · WebSocket + HTTPS + Nginx + Memoria VPS
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleRefreshHttpsDiagnostics()}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-2.5 py-1 text-[10px] font-bold text-slate-300 cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Actualizar estado
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-[11px]">
+              <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-2">
+                <div className="text-[10px] text-slate-400">Protocolo / Proxy</div>
+                <div className="font-mono font-bold text-white mt-0.5">
+                  {(httpsDiagnostics?.detectedProtocol || 'http').toUpperCase()} ·{' '}
+                  <span className={httpsDiagnostics?.nginxProxyDetected ? 'text-emerald-300' : 'text-amber-300'}>
+                    {httpsDiagnostics?.nginxProxyDetected ? 'Nginx OK' : 'Directo'}
+                  </span>
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-2">
+                <div className="text-[10px] text-slate-400">Memoria Node (Heap/RSS)</div>
+                <div className="font-mono font-bold text-cyan-300 mt-0.5">
+                  {httpsDiagnostics ? `${httpsDiagnostics.serverHeapUsedMb} / ${httpsDiagnostics.serverRssMb} MB` : '—'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-2">
+                <div className="text-[10px] text-slate-400">Clientes WSS / SSE</div>
+                <div className="font-mono font-bold text-emerald-300 mt-0.5">
+                  {httpsDiagnostics ? `${httpsDiagnostics.activeWsClients} WS / ${httpsDiagnostics.activeSseClients} SSE` : '—'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-2">
+                <div className="text-[10px] text-slate-400">Limpiezas ejecutadas</div>
+                <div className="font-mono font-bold text-white mt-0.5">
+                  {httpsDiagnostics ? `${httpsDiagnostics.totalCleanupsRun} ciclos` : '0 ciclos'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-2">
+                <div className="text-[10px] text-slate-400">Registros liberados</div>
+                <div className="font-mono font-bold text-emerald-300 mt-0.5">
+                  {httpsDiagnostics ? `${httpsDiagnostics.totalFreedEntries} total` : '0 total'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-2">
+                <div className="text-[10px] text-slate-400">Pausas disco evitadas</div>
+                <div className="font-mono font-bold text-amber-300 mt-0.5">
+                  {httpsDiagnostics ? `${httpsDiagnostics.deferredDiskFlushesCount}` : '0'}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Parámetros editables de WebSocket + HTTPS + Nginx + Limpieza */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3.5">
+              <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                Dominio HTTPS (para Nginx)
+              </label>
+              <input
+                type="text"
+                data-testid="admin-https-domain-input"
+                placeholder="juego.tudominio.com"
+                value={httpsConfig.domain}
+                onChange={(e) =>
+                  setHttpsConfig((prev) => ({ ...prev, domain: e.target.value }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono text-white focus:border-sky-400 focus:outline-none"
+              />
+              <span className="block text-[10px] text-slate-400 mt-1">
+                Se usa para generar tu archivo Nginx listo para copiar.
+              </span>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3.5">
+              <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                Puerto interno del servidor Node.js
+              </label>
+              <input
+                type="number"
+                min={80}
+                max={65535}
+                step={1}
+                data-testid="admin-https-port-input"
+                value={httpsConfig.internalPort}
+                onChange={(e) =>
+                  setHttpsConfig((prev) => ({
+                    ...prev,
+                    internalPort: Math.max(80, Math.min(65535, Math.round(Number(e.target.value) || 3000))),
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-sky-400 focus:outline-none"
+              />
+              <span className="block text-[10px] text-slate-400 mt-1">
+                Por defecto 3000 (upstream local detrás de Nginx).
+              </span>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3.5">
+              <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                Keep-Alive WebSocket anti-corte Nginx (seg)
+              </label>
+              <input
+                type="number"
+                min={5}
+                max={45}
+                step={1}
+                data-testid="admin-https-keepalive-input"
+                value={httpsConfig.wsKeepaliveIntervalSec}
+                onChange={(e) =>
+                  setHttpsConfig((prev) => ({
+                    ...prev,
+                    wsKeepaliveIntervalSec: Math.max(5, Math.min(45, Math.round(Number(e.target.value) || 12))),
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-cyan-400 focus:outline-none"
+              />
+              <span className="block text-[10px] text-slate-400 mt-1">
+                Mantiene vivo el túnel WSS a través de Nginx (recomendado: 12s).
+              </span>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3.5">
+              <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                Umbral anti-saturación buffer WSS (KB)
+              </label>
+              <input
+                type="number"
+                min={64}
+                max={1024}
+                step={16}
+                data-testid="admin-https-backpressure-input"
+                value={httpsConfig.wsBackpressureThresholdKb}
+                onChange={(e) =>
+                  setHttpsConfig((prev) => ({
+                    ...prev,
+                    wsBackpressureThresholdKb: Math.max(64, Math.min(1024, Math.round(Number(e.target.value) || 160))),
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-amber-400 focus:outline-none"
+              />
+              <span className="block text-[10px] text-slate-400 mt-1">
+                Evita que TLS acumule segundos de cola de lag (recomendado: 160 KB).
+              </span>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3.5">
+              <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                Intervalo snapshot completo (seg)
+              </label>
+              <input
+                type="number"
+                min={15}
+                max={120}
+                step={5}
+                data-testid="admin-https-fullsync-input"
+                value={httpsConfig.fullSyncIntervalSec}
+                onChange={(e) =>
+                  setHttpsConfig((prev) => ({
+                    ...prev,
+                    fullSyncIntervalSec: Math.max(15, Math.min(120, Math.round(Number(e.target.value) || 45))),
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-emerald-400 focus:outline-none"
+              />
+              <span className="block text-[10px] text-slate-400 mt-1">
+                Reduce paquetes gigantes sobre HTTPS/TLS (recomendado: 45s).
+              </span>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3.5">
+              <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                Frecuencia limpieza automática de memoria (seg)
+              </label>
+              <input
+                type="number"
+                min={2}
+                max={60}
+                step={1}
+                data-testid="admin-https-cleanup-interval-input"
+                value={httpsConfig.memoryCleanupIntervalSec}
+                onChange={(e) =>
+                  setHttpsConfig((prev) => ({
+                    ...prev,
+                    memoryCleanupIntervalSec: Math.max(2, Math.min(60, Math.round(Number(e.target.value) || 5))),
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-emerald-400 focus:outline-none"
+              />
+              <span className="block text-[10px] text-slate-400 mt-1">
+                Libera cachés obsoletos en servidor y cliente cada N seg (recomendado: 5s).
+              </span>
+            </div>
+          </div>
+
+          {/* Checkboxes de protecciones en tiempo real */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <label className="flex items-start gap-2.5 rounded-xl border border-slate-800 bg-slate-950/75 p-3 cursor-pointer">
+              <input
+                type="checkbox"
+                data-testid="admin-https-antibuffering-checkbox"
+                checked={httpsConfig.nginxAntiBufferingEnabled}
+                onChange={(e) =>
+                  setHttpsConfig((prev) => ({
+                    ...prev,
+                    nginxAntiBufferingEnabled: e.target.checked,
+                  }))
+                }
+                className="mt-0.5 h-4 w-4 accent-sky-400 cursor-pointer shrink-0"
+              />
+              <div>
+                <div className="text-xs font-bold text-white">Nginx Anti-Buffering + KeepAlive</div>
+                <div className="text-[10px] text-slate-400 mt-0.5">
+                  Emite <code className="text-cyan-300">X-Accel-Buffering: no</code> y alinea timeouts HTTP a 65s para evitar cortes del proxy.
+                </div>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2.5 rounded-xl border border-slate-800 bg-slate-950/75 p-3 cursor-pointer">
+              <input
+                type="checkbox"
+                data-testid="admin-https-autocleanup-checkbox"
+                checked={httpsConfig.autoMemoryCleanupEnabled}
+                onChange={(e) =>
+                  setHttpsConfig((prev) => ({
+                    ...prev,
+                    autoMemoryCleanupEnabled: e.target.checked,
+                  }))
+                }
+                className="mt-0.5 h-4 w-4 accent-emerald-400 cursor-pointer shrink-0"
+              />
+              <div>
+                <div className="text-xs font-bold text-white">Limpieza automática en tiempo real</div>
+                <div className="text-[10px] text-slate-400 mt-0.5">
+                  Purga cachés de naves destruidas, efectos expirados y sockets muertos en servidor y navegador sin tocar combates en curso.
+                </div>
+              </div>
+            </label>
+
+            <label className="flex items-start gap-2.5 rounded-xl border border-slate-800 bg-slate-950/75 p-3 cursor-pointer">
+              <input
+                type="checkbox"
+                data-testid="admin-https-defer-disk-checkbox"
+                checked={httpsConfig.deferDiskFlushDuringCombat}
+                onChange={(e) =>
+                  setHttpsConfig((prev) => ({
+                    ...prev,
+                    deferDiskFlushDuringCombat: e.target.checked,
+                  }))
+                }
+                className="mt-0.5 h-4 w-4 accent-amber-400 cursor-pointer shrink-0"
+              />
+              <div>
+                <div className="text-xs font-bold text-white">Evitar pausas de disco en combate</div>
+                <div className="text-[10px] text-slate-400 mt-0.5">
+                  Difiere temporalmente el guardado cifrado pesado durante ráfagas activas para que los ticks del VPS no se congelen.
+                </div>
+              </div>
+            </label>
+          </div>
+
+          {/* Bloque Nginx listo para copiar en el VPS */}
+          <div className="rounded-xl border border-slate-800 bg-slate-950/90 p-3.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-extrabold uppercase tracking-wider text-cyan-300">
+                  Bloque Nginx optimizado para HTTPS + WebSocket (/ws) + Zero-Lag
+                </div>
+                <div className="text-[10px] text-slate-400">
+                  Aplica esta configuración en tu VPS (Nginx) junto con el botón activo para eliminar buffering y pausas por proxy TLS.
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="admin-https-copy-nginx-btn"
+                onClick={() => void handleCopyNginxConfig()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/60 bg-sky-900/50 hover:bg-sky-800/70 px-3 py-1.5 text-[11px] font-bold text-sky-100 cursor-pointer transition"
+              >
+                {httpsNginxCopied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-300" />
+                    <span>Copiado</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copiar configuración Nginx</span>
+                  </>
+                )}
+              </button>
+            </div>
+            <pre
+              data-testid="admin-https-nginx-preview"
+              className="max-h-56 overflow-auto rounded-lg border border-slate-800 bg-black/60 p-3 text-[10px] font-mono leading-relaxed text-emerald-200 whitespace-pre"
+            >
+              {generateOptimizedNginxHttpsConfig(httpsConfig)}
+            </pre>
           </div>
         </div>
 

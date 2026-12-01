@@ -37,6 +37,7 @@ import {
   TITANUS_SUPER_RAY_TAIL_LENGTH_FACTOR,
   TITANUS_VISUAL_RADIUS,
   WEAPON_SHOT_ROBUSTNESS_MULTIPLIER,
+  computeDistanceScaledShotVisualMetrics,
 } from '../game/rules';
 import {
   ActiveBaseSuperWeaponInstance,
@@ -6211,6 +6212,215 @@ export function draw25DCombatFX(
 
   ctx.restore();
   ctx.restore();
+  ctx.restore();
+}
+
+/**
+ * Renderiza disparos e impactos perceptibles y claramente visibles a CUALQUIER distancia (zoom),
+ * escalando grosor, longitud de estela, destello de impacto y opacidad proporcionalmente a la distancia.
+ * Diseñado con primitivas ligeras de alto rendimiento para mostrar cientos de disparos simultáneos
+ * incluso en vista de mapa completo sin caídas de FPS.
+ */
+export function drawDistanceScaledCombatFX(
+  ctx: CanvasRenderingContext2D,
+  fx: CombatEventFX,
+  nowServer: number,
+  renderZoom: number,
+  opacityScale = 1
+) {
+  const ageMs = nowServer - fx.timestamp;
+  if (ageMs < 0) return;
+
+  const m = computeDistanceScaledShotVisualMetrics(renderZoom, fx.type);
+  const baseColor = fx.color || '#38bdf8';
+  const effectiveAlpha = Math.max(0, Math.min(1, m.alpha * opacityScale));
+  if (effectiveAlpha <= 0.01) return;
+
+  // 1. Explosiones / Destrucciones / Destellos de desaparición visibles a cualquier distancia
+  if (
+    fx.type === 'base_destruction' ||
+    fx.type === 'defense_destruction' ||
+    fx.type === 'explosion' ||
+    fx.type === 'nova_blast' ||
+    fx.type === 'titanus_vanish_ray' ||
+    fx.type === 'titanus_super_ray_flash' ||
+    fx.type === 'bless2_vanish_flash' ||
+    fx.type === 'super_weapon_vanish_flash'
+  ) {
+    const maxDur =
+      fx.type === 'base_destruction' || fx.type === 'defense_destruction' || fx.type === 'explosion'
+        ? 1450
+        : fx.type === 'titanus_vanish_ray' || fx.type === 'bless2_vanish_flash'
+        ? 1500
+        : 760;
+    if (ageMs > maxDur) return;
+    const prog = Math.max(0, Math.min(1, ageMs / maxDur));
+    const fade = Math.max(0, 1 - Math.pow(prog, 1.25));
+    const blastRadius = m.worldImpactRadius * (fx.type === 'base_destruction' ? 2.1 : 1.35) * (0.35 + prog * 1.15);
+
+    ctx.save();
+    ctx.globalAlpha = fade * effectiveAlpha;
+    ctx.globalCompositeOperation = 'lighter';
+
+    // Halo expansivo de explosión
+    ctx.strokeStyle = fx.type === 'base_destruction' ? '#fde047' : baseColor;
+    ctx.lineWidth = Math.max(m.worldLineWidth * 0.75, m.worldLineWidth * 1.35 * (1 - prog * 0.5));
+    ctx.beginPath();
+    ctx.arc(fx.toX, fx.toY, blastRadius, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Núcleo incandescente
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(fx.toX, fx.toY, Math.max(m.worldHeadRadius * 0.65, blastRadius * 0.36 * (1 - prog * 0.6)), 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+    return;
+  }
+
+  // 2. Super armas de haz / onda (Torre de Congelación, Destructor Láser, Nanorreparación)
+  if (
+    fx.type === 'super_freezing_wave' ||
+    fx.type === 'super_laser_beam' ||
+    fx.type === 'super_nano_repair_deploy'
+  ) {
+    const maxDur = fx.type === 'super_laser_beam' ? 450 : 820;
+    if (ageMs > maxDur) return;
+    const prog = Math.max(0, Math.min(1, ageMs / maxDur));
+    const fade = Math.max(0, 1 - prog);
+
+    ctx.save();
+    ctx.globalAlpha = fade * effectiveAlpha;
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+
+    if (fx.type === 'super_nano_repair_deploy') {
+      const r = m.worldImpactRadius * (0.6 + prog * 1.4);
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = m.worldLineWidth * 1.2;
+      ctx.beginPath();
+      ctx.arc(fx.fromX, fx.fromY, r, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      const beamColor = fx.type === 'super_freezing_wave' ? '#7dd3fc' : '#f43f5e';
+      ctx.strokeStyle = beamColor;
+      ctx.lineWidth = m.worldLineWidth * 1.9;
+      ctx.beginPath();
+      ctx.moveTo(fx.fromX, fx.fromY);
+      ctx.lineTo(fx.toX, fx.toY);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = m.worldLineWidth * 0.7;
+      ctx.beginPath();
+      ctx.moveTo(fx.fromX, fx.fromY);
+      ctx.lineTo(fx.toX, fx.toY);
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(fx.toX, fx.toY, m.worldHeadRadius * 1.35, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+    return;
+  }
+
+  // 3. Disparos de armas (naves, piratas, defensas, Titanus, misiles orbitales): Vuelo + Impacto
+  const flightDurationMs = WEAPON_SHOT_FLIGHT_DURATION_MS;
+  const impactDurationMs = WEAPON_SHOT_IMPACT_DURATION_MS;
+  const totalShotFxDurationMs = flightDurationMs + impactDurationMs;
+  if (ageMs > totalShotFxDurationMs) return;
+
+  const dx = fx.toX - fx.fromX;
+  const dy = fx.toY - fx.fromY;
+  const dist = Math.hypot(dx, dy);
+  const ux = dist > 0.001 ? dx / dist : 1;
+  const uy = dist > 0.001 ? dy / dist : 0;
+
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.lineCap = 'round';
+
+  if (ageMs < flightDurationMs) {
+    const progress = Math.max(0, Math.min(1, ageMs / flightDurationMs));
+    const curX = fx.fromX + dx * progress;
+    const curY = fx.fromY + dy * progress;
+
+    // Estela proporcional a la distancia: clara y nítida desde lejos, más detallada al acercar
+    const desiredTracerLen = m.worldTracerLen;
+    const tailLen =
+      dist > 0.001
+        ? Math.max(desiredTracerLen * 0.65, Math.min(desiredTracerLen, dist * 0.85))
+        : desiredTracerLen * 0.65;
+    const tailX = curX - ux * tailLen;
+    const tailY = curY - uy * tailLen;
+
+    // Capa 1: Halo de plasma exterior del color del arma
+    ctx.globalAlpha = effectiveAlpha * 0.42;
+    ctx.strokeStyle = baseColor;
+    ctx.lineWidth = m.worldLineWidth * 2.15;
+    ctx.beginPath();
+    ctx.moveTo(tailX, tailY);
+    ctx.lineTo(curX, curY);
+    ctx.stroke();
+
+    // Capa 2: Cuerpo principal energético del disparo
+    ctx.globalAlpha = effectiveAlpha * 0.92;
+    ctx.strokeStyle = baseColor;
+    ctx.lineWidth = m.worldLineWidth;
+    ctx.beginPath();
+    ctx.moveTo(tailX, tailY);
+    ctx.lineTo(curX, curY);
+    ctx.stroke();
+
+    // Capa 3: Núcleo central blanco incandescente
+    ctx.globalAlpha = effectiveAlpha;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = m.worldLineWidth * 0.46;
+    ctx.beginPath();
+    ctx.moveTo(curX - ux * tailLen * 0.55, curY - uy * tailLen * 0.55);
+    ctx.lineTo(curX, curY);
+    ctx.stroke();
+
+    // Punta luminosa del proyectil (siempre perceptible según la distancia)
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(curX, curY, m.worldHeadRadius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Breve destello en la boca del arma al disparar
+    if (progress < 0.28) {
+      const muzzleFade = (0.28 - progress) / 0.28;
+      ctx.globalAlpha = effectiveAlpha * muzzleFade * 0.85;
+      ctx.fillStyle = baseColor;
+      ctx.beginPath();
+      ctx.arc(fx.fromX, fx.fromY, m.worldHeadRadius * 1.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else {
+    // Fase de impacto en destino (destello + anillo de impacto proporcional a la distancia)
+    const impactAgeMs = ageMs - flightDurationMs;
+    const impactProg = Math.max(0, Math.min(1, impactAgeMs / impactDurationMs));
+    const impactFade = Math.max(0, 1 - Math.pow(impactProg, 1.3));
+    const ringR = m.worldImpactRadius * (0.35 + impactProg * 0.95);
+
+    ctx.globalAlpha = effectiveAlpha * impactFade * 0.85;
+    ctx.strokeStyle = baseColor;
+    ctx.lineWidth = Math.max(m.worldLineWidth * 0.5, m.worldLineWidth * (1 - impactProg * 0.45));
+    ctx.beginPath();
+    ctx.arc(fx.toX, fx.toY, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.globalAlpha = effectiveAlpha * impactFade;
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.arc(fx.toX, fx.toY, m.worldHeadRadius * (1.25 - impactProg * 0.55), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   ctx.restore();
 }
 

@@ -2,6 +2,7 @@ import {
   AdminAccessCountdownConfig,
   AdminBroadcastMessageItem,
   AdminGameplayPricingConfig,
+  AdminHttpsNginxConfig,
   AdminRenderFpsOption,
   AdminSpecialShipsScheduleConfig,
   AwayModeScheduleConfig,
@@ -9,6 +10,7 @@ import {
   BASE_SEPARATION_DISTANCE,
   BASES_PER_ZONE,
   createDefaultAdminAccessCountdownConfig,
+  createDefaultAdminHttpsNginxConfig,
   createDefaultAdminSpecialShipsScheduleConfig,
   DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
   DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
@@ -739,6 +741,8 @@ export interface GalaxyWorldState {
   arregloDisparosEnabled?: boolean;
   // Sección Ráfagas disparos en Admin (deshabilitado por defecto): soluciona disparos invisibles en batallas grupales/defensas y permite editar ráfagas, recarga e intervalo entre disparos por nave
   rafagasDisparos?: AdminRafagasDisparosConfig;
+  // Segmento Configuración HTTPS en Admin (desactivado por defecto): combinación WebSocket + HTTPS + Nginx + limpieza automática de memoria en tiempo real
+  httpsConfig?: AdminHttpsNginxConfig;
   // Segmento de conteo regresivo en Admin (por defecto desactivado; cuando está activado nadie puede acceder al juego hasta terminar, y al terminar se deshabilita automáticamente)
   accessCountdown?: AdminAccessCountdownConfig;
   // Botón para optimización gráfico en el Admin (por defecto false = inactivo; reduce el peso de la imagen de fondo del espacio hasta un 85% menos o porcentaje editable)
@@ -1668,5 +1672,6 @@ export function createInitialGalaxyWorld(): GalaxyWorldState {
     adminBroadcastMessages: [],
     specialShipsSchedule: createDefaultAdminSpecialShipsScheduleConfig(),
     rafagasDisparos: createDefaultAdminRafagasDisparosConfig(),
+    httpsConfig: createDefaultAdminHttpsNginxConfig(),
   };
 }

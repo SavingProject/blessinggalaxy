@@ -95,6 +95,9 @@ import {
   normalizeAdminSpecialShipsScheduleConfig,
   setGlobalAdminRafagasDisparosConfig,
   normalizeAdminRafagasDisparosConfig,
+  normalizeAdminHttpsNginxConfig,
+  setGlobalAdminHttpsNginxConfig,
+  computeHttpsNginxRuntimeTuning,
   getAccessCountdownStatus,
   normalizeAdminAccessCountdownConfig,
   normalizeSpaceBgWeightReductionPercent,
@@ -656,6 +659,7 @@ export default function App() {
           websocket3Enabled?: GalaxyWorldState['websocket3Enabled'];
           arregloDisparosEnabled?: GalaxyWorldState['arregloDisparosEnabled'];
           rafagasDisparos?: GalaxyWorldState['rafagasDisparos'];
+          httpsConfig?: GalaxyWorldState['httpsConfig'];
           accessCountdown?: GalaxyWorldState['accessCountdown'];
           graphicOptimizationEnabled?: GalaxyWorldState['graphicOptimizationEnabled'];
           spaceBgWeightReductionPercent?: GalaxyWorldState['spaceBgWeightReductionPercent'];
@@ -758,9 +762,14 @@ export default function App() {
         if (msg.world.rafagasDisparos) {
           setGlobalAdminRafagasDisparosConfig(msg.world.rafagasDisparos);
         }
-        // Con Ráfagas disparos activo, preservar disparos recientes al recibir un snapshot completo periódico
+        if (msg.world.httpsConfig) {
+          setGlobalAdminHttpsNginxConfig(msg.world.httpsConfig);
+        }
+        // Con Ráfagas disparos, Disparos visibles a cualquier distancia o Configuración HTTPS activo, preservar disparos recientes al recibir un snapshot completo periódico
         if (
-          msg.world.rafagasDisparos?.enabled &&
+          (msg.world.rafagasDisparos?.enabled ||
+            msg.world.rafagasDisparos?.visibleAtAnyDistance ||
+            msg.world.httpsConfig?.enabled) &&
           prevWorld &&
           prevWorld.activeZoneId === msg.world.activeZoneId &&
           Array.isArray(prevWorld.recentCombatFX) &&
@@ -869,7 +878,14 @@ export default function App() {
         const nextRafagasDisparos = d.rafagasDisparos
           ? normalizeAdminRafagasDisparosConfig(d.rafagasDisparos)
           : cur.rafagasDisparos;
-        const isRafagasDisparosActive = Boolean(nextRafagasDisparos?.enabled);
+        const nextHttpsConfig = d.httpsConfig
+          ? normalizeAdminHttpsNginxConfig(d.httpsConfig)
+          : cur.httpsConfig;
+        const isRafagasDisparosActive = Boolean(
+          nextRafagasDisparos?.enabled ||
+            nextRafagasDisparos?.visibleAtAnyDistance ||
+            nextHttpsConfig?.enabled
+        );
         const refServerNow =
           typeof msg.serverTime === 'number' && msg.serverTime > 0 ? msg.serverTime : nowWall;
         const maxFxAgeClientMs = isRafagasDisparosActive
@@ -969,6 +985,7 @@ export default function App() {
               ? d.arregloDisparosEnabled
               : cur.arregloDisparosEnabled,
           rafagasDisparos: nextRafagasDisparos,
+          httpsConfig: nextHttpsConfig,
           accessCountdown: d.accessCountdown
             ? normalizeAdminAccessCountdownConfig(d.accessCountdown)
             : cur.accessCountdown,
@@ -1020,6 +1037,9 @@ export default function App() {
         if (d.rafagasDisparos) {
           setGlobalAdminRafagasDisparosConfig(d.rafagasDisparos);
         }
+        if (d.httpsConfig) {
+          setGlobalAdminHttpsNginxConfig(d.httpsConfig);
+        }
         const ws3Coord = getSharedWebsocket3Coordinator();
         if (nextWorld.websocket3Enabled) {
           ws3Coord.start();
@@ -1055,6 +1075,8 @@ export default function App() {
             d.arregloDisparosEnabled !== Boolean(cur.arregloDisparosEnabled)) ||
           (d.rafagasDisparos !== undefined &&
             JSON.stringify(d.rafagasDisparos) !== JSON.stringify(cur.rafagasDisparos)) ||
+          (d.httpsConfig !== undefined &&
+            JSON.stringify(d.httpsConfig) !== JSON.stringify(cur.httpsConfig)) ||
           (typeof d.graphicOptimizationEnabled === 'boolean' &&
             d.graphicOptimizationEnabled !== Boolean(cur.graphicOptimizationEnabled)) ||
           (typeof d.spaceBgWeightReductionPercent === 'number' &&
@@ -1101,6 +1123,141 @@ export default function App() {
       // Procesamiento por lotes optimizado: si se acumularon múltiples paquetes en la cola,
       // procesamos en orden en un solo barrido sin bloquear el hilo de animación.
       const batch = queue.splice(0, queue.length);
+      // Con Configuración HTTPS activa, si Nginx/TLS entrega una ráfaga de deltas acumulados en el mismo tick de red,
+      // fusionamos los deltas consecutivos en un único delta coalescido preservando 100% de disparos (recentCombatFX)
+      // y todos los cambios de naves/bases/jugadores para eliminar pausas y colas de lag.
+      if (worldRef.current?.httpsConfig?.enabled && batch.length > 2) {
+        let i = 0;
+        while (i < batch.length) {
+          const item = batch[i];
+          if (item.msg?.type === 'world:delta' && item.msg?.delta) {
+            let j = i + 1;
+            while (
+              j < batch.length &&
+              batch[j].msg?.type === 'world:delta' &&
+              batch[j].msg?.delta &&
+              batch[j].source === item.source
+            ) {
+              j++;
+            }
+            if (j - i > 1) {
+              const mergedDelta: any = { ...item.msg.delta };
+              let mergedServerTime = item.msg.serverTime;
+              let mergedImmediateUiSync = Boolean(item.msg.immediateUiSync);
+              const fxById = new Map<string, any>();
+              const baseById = new Map<string, any>();
+              const shipPatchById = new Map<string, any>();
+              let hasFullShips = Array.isArray(mergedDelta.ships);
+
+              const ingestDeltaIntoMerged = (dPart: any) => {
+                if (Array.isArray(dPart.recentCombatFX)) {
+                  for (const fx of dPart.recentCombatFX) {
+                    if (fx && fx.id && !fxById.has(fx.id)) fxById.set(fx.id, fx);
+                  }
+                }
+                if (Array.isArray(dPart.changedBases)) {
+                  for (const b of dPart.changedBases) {
+                    if (b && b.id) baseById.set(b.id, b);
+                  }
+                }
+                if (Array.isArray(dPart.ships)) {
+                  mergedDelta.ships = dPart.ships;
+                  hasFullShips = true;
+                  shipPatchById.clear();
+                } else if (Array.isArray(dPart.changedShips) && !hasFullShips) {
+                  for (const sp of dPart.changedShips) {
+                    if (!sp || !sp.id) continue;
+                    const prevSp = shipPatchById.get(sp.id);
+                    shipPatchById.set(sp.id, prevSp ? { ...prevSp, ...sp } : { ...sp });
+                  }
+                }
+                if (Array.isArray(dPart.aliveShipIds)) {
+                  mergedDelta.aliveShipIds = dPart.aliveShipIds;
+                }
+                if (dPart.players && typeof dPart.players === 'object') {
+                  mergedDelta.players = { ...(mergedDelta.players || {}), ...dPart.players };
+                }
+                const copyKeys = [
+                  'tickCount',
+                  'version',
+                  'lastSavedAt',
+                  'renderFps',
+                  'render2DModeEnabled',
+                  'mobileAdaptiveModeEnabled',
+                  'websocket3Enabled',
+                  'arregloDisparosEnabled',
+                  'rafagasDisparos',
+                  'httpsConfig',
+                  'accessCountdown',
+                  'graphicOptimizationEnabled',
+                  'spaceBgWeightReductionPercent',
+                  'adminBroadcastMessages',
+                  'ramServerOnlyModeEnabled',
+                  'externalWalletEnabled',
+                  'zoneActivationOverrides',
+                  'gameplayPricing',
+                  'specialShipsSchedule',
+                  'clans',
+                  'attackHistory',
+                  'messages',
+                  'chatMessages',
+                  'marketOrders',
+                  'marketHistory',
+                  'titanusState',
+                  'blessState',
+                  'bless2State',
+                  'baseWaitlistQueue',
+                  'activeZoneId',
+                  'zoneSummaries',
+                  'universalRankings',
+                  'performanceMonitorEnabled',
+                  'websocket2Enabled',
+                ];
+                for (const key of copyKeys) {
+                  if (dPart[key] !== undefined) {
+                    mergedDelta[key] = dPart[key];
+                  }
+                }
+              };
+
+              ingestDeltaIntoMerged(item.msg.delta);
+              for (let k = i + 1; k < j; k++) {
+                const nextMsg = batch[k].msg;
+                ingestDeltaIntoMerged(nextMsg.delta);
+                if (typeof nextMsg.serverTime === 'number') {
+                  mergedServerTime = nextMsg.serverTime;
+                }
+                if (nextMsg.immediateUiSync) {
+                  mergedImmediateUiSync = true;
+                }
+              }
+
+              mergedDelta.recentCombatFX = Array.from(fxById.values());
+              if (baseById.size > 0) {
+                mergedDelta.changedBases = Array.from(baseById.values());
+              }
+              if (!hasFullShips && shipPatchById.size > 0) {
+                mergedDelta.changedShips = Array.from(shipPatchById.values());
+              }
+
+              applyIncomingWorldMessage(
+                {
+                  type: 'world:delta',
+                  serverTime: mergedServerTime,
+                  immediateUiSync: mergedImmediateUiSync,
+                  delta: mergedDelta,
+                },
+                item.source
+              );
+              i = j;
+              continue;
+            }
+          }
+          applyIncomingWorldMessage(item.msg, item.source);
+          i++;
+        }
+        return;
+      }
       for (let i = 0; i < batch.length; i++) {
         applyIncomingWorldMessage(batch[i].msg, batch[i].source);
       }
@@ -1265,7 +1422,8 @@ export default function App() {
     fallbackPollTimer = setInterval(() => {
       if (unmounted || deltaFetchInFlight) return;
       const wsHealthy = ws?.readyState === WebSocket.OPEN;
-      const silenceThresholdMs = wsHealthy ? 1400 : 260;
+      const httpsTuning = computeHttpsNginxRuntimeTuning(worldRef.current?.httpsConfig);
+      const silenceThresholdMs = wsHealthy ? httpsTuning.clientStallFallbackMs : 260;
       if (performance.now() - lastPacketPerfTime < silenceThresholdMs) return;
       deltaFetchInFlight = true;
       fetch(`/api/delta${buildZoneQuery(currentPlayerIdRef.current, activeZoneIdRef.current)}`, {

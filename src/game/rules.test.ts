@@ -166,6 +166,7 @@ import {
   getEffectiveBless2ActiveDurationMs,
   getBless2CooldownForNextAppearanceMs,
   DEFAULT_RAFAGAS_DISPAROS_ENABLED,
+  DEFAULT_RAFAGAS_VISIBLE_AT_ANY_DISTANCE,
   ADMIN_BURST_SHIP_KEYS,
   createDefaultAdminRafagasDisparosConfig,
   normalizeAdminRafagasDisparosConfig,
@@ -176,6 +177,16 @@ import {
   syncActiveVisualShotPool,
   ActiveVisualShotPoolEntry,
   CombatEventFXLike,
+  computeDistanceScaledShotVisualMetrics,
+  DEFAULT_HTTPS_CONFIG_ENABLED,
+  createDefaultAdminHttpsNginxConfig,
+  normalizeAdminHttpsNginxConfig,
+  setGlobalAdminHttpsNginxConfig,
+  getGlobalAdminHttpsNginxConfig,
+  computeHttpsNginxRuntimeTuning,
+  pruneStaleMapEntriesByActiveIds,
+  pruneExpiredTimestampMap,
+  generateOptimizedNginxHttpsConfig,
 } from './rules';
 import {
   createBless2CarrierShipInstance,
@@ -8264,7 +8275,9 @@ test('Admin can edit and save appearancesCount, intervalMinutes, and activeDurat
 test('Admin Ráfagas disparos is disabled by default, supports per-ship burst/reload/interval config, preserves all visual shots in dense ship-vs-ship and ship-vs-defense battles, and persists in Admin Vault', () => {
   const defaults = createDefaultAdminRafagasDisparosConfig();
   assert.equal(DEFAULT_RAFAGAS_DISPAROS_ENABLED, false);
+  assert.equal(DEFAULT_RAFAGAS_VISIBLE_AT_ANY_DISTANCE, false);
   assert.equal(defaults.enabled, false);
+  assert.equal(defaults.visibleAtAnyDistance, false);
   assert.equal(ADMIN_BURST_SHIP_KEYS.length, 6);
   for (const key of ADMIN_BURST_SHIP_KEYS) {
     const profile = defaults.ships[key];
@@ -8273,9 +8286,10 @@ test('Admin Ráfagas disparos is disabled by default, supports per-ship burst/re
     assert.ok(profile.shotIntervalMs >= 50);
   }
 
-  // Default admin blockchain config also includes rafagasDisparos disabled by default
+  // Default admin blockchain config also includes rafagasDisparos & visibleAtAnyDistance disabled by default
   const defaultAdminCfg = createDefaultAdminBlockchainConfig();
   assert.equal(defaultAdminCfg.rafagasDisparos?.enabled, false);
+  assert.equal(defaultAdminCfg.rafagasDisparos?.visibleAtAnyDistance, false);
 
   try {
     // 1. Normalization clamps extreme values and preserves valid per-ship overrides
@@ -8446,7 +8460,33 @@ test('Admin Ráfagas disparos is disabled by default, supports per-ship burst/re
     assert.equal(pool.has('fx-ship-vs-def-1'), false);
     assert.equal(pool.has('fx-wave2-1'), true);
 
-    // 4. Encrypted Admin Vault persistence
+    // 4. Distance-scaled shot visibility metrics (for checkbox visibleAtAnyDistance)
+    const farLaser = computeDistanceScaledShotVisualMetrics(MIN_ZOOM, 'laser');
+    const midLaser = computeDistanceScaledShotVisualMetrics(0.12, 'laser');
+    const nearLaser = computeDistanceScaledShotVisualMetrics(0.45, 'laser');
+    const closeLaser = computeDistanceScaledShotVisualMetrics(0.85, 'laser');
+    const farHeavy = computeDistanceScaledShotVisualMetrics(MIN_ZOOM, 'titanus_green_plasma');
+
+    // Perceptible even at maximum cosmic distance (MIN_ZOOM = 0.008)
+    assert.ok(farLaser.screenLineWidthPx >= 1.2);
+    assert.ok(farLaser.screenHeadRadiusPx >= 1.3);
+    assert.ok(farLaser.screenTracerLenPx >= 6.0);
+    assert.ok(farLaser.alpha >= 0.75);
+
+    // Strictly scales proportionally with distance ("claramente según la distancia")
+    assert.ok(farLaser.screenLineWidthPx < midLaser.screenLineWidthPx);
+    assert.ok(midLaser.screenLineWidthPx < nearLaser.screenLineWidthPx);
+    assert.ok(farLaser.screenTracerLenPx < midLaser.screenTracerLenPx);
+    assert.ok(midLaser.screenTracerLenPx < nearLaser.screenTracerLenPx);
+    assert.ok(farLaser.screenImpactRadiusPx < midLaser.screenImpactRadiusPx);
+    assert.ok(midLaser.screenImpactRadiusPx < nearLaser.screenImpactRadiusPx);
+    assert.ok(farHeavy.screenLineWidthPx > farLaser.screenLineWidthPx);
+
+    // Smooth mid-range overlay transition between 0.30 and 0.55, zero above 0.55
+    assert.ok(nearLaser.midRangeOverlayBlend > 0 && nearLaser.midRangeOverlayBlend < 0.65);
+    assert.equal(closeLaser.midRangeOverlayBlend, 0);
+
+    // 5. Encrypted Admin Vault persistence (including visibleAtAnyDistance checkbox)
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'admin-rafagas-disparos-test-'));
     try {
       const auth = setupOrAuthenticateSingleAdmin({
@@ -8456,14 +8496,30 @@ test('Admin Ráfagas disparos is disabled by default, supports per-ship burst/re
       });
       assert.equal(auth.authenticated, true);
 
+      const configWithAnyDist = normalizeAdminRafagasDisparosConfig({
+        ...customConfig,
+        visibleAtAnyDistance: true,
+      });
       const updateRes = updateAdminBlockchainDashboardConfig({
         dataDir: tmpDir,
         sessionToken: auth.sessionToken!,
-        rafagasDisparos: customConfig,
+        rafagasDisparos: configWithAnyDist,
       });
       assert.equal(updateRes.ok, true);
-      assert.deepEqual(updateRes.config.rafagasDisparos, customConfig);
-      assert.deepEqual(getGlobalAdminRafagasDisparosConfig(), customConfig);
+      assert.equal(updateRes.config.rafagasDisparos?.visibleAtAnyDistance, true);
+      assert.deepEqual(updateRes.config.rafagasDisparos, configWithAnyDist);
+      assert.deepEqual(getGlobalAdminRafagasDisparosConfig(), configWithAnyDist);
+
+      // Unchecking visibleAtAnyDistance persists cleanly back to false without losing ship burst values
+      const uncheckRes = updateAdminBlockchainDashboardConfig({
+        dataDir: tmpDir,
+        sessionToken: auth.sessionToken!,
+        rafagasDisparos: { visibleAtAnyDistance: false },
+      });
+      assert.equal(uncheckRes.ok, true);
+      assert.equal(uncheckRes.config.rafagasDisparos?.visibleAtAnyDistance, false);
+      assert.equal(uncheckRes.config.rafagasDisparos?.enabled, true);
+      assert.equal(uncheckRes.config.rafagasDisparos?.ships.interceptor.shotsPerBurst, 4);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -8471,6 +8527,150 @@ test('Admin Ráfagas disparos is disabled by default, supports per-ship burst/re
     setGlobalAdminRafagasDisparosConfig(defaults);
   }
 });
+
+test('Configuración HTTPS (disabled by default): WebSocket + HTTPS + Nginx tuning, real-time non-blocking memory pruning, Nginx generator, and Admin Vault persistence', () => {
+  const defaults = createDefaultAdminHttpsNginxConfig();
+  try {
+    // 1. Disabled by default so existing behavior stays untouched until Admin enables it
+    assert.equal(DEFAULT_HTTPS_CONFIG_ENABLED, false);
+    assert.equal(defaults.enabled, false);
+    assert.equal(defaults.internalPort, 3000);
+    assert.equal(defaults.wsKeepaliveIntervalSec, 12);
+    assert.equal(defaults.wsBackpressureThresholdKb, 160);
+    assert.equal(defaults.fullSyncIntervalSec, 45);
+    assert.equal(defaults.autoMemoryCleanupEnabled, true);
+    assert.equal(defaults.memoryCleanupIntervalSec, 5);
+    assert.equal(defaults.nginxAntiBufferingEnabled, true);
+    assert.equal(defaults.deferDiskFlushDuringCombat, true);
+
+    const freshWorld = createInitialGalaxyWorld();
+    assert.equal(freshWorld.httpsConfig?.enabled, false);
+
+    // 2. Normalization clamps extreme values and sanitizes domain
+    const normalized = normalizeAdminHttpsNginxConfig({
+      enabled: true,
+      domain: 'https://MiJuego.Ejemplo.com/ruta?x=1',
+      internalPort: 99999,
+      wsKeepaliveIntervalSec: 1,
+      wsBackpressureThresholdKb: 10,
+      fullSyncIntervalSec: 500,
+      memoryCleanupIntervalSec: 1,
+      autoMemoryCleanupEnabled: true,
+      nginxAntiBufferingEnabled: true,
+      deferDiskFlushDuringCombat: true,
+    });
+    assert.equal(normalized.enabled, true);
+    assert.equal(normalized.domain, 'mijuego.ejemplo.com');
+    assert.equal(normalized.internalPort, 65535);
+    assert.equal(normalized.wsKeepaliveIntervalSec, 5);
+    assert.equal(normalized.wsBackpressureThresholdKb, 64);
+    assert.equal(normalized.fullSyncIntervalSec, 120);
+    assert.equal(normalized.memoryCleanupIntervalSec, 2);
+
+    // 3. Runtime tuning: off preserves standard behavior; on optimizes WSS + Nginx + disk flush + memory cleanup
+    const offTuning = computeHttpsNginxRuntimeTuning({ enabled: false });
+    assert.equal(offTuning.active, false);
+    assert.equal(offTuning.fullSyncIntervalTicks, 300);
+    assert.equal(offTuning.wsBackpressureBytes, 512 * 1024);
+    assert.equal(offTuning.memoryCleanupIntervalMs, 0);
+    assert.equal(offTuning.clientStallFallbackMs, 1400);
+    assert.equal(offTuning.httpKeepAliveTimeoutMs, 5_000);
+
+    const onTuning = computeHttpsNginxRuntimeTuning({ enabled: true });
+    assert.equal(onTuning.active, true);
+    assert.equal(onTuning.fullSyncIntervalTicks, 45 * 30);
+    assert.equal(onTuning.wsBackpressureBytes, 160 * 1024);
+    assert.equal(onTuning.wsHeartbeatMs, 12_000);
+    assert.equal(onTuning.memoryCleanupIntervalMs, 5_000);
+    assert.equal(onTuning.diskFlushDelayMs, 10_000);
+    assert.equal(onTuning.diskFlushMaxDeferMs, 25_000);
+    assert.equal(onTuning.clientStallFallbackMs, 2200);
+    assert.equal(onTuning.httpKeepAliveTimeoutMs, 65_000);
+    assert.equal(onTuning.httpHeadersTimeoutMs, 66_000);
+
+    // 4. Non-blocking real-time memory cleanup helpers prune stale entries while preserving active gameplay entities & in-flight shots
+    const shipCache = new Map<string, { x: number }>([
+      ['ship-alive-1', { x: 100 }],
+      ['ship-alive-2', { x: 200 }],
+      ['ship-dead-1', { x: 300 }],
+      ['ship-dead-2', { x: 400 }],
+    ]);
+    const freedShips = pruneStaleMapEntriesByActiveIds(
+      shipCache,
+      new Set(['ship-alive-1', 'ship-alive-2'])
+    );
+    assert.equal(freedShips, 2);
+    assert.equal(shipCache.size, 2);
+    assert.equal(shipCache.has('ship-alive-1'), true);
+    assert.equal(shipCache.has('ship-dead-1'), false);
+
+    const fxTimestamps = new Map<string, number>([
+      ['fx-fresh', 9_500],
+      ['fx-expired-unprotected', 1_000],
+      ['fx-expired-but-in-flight', 1_000],
+    ]);
+    const freedFx = pruneExpiredTimestampMap(
+      fxTimestamps,
+      10_000,
+      4_000,
+      new Set(['fx-expired-but-in-flight'])
+    );
+    assert.equal(freedFx, 1);
+    assert.equal(fxTimestamps.has('fx-fresh'), true);
+    assert.equal(fxTimestamps.has('fx-expired-but-in-flight'), true);
+    assert.equal(fxTimestamps.has('fx-expired-unprotected'), false);
+
+    // 5. Generated Nginx HTTPS + WebSocket config contains critical anti-lag directives
+    const nginxBlock = generateOptimizedNginxHttpsConfig({
+      enabled: true,
+      domain: 'play.blessgalaxy.com',
+      internalPort: 3000,
+    });
+    assert.ok(nginxBlock.includes('server_name play.blessgalaxy.com;'));
+    assert.ok(nginxBlock.includes('server 127.0.0.1:3000'));
+    assert.ok(nginxBlock.includes('keepalive 64;'));
+    assert.ok(nginxBlock.includes('location /ws'));
+    assert.ok(nginxBlock.includes('proxy_set_header Upgrade $http_upgrade;'));
+    assert.ok(nginxBlock.includes('proxy_buffering off;'));
+    assert.ok(nginxBlock.includes('proxy_set_header X-Nginx-Proxy true;'));
+    assert.ok(nginxBlock.includes('ssl_buffer_size     4k;'));
+    assert.ok(nginxBlock.includes('TLSv1.2 TLSv1.3;'));
+
+    // 6. Encrypted Admin Vault persistence
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'admin-https-config-test-'));
+    try {
+      const auth = setupOrAuthenticateSingleAdmin({
+        dataDir: tmpDir,
+        username: 'admin',
+        password: 'TestAdminPassword123!',
+      });
+      assert.equal(auth.authenticated, true);
+
+      const customHttps = normalizeAdminHttpsNginxConfig({
+        enabled: true,
+        domain: 'arena.example.com',
+        internalPort: 3000,
+        wsKeepaliveIntervalSec: 10,
+        memoryCleanupIntervalSec: 4,
+      });
+      const updateRes = updateAdminBlockchainDashboardConfig({
+        dataDir: tmpDir,
+        sessionToken: auth.sessionToken!,
+        httpsConfig: customHttps,
+      });
+      assert.equal(updateRes.ok, true);
+      assert.equal(updateRes.config.httpsConfig?.enabled, true);
+      assert.equal(updateRes.config.httpsConfig?.domain, 'arena.example.com');
+      assert.equal(updateRes.config.httpsConfig?.wsKeepaliveIntervalSec, 10);
+      assert.deepEqual(getGlobalAdminHttpsNginxConfig(), customHttps);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  } finally {
+    setGlobalAdminHttpsNginxConfig(defaults);
+  }
+});
+
 
 
 

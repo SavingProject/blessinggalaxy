@@ -49,6 +49,10 @@ import {
   normalizeSpaceBgWeightReductionPercent,
   ActiveVisualShotPoolEntry,
   syncActiveVisualShotPool,
+  computeDistanceScaledShotVisualMetrics,
+  computeHttpsNginxRuntimeTuning,
+  pruneStaleMapEntriesByActiveIds,
+  pruneExpiredTimestampMap,
 } from '../game/rules';
 import {
   ActiveBaseSuperWeaponInstance,
@@ -65,6 +69,7 @@ import {
   draw25DBless2RewardCourier,
   draw25DBlessDefenseCourier,
   draw25DCombatFX,
+  drawDistanceScaledCombatFX,
   draw25DCrystalNanobotBridge,
   draw25DCrystalSettlement,
   draw25DShip,
@@ -455,6 +460,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
     let diagMovementEwmaMs = 0.25;
     let diagRenderEwmaMs = 1.15;
     let diagLastEmitAtMs = 0;
+    let lastHttpsClientMemCleanupMs = 0;
     const visualSuperRayState = new Map<
       string,
       { x: number; y: number; spawnedClientMs: number; firstBaseImpactClientMs: number | null }
@@ -1480,9 +1486,13 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
           movingShipsCount;
 
         // Process newly arrived Combat FX into +30% enhanced particles & distance-attenuated context-specific sounds
-        // Con Websocket2, Websocket3, Arreglo Disparos o Ráfagas disparos activo, aplicamos cola fluida de efectos por frame para que combates masivos no pausen el hilo de renderizado
+        // Con Websocket2, Websocket3, Arreglo Disparos, Ráfagas disparos o Configuración HTTPS activo, aplicamos cola fluida de efectos por frame para que combates masivos no pausen el hilo de renderizado
         const rafagasDisparosActive = Boolean(world.rafagasDisparos?.enabled);
-        if (rafagasDisparosActive) {
+        const shotsVisibleAtAnyDistance = Boolean(world.rafagasDisparos?.visibleAtAnyDistance);
+        const httpsConfigActive = Boolean(world.httpsConfig?.enabled);
+        const useResilientShotPool =
+          rafagasDisparosActive || shotsVisibleAtAnyDistance || httpsConfigActive;
+        if (useResilientShotPool) {
           syncActiveVisualShotPool({
             pool: rafagasActiveFxPool,
             seenTimestamps: rafagasSeenFxTimestamps,
@@ -1501,7 +1511,8 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
           world.websocket2Enabled ||
             world.websocket3Enabled ||
             world.arregloDisparosEnabled ||
-            rafagasDisparosActive
+            rafagasDisparosActive ||
+            httpsConfigActive
         );
         let ws2NewShotSoundsThisFrame = 0;
         let ws2NewExplosionSoundsThisFrame = 0;
@@ -1509,14 +1520,14 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         const ws2MaxShotSoundsPerFrame = ws2CombatActive ? 6 : 999;
         const ws2MaxExplosionSoundsPerFrame = ws2CombatActive ? 4 : 999;
         const ws2MaxParticleBurstsPerFrame = ws2CombatActive ? 28 : 999;
-        const activeCombatFxList: CombatEventFX[] = rafagasDisparosActive
+        const activeCombatFxList: CombatEventFX[] = useResilientShotPool
           ? Array.from(rafagasActiveFxPool.values(), (entry) => entry.fx)
           : world.recentCombatFX;
         const ws2ParticleScale =
           ws2CombatActive && activeCombatFxList.length > 36 ? 0.55 : 1;
 
         for (const fx of activeCombatFxList) {
-          if (rafagasDisparosActive) {
+          if (useResilientShotPool) {
             const poolEntry = rafagasActiveFxPool.get(fx.id);
             if (poolEntry) {
               fxClientStartMap.set(fx.id, poolEntry.clientStartMs);
@@ -1736,8 +1747,8 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
             }
           }
         }
-        if (rafagasDisparosActive) {
-          // Con Ráfagas disparos activo, NUNCA borramos en bloque los IDs de disparos aún en vuelo;
+        if (useResilientShotPool) {
+          // Con Ráfagas disparos o Disparos visibles a cualquier distancia activo, NUNCA borramos en bloque los IDs de disparos aún en vuelo;
           // solo depuramos registros vencidos que ya no están en el pool visual activo.
           if (seenFxIds.size > 2400) {
             for (const id of seenFxIds) {
@@ -2025,6 +2036,37 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
               Math.PI * 2
             );
             ctx.fill();
+          }
+
+          // Cuando el cotejo "Disparos visibles a cualquier distancia" está activo en Admin > Ráfagas disparos,
+          // renderizar los disparos, impactos y explosiones también en vista macro/lejana (zoom < 0.30),
+          // escalados claramente según la distancia actual.
+          if (shotsVisibleAtAnyDistance) {
+            const macroCullX = viewHalfW + 1400;
+            const macroCullY = viewHalfH + 1400;
+            for (const entry of rafagasActiveFxPool.values()) {
+              const fx = entry.fx;
+              const minFxX = Math.min(fx.fromX, fx.toX);
+              const maxFxX = Math.max(fx.fromX, fx.toX);
+              const minFxY = Math.min(fx.fromY, fx.toY);
+              const maxFxY = Math.max(fx.fromY, fx.toY);
+              if (
+                maxFxX < cam.x - macroCullX ||
+                minFxX > cam.x + macroCullX ||
+                maxFxY < cam.y - macroCullY ||
+                minFxY > cam.y + macroCullY
+              ) {
+                continue;
+              }
+              const elapsedOnClient = Math.max(0, nowMs - entry.clientStartMs);
+              drawDistanceScaledCombatFX(
+                ctx,
+                fx,
+                fx.timestamp + elapsedOnClient,
+                renderZoom,
+                1
+              );
+            }
           }
         } else {
           // Si la Esfera de Poder Lumínico de Titanus está activa (2 minutos antes de emerger), dibujarla en el lugar de aparición
@@ -2958,18 +3000,37 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         }
 
         // Render Volumetric 2.5D Combat FX using client-relative elapsed time (immune to multi-PC clock skew)
-        if (rafagasDisparosActive) {
-          const cullMarginX = viewHalfW + 800;
-          const cullMarginY = viewHalfH + 800;
+        if (useResilientShotPool) {
+          const cullMarginX = viewHalfW + 900;
+          const cullMarginY = viewHalfH + 900;
           for (const entry of rafagasActiveFxPool.values()) {
             const fx = entry.fx;
-            const inView =
-              (Math.abs(fx.fromX - cam.x) <= cullMarginX &&
-                Math.abs(fx.fromY - cam.y) <= cullMarginY) ||
-              (Math.abs(fx.toX - cam.x) <= cullMarginX && Math.abs(fx.toY - cam.y) <= cullMarginY);
-            if (!inView) continue;
+            const minFxX = Math.min(fx.fromX, fx.toX);
+            const maxFxX = Math.max(fx.fromX, fx.toX);
+            const minFxY = Math.min(fx.fromY, fx.toY);
+            const maxFxY = Math.max(fx.fromY, fx.toY);
+            if (
+              maxFxX < cam.x - cullMarginX ||
+              minFxX > cam.x + cullMarginX ||
+              maxFxY < cam.y - cullMarginY ||
+              minFxY > cam.y + cullMarginY
+            ) {
+              continue;
+            }
             const elapsedOnClient = Math.max(0, nowMs - entry.clientStartMs);
             draw25DCombatFX(ctx, fx, fx.timestamp + elapsedOnClient);
+            if (shotsVisibleAtAnyDistance && renderZoom < 0.55) {
+              const distMetrics = computeDistanceScaledShotVisualMetrics(renderZoom, fx.type);
+              if (distMetrics.midRangeOverlayBlend > 0.02) {
+                drawDistanceScaledCombatFX(
+                  ctx,
+                  fx,
+                  fx.timestamp + elapsedOnClient,
+                  renderZoom,
+                  distMetrics.midRangeOverlayBlend
+                );
+              }
+            }
           }
         } else {
           for (const fx of world.recentCombatFX) {
@@ -2979,6 +3040,48 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
               continue;
             }
             draw25DCombatFX(ctx, fx, fx.timestamp + elapsedOnClient);
+          }
+        }
+
+        // Limpieza automática de memoria y cachés del cliente en tiempo real cuando Configuración HTTPS está activa
+        // Purga únicamente registros de naves destruidas y efectos ya expirados sin afectar jamás disparos ni combates en curso
+        if (httpsConfigActive && world.httpsConfig?.autoMemoryCleanupEnabled !== false) {
+          const httpsTuning = computeHttpsNginxRuntimeTuning(world.httpsConfig);
+          if (
+            httpsTuning.memoryCleanupIntervalMs > 0 &&
+            nowMs - lastHttpsClientMemCleanupMs >= httpsTuning.memoryCleanupIntervalMs
+          ) {
+            lastHttpsClientMemCleanupMs = nowMs;
+            const liveShipIds = new Set<string>();
+            for (let si = 0; si < world.ships.length; si++) {
+              const s = world.ships[si];
+              if (s.energy > 0) liveShipIds.add(s.id);
+            }
+            pruneStaleMapEntriesByActiveIds(visualShipState, liveShipIds);
+            pruneStaleMapEntriesByActiveIds(shipThrusterAudioState, liveShipIds);
+            pruneExpiredTimestampMap(baseLastImpactClientMs, nowMs, 6_000);
+
+            const protectedFxIds = new Set<string>(rafagasActiveFxPool.keys());
+            for (let fi = 0; fi < world.recentCombatFX.length; fi++) {
+              protectedFxIds.add(world.recentCombatFX[fi].id);
+            }
+            pruneExpiredTimestampMap(fxClientStartMap, nowMs, 5_000, protectedFxIds);
+            pruneExpiredTimestampMap(rafagasSeenFxTimestamps, nowMs, 6_000, protectedFxIds);
+
+            if (seenFxIds.size > 300) {
+              for (const id of seenFxIds) {
+                if (!protectedFxIds.has(id) && !fxClientStartMap.has(id)) {
+                  seenFxIds.delete(id);
+                }
+              }
+            }
+            if (fxImpactSpawnedIds.size > 300) {
+              for (const id of fxImpactSpawnedIds) {
+                if (!protectedFxIds.has(id) && !fxClientStartMap.has(id)) {
+                  fxImpactSpawnedIds.delete(id);
+                }
+              }
+            }
           }
         }
 

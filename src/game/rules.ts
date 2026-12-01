@@ -6323,6 +6323,7 @@ export const DEFAULT_BLESS2_INTERVAL_MINUTES = 1440; // 24 horas = 1,440 minutos
 export const DEFAULT_BLESS2_ACTIVE_DURATION_MINUTES = 5; // 5 minutos
 
 export const DEFAULT_RAFAGAS_DISPAROS_ENABLED = false; // Sección Ráfagas disparos en Admin (deshabilitado por defecto)
+export const DEFAULT_RAFAGAS_VISIBLE_AT_ANY_DISTANCE = false; // Cotejo en Ráfagas disparos: disparos visibles y perceptibles a cualquier distancia (desactivado por defecto)
 
 export type AdminBurstShipKey =
   | 'interceptor'
@@ -6349,7 +6350,39 @@ export interface AdminShipBurstFireProfile {
 
 export interface AdminRafagasDisparosConfig {
   enabled: boolean; // Deshabilitado por defecto (false)
+  visibleAtAnyDistance: boolean; // Cotejo sin marcar por defecto (false): hace perceptibles y visibles los disparos a cualquier distancia, escalados según la distancia
   ships: Record<AdminBurstShipKey, AdminShipBurstFireProfile>;
+}
+
+export const DEFAULT_HTTPS_CONFIG_ENABLED = false; // Segmento Configuración HTTPS en Admin (desactivado por defecto)
+
+export interface AdminHttpsNginxConfig {
+  enabled: boolean; // Desactivado por defecto (false)
+  domain: string; // Dominio HTTPS opcional para generar bloque Nginx optimizado (ej. juego.tudominio.com)
+  internalPort: number; // Puerto interno de Node.js detrás de Nginx (por defecto 3000)
+  wsKeepaliveIntervalSec: number; // Intervalo ping WebSocket anti-corte Nginx (segundos, por defecto 12)
+  wsBackpressureThresholdKb: number; // Umbral de buffer WSS antes de evitar colas de lag sobre TLS/Nginx (KB, por defecto 160)
+  fullSyncIntervalSec: number; // Cada cuántos segundos hacer snapshot completo (por defecto 45s para evitar pausas TLS)
+  autoMemoryCleanupEnabled: boolean; // Limpieza automática de memoria y cachés sin afectar jugabilidad en tiempo real
+  memoryCleanupIntervalSec: number; // Cada cuántos segundos barrer memoria/cachés expirados (por defecto 5s)
+  nginxAntiBufferingEnabled: boolean; // Emite cabeceras X-Accel-Buffering: no y timeouts keepalive compatibles con Nginx
+  deferDiskFlushDuringCombat: boolean; // Espacia y difiere escritura pesada a disco durante combates activos para evitar micro-pausas en VPS
+}
+
+export interface HttpsRuntimeDiagnostics {
+  active: boolean;
+  detectedProtocol: 'https' | 'http';
+  nginxProxyDetected: boolean;
+  activeWsClients: number;
+  activeSseClients: number;
+  serverHeapUsedMb: number;
+  serverRssMb: number;
+  lastCleanupAt: number;
+  totalCleanupsRun: number;
+  totalFreedEntries: number;
+  lastCleanupFreedEntries: number;
+  deferredDiskFlushesCount: number;
+  wsBackpressureDropsCount: number;
 }
 
 export type AdminZoneActivationOverrides = Record<number, boolean | null | undefined>;
@@ -6380,6 +6413,7 @@ export interface AdminBlockchainDashboardConfig {
   websocket3Enabled?: boolean; // Si es true, activa la Arquitectura Multihilo Websocket3 con Web Workers (Worker 1 Comunicaciones, Worker 2 Simulación/Movimiento, Worker 3 Renderizado OffscreenCanvas, por defecto false)
   arregloDisparosEnabled?: boolean; // Si es true, activa Arreglo Disparos que soluciona la fluidez en las batallas para que los disparos y lo que sucede no tenga pausas (por defecto false)
   rafagasDisparos?: AdminRafagasDisparosConfig; // Sección Ráfagas disparos en Admin (deshabilitado por defecto): soluciona disparos invisibles en batallas grupales/defensas y permite editar ráfagas, recarga e intervalo entre disparos por nave
+  httpsConfig?: AdminHttpsNginxConfig; // Segmento Configuración HTTPS en Admin (desactivado por defecto): optimización combinada WebSocket + HTTPS + Nginx + limpieza automática de memoria sin lag ni pausas
   accessCountdown?: AdminAccessCountdownConfig; // Segmento de conteo regresivo en Admin (por defecto desactivado; bloquea acceso hasta finalizar y se deshabilita automáticamente al terminar)
   graphicOptimizationEnabled?: boolean; // Botón de optimización gráfico en Admin (por defecto false = inactivo) para reducir el peso de la imagen de fondo del espacio
   spaceBgWeightReductionPercent?: number; // Porcentaje editable de reducción de peso de la imagen de fondo del espacio cuando Optimización Gráfico está activo (por defecto 85%)
@@ -6605,6 +6639,7 @@ export function createDefaultAdminBlockchainConfig(): AdminBlockchainDashboardCo
     websocket3Enabled: DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED,
     arregloDisparosEnabled: DEFAULT_ARREGLO_DISPAROS_ENABLED,
     rafagasDisparos: createDefaultAdminRafagasDisparosConfig(),
+    httpsConfig: createDefaultAdminHttpsNginxConfig(),
     accessCountdown: createDefaultAdminAccessCountdownConfig(),
     graphicOptimizationEnabled: DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
     spaceBgWeightReductionPercent: DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT,
@@ -6856,6 +6891,7 @@ export function normalizeAdminBlockchainConfig(
         ? base.arregloDisparosEnabled
         : DEFAULT_ARREGLO_DISPAROS_ENABLED,
     rafagasDisparos: normalizeAdminRafagasDisparosConfig(base.rafagasDisparos),
+    httpsConfig: normalizeAdminHttpsNginxConfig(base.httpsConfig),
     accessCountdown: normalizeAdminAccessCountdownConfig(base.accessCountdown),
     graphicOptimizationEnabled:
       typeof base.graphicOptimizationEnabled === 'boolean'
@@ -16302,6 +16338,7 @@ export function getBless2CooldownForNextAppearanceMs(nextAppearanceIndex: number
 export function createDefaultAdminRafagasDisparosConfig(): AdminRafagasDisparosConfig {
   return {
     enabled: DEFAULT_RAFAGAS_DISPAROS_ENABLED,
+    visibleAtAnyDistance: DEFAULT_RAFAGAS_VISIBLE_AT_ANY_DISTANCE,
     ships: {
       interceptor: {
         shotsPerBurst: 3,
@@ -16381,6 +16418,10 @@ export function normalizeAdminRafagasDisparosConfig(
   >;
   return {
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_RAFAGAS_DISPAROS_ENABLED,
+    visibleAtAnyDistance:
+      typeof raw.visibleAtAnyDistance === 'boolean'
+        ? raw.visibleAtAnyDistance
+        : DEFAULT_RAFAGAS_VISIBLE_AT_ANY_DISTANCE,
     ships: {
       interceptor: normalizeSingleShipBurstProfile(rawShips.interceptor, defaults.ships.interceptor),
       solar_fighter: normalizeSingleShipBurstProfile(
@@ -16598,5 +16639,429 @@ export function syncActiveVisualShotPool<T extends CombatEventFXLike>(params: {
     }
   }
 }
+
+export interface DistanceScaledShotVisualMetrics {
+  /** Cercanía normalizada [0..1]: 0 = distancia máxima (mapa completo), 1 = vista cercana */
+  closeness01: number;
+  /** Ancho visible en píxeles de pantalla (siempre >= 1.2px para que jamás desaparezca, mayor al acercar) */
+  screenLineWidthPx: number;
+  /** Ancho equivalente en coordenadas de mundo (screenLineWidthPx / renderZoom) */
+  worldLineWidth: number;
+  /** Radio del núcleo/punta del proyectil en píxeles de pantalla */
+  screenHeadRadiusPx: number;
+  /** Radio del núcleo/punta en coordenadas de mundo */
+  worldHeadRadius: number;
+  /** Longitud de estela luminosa en píxeles de pantalla */
+  screenTracerLenPx: number;
+  /** Longitud de estela luminosa en coordenadas de mundo */
+  worldTracerLen: number;
+  /** Radio de destello de impacto/explosión en píxeles de pantalla */
+  screenImpactRadiusPx: number;
+  /** Radio de destello de impacto/explosión en coordenadas de mundo */
+  worldImpactRadius: number;
+  /** Opacidad adaptada suavemente a la distancia [0.76..1.0] */
+  alpha: number;
+  /** Peso visual del tipo de arma (ligero = 1.0, pesado/superarma/explosión > 1.0) */
+  weightMultiplier: number;
+  /** Intensidad de mezcla del refuerzo luminoso en la transición de zoom medio (0.30..0.55) */
+  midRangeOverlayBlend: number;
+}
+
+/**
+ * Calcula las métricas visuales de un disparo/efecto de combate escaladas proporcionalmente a la distancia
+ * (zoom de cámara), asegurando que el disparo se perciba y vea con claridad a CUALQUIER distancia:
+ * - De lejos (mapa completo): destellos y trazadores finos pero nítidos y claramente perceptibles.
+ * - A distancia media: tamaño intermedio bien definido.
+ * - De cerca: transición suave sin saltos hacia los proyectiles 2.5D detallados.
+ */
+export function computeDistanceScaledShotVisualMetrics(
+  renderZoom: number,
+  fxType: string
+): DistanceScaledShotVisualMetrics {
+  const safeZoom = Math.max(0.005, Number.isFinite(renderZoom) ? renderZoom : 0.3);
+  const minLog = Math.log(MIN_ZOOM);
+  const maxLog = Math.log(0.55);
+  const rawCloseness = (Math.log(Math.min(0.55, Math.max(MIN_ZOOM, safeZoom))) - minLog) / (maxLog - minLog);
+  const closeness01 = Math.max(0, Math.min(1, rawCloseness));
+
+  const isCataclysm = fxType === 'base_destruction' || fxType === 'nova_blast';
+  const isExplosionOrSuper =
+    fxType === 'explosion' ||
+    fxType === 'defense_destruction' ||
+    fxType === 'titanus_green_plasma' ||
+    fxType === 'titanus_vanish_ray' ||
+    fxType === 'titanus_super_ray_flash' ||
+    fxType === 'bless2_vanish_flash' ||
+    fxType === 'super_weapon_vanish_flash' ||
+    fxType === 'super_orbital_missile' ||
+    fxType === 'super_laser_beam' ||
+    fxType === 'super_freezing_wave' ||
+    fxType === 'super_atomic_plasma_charge' ||
+    fxType === 'super_atomic_plasma_launch' ||
+    fxType === 'super_atomic_plasma_impact';
+  const isHeavyWeapon =
+    fxType === 'cruiser_salvo' ||
+    fxType === 'titanus_solar_plasma' ||
+    fxType === 'pirate_plasma_ball' ||
+    fxType === 'torpedo' ||
+    fxType === 'base_missile' ||
+    fxType === 'plasma_bolt' ||
+    fxType === 'solar_lance' ||
+    fxType === 'emerald_beam';
+
+  const weightMultiplier = isCataclysm
+    ? 2.15
+    : isExplosionOrSuper
+    ? 1.65
+    : isHeavyWeapon
+    ? 1.28
+    : 1.0;
+
+  // Escala claramente según la distancia: más fino de lejos, más grande y marcado al acercarse
+  const screenLineWidthPx = (1.25 + closeness01 * 1.95) * weightMultiplier;
+  const screenHeadRadiusPx = (1.35 + closeness01 * 2.25) * weightMultiplier;
+  const screenTracerLenPx = (6.5 + closeness01 * 17.5) * Math.min(1.5, weightMultiplier);
+  const screenImpactRadiusPx = (2.5 + closeness01 * 7.5) * weightMultiplier;
+  const alpha = 0.78 + closeness01 * 0.22;
+
+  // Mezcla suave entre zoom 0.30 y 0.55 para evitar saltos bruscos al cruzar del modo macro al modo 2.5D cercano
+  let midRangeOverlayBlend = 0;
+  if (safeZoom >= 0.3 && safeZoom < 0.55) {
+    midRangeOverlayBlend = Math.max(0, Math.min(0.65, ((0.55 - safeZoom) / 0.25) * 0.65));
+  }
+
+  return {
+    closeness01,
+    screenLineWidthPx,
+    worldLineWidth: screenLineWidthPx / safeZoom,
+    screenHeadRadiusPx,
+    worldHeadRadius: screenHeadRadiusPx / safeZoom,
+    screenTracerLenPx,
+    worldTracerLen: screenTracerLenPx / safeZoom,
+    screenImpactRadiusPx,
+    worldImpactRadius: screenImpactRadiusPx / safeZoom,
+    alpha,
+    weightMultiplier,
+    midRangeOverlayBlend,
+  };
+}
+
+// ============================================================================
+// CONFIGURACIÓN HTTPS (Admin - Desactivado por defecto):
+// Combinación optimizada de WebSocket + HTTPS + Nginx + limpieza automática de
+// memoria en tiempo real para eliminar lag, pausas en combate y disparos invisibles
+// detrás de dominios HTTPS / proxy inverso Nginx en VPS.
+// ============================================================================
+
+export function createDefaultAdminHttpsNginxConfig(): AdminHttpsNginxConfig {
+  return {
+    enabled: DEFAULT_HTTPS_CONFIG_ENABLED,
+    domain: '',
+    internalPort: 3000,
+    wsKeepaliveIntervalSec: 12,
+    wsBackpressureThresholdKb: 160,
+    fullSyncIntervalSec: 45,
+    autoMemoryCleanupEnabled: true,
+    memoryCleanupIntervalSec: 5,
+    nginxAntiBufferingEnabled: true,
+    deferDiskFlushDuringCombat: true,
+  };
+}
+
+export function normalizeAdminHttpsNginxConfig(
+  raw?: Partial<AdminHttpsNginxConfig> | null
+): AdminHttpsNginxConfig {
+  const defaults = createDefaultAdminHttpsNginxConfig();
+  if (!raw || typeof raw !== 'object') {
+    return defaults;
+  }
+
+  const rawDomain = typeof raw.domain === 'string' ? raw.domain.trim() : '';
+  const sanitizedDomain = rawDomain
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/.*$/, '')
+    .replace(/[^a-zA-Z0-9.-:]/g, '')
+    .toLowerCase()
+    .slice(0, 120);
+
+  const parsedPort = Number(raw.internalPort);
+  const internalPort =
+    Number.isFinite(parsedPort) && parsedPort > 0
+      ? Math.max(80, Math.min(65535, Math.round(parsedPort)))
+      : defaults.internalPort;
+
+  const parsedKeepalive = Number(raw.wsKeepaliveIntervalSec);
+  const wsKeepaliveIntervalSec =
+    Number.isFinite(parsedKeepalive) && parsedKeepalive > 0
+      ? Math.max(5, Math.min(45, Math.round(parsedKeepalive)))
+      : defaults.wsKeepaliveIntervalSec;
+
+  const parsedBackpressure = Number(raw.wsBackpressureThresholdKb);
+  const wsBackpressureThresholdKb =
+    Number.isFinite(parsedBackpressure) && parsedBackpressure > 0
+      ? Math.max(64, Math.min(1024, Math.round(parsedBackpressure)))
+      : defaults.wsBackpressureThresholdKb;
+
+  const parsedFullSync = Number(raw.fullSyncIntervalSec);
+  const fullSyncIntervalSec =
+    Number.isFinite(parsedFullSync) && parsedFullSync > 0
+      ? Math.max(15, Math.min(120, Math.round(parsedFullSync)))
+      : defaults.fullSyncIntervalSec;
+
+  const parsedCleanupSec = Number(raw.memoryCleanupIntervalSec);
+  const memoryCleanupIntervalSec =
+    Number.isFinite(parsedCleanupSec) && parsedCleanupSec > 0
+      ? Math.max(2, Math.min(60, Math.round(parsedCleanupSec)))
+      : defaults.memoryCleanupIntervalSec;
+
+  return {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_HTTPS_CONFIG_ENABLED,
+    domain: sanitizedDomain,
+    internalPort,
+    wsKeepaliveIntervalSec,
+    wsBackpressureThresholdKb,
+    fullSyncIntervalSec,
+    autoMemoryCleanupEnabled:
+      typeof raw.autoMemoryCleanupEnabled === 'boolean'
+        ? raw.autoMemoryCleanupEnabled
+        : defaults.autoMemoryCleanupEnabled,
+    memoryCleanupIntervalSec,
+    nginxAntiBufferingEnabled:
+      typeof raw.nginxAntiBufferingEnabled === 'boolean'
+        ? raw.nginxAntiBufferingEnabled
+        : defaults.nginxAntiBufferingEnabled,
+    deferDiskFlushDuringCombat:
+      typeof raw.deferDiskFlushDuringCombat === 'boolean'
+        ? raw.deferDiskFlushDuringCombat
+        : defaults.deferDiskFlushDuringCombat,
+  };
+}
+
+let globalAdminHttpsNginxConfig: AdminHttpsNginxConfig = createDefaultAdminHttpsNginxConfig();
+
+export function setGlobalAdminHttpsNginxConfig(
+  raw?: Partial<AdminHttpsNginxConfig> | null
+): AdminHttpsNginxConfig {
+  globalAdminHttpsNginxConfig = normalizeAdminHttpsNginxConfig(raw);
+  return normalizeAdminHttpsNginxConfig(globalAdminHttpsNginxConfig);
+}
+
+export function getGlobalAdminHttpsNginxConfig(): AdminHttpsNginxConfig {
+  return normalizeAdminHttpsNginxConfig(globalAdminHttpsNginxConfig);
+}
+
+export interface HttpsNginxRuntimeTuning {
+  active: boolean;
+  fullSyncIntervalTicks: number;
+  wsBackpressureBytes: number;
+  wsRecoveryBytes: number;
+  wsHeartbeatMs: number;
+  diskFlushDelayMs: number;
+  diskFlushMaxDeferMs: number;
+  memoryCleanupIntervalMs: number;
+  clientPingMs: number;
+  clientStallFallbackMs: number;
+  httpKeepAliveTimeoutMs: number;
+  httpHeadersTimeoutMs: number;
+}
+
+export function computeHttpsNginxRuntimeTuning(
+  config?: Partial<AdminHttpsNginxConfig> | null
+): HttpsNginxRuntimeTuning {
+  const cfg = normalizeAdminHttpsNginxConfig(config);
+  if (!cfg.enabled) {
+    return {
+      active: false,
+      fullSyncIntervalTicks: 300, // ~10s a 30Hz (comportamiento estándar)
+      wsBackpressureBytes: 512 * 1024,
+      wsRecoveryBytes: 128 * 1024,
+      wsHeartbeatMs: 15_000,
+      diskFlushDelayMs: 350,
+      diskFlushMaxDeferMs: 3500,
+      memoryCleanupIntervalMs: 0,
+      clientPingMs: 5_000,
+      clientStallFallbackMs: 1400,
+      httpKeepAliveTimeoutMs: 5_000,
+      httpHeadersTimeoutMs: 60_000,
+    };
+  }
+
+  const wsBackpressureBytes = cfg.wsBackpressureThresholdKb * 1024;
+  return {
+    active: true,
+    fullSyncIntervalTicks: Math.max(450, Math.round(cfg.fullSyncIntervalSec * 30)),
+    wsBackpressureBytes,
+    wsRecoveryBytes: Math.max(32 * 1024, Math.round(wsBackpressureBytes * 0.3)),
+    wsHeartbeatMs: cfg.wsKeepaliveIntervalSec * 1000,
+    diskFlushDelayMs: cfg.deferDiskFlushDuringCombat ? 10_000 : 1800,
+    diskFlushMaxDeferMs: cfg.deferDiskFlushDuringCombat ? 25_000 : 6000,
+    memoryCleanupIntervalMs: cfg.autoMemoryCleanupEnabled
+      ? cfg.memoryCleanupIntervalSec * 1000
+      : 0,
+    clientPingMs: Math.max(5_000, Math.min(20_000, Math.round(cfg.wsKeepaliveIntervalSec * 850))),
+    clientStallFallbackMs: 2200,
+    httpKeepAliveTimeoutMs: 65_000,
+    httpHeadersTimeoutMs: 66_000,
+  };
+}
+
+/**
+ * Purga de forma incremental y sin pausas las claves obsoletas de un Map que ya no existen
+ * en el conjunto de entidades activas, devolviendo el número exacto de registros liberados.
+ */
+export function pruneStaleMapEntriesByActiveIds<V>(
+  map: Map<string, V>,
+  activeIds: ReadonlySet<string>
+): number {
+  let freed = 0;
+  for (const key of map.keys()) {
+    if (!activeIds.has(key)) {
+      map.delete(key);
+      freed++;
+    }
+  }
+  return freed;
+}
+
+/**
+ * Purga claves con timestamp expirado de un Map sin eliminar jamás IDs protegidos (ej. disparos aún en vuelo).
+ */
+export function pruneExpiredTimestampMap(
+  map: Map<string, number>,
+  nowMs: number,
+  maxAgeMs: number,
+  protectedIds?: ReadonlySet<string>
+): number {
+  let freed = 0;
+  for (const [key, ts] of map.entries()) {
+    if (nowMs - ts > maxAgeMs && (!protectedIds || !protectedIds.has(key))) {
+      map.delete(key);
+      freed++;
+    }
+  }
+  return freed;
+}
+
+/**
+ * Genera el bloque de configuración Nginx optimizado para HTTPS + WebSocket (/ws) + SSE (/api/stream) + API (/api/),
+ * eliminando el buffering de proxy, cortes por timeout, latencia Nagle y pausas en combates en tiempo real.
+ */
+export function generateOptimizedNginxHttpsConfig(
+  rawConfig?: Partial<AdminHttpsNginxConfig> | null
+): string {
+  const cfg = normalizeAdminHttpsNginxConfig(rawConfig);
+  const host = cfg.domain || 'tudominio.com';
+  const port = cfg.internalPort || 3000;
+  return `# Configuración Nginx optimizada para HTTPS + WebSocket + Juego en Tiempo Real (Zero-Lag)
+# Colocar en /etc/nginx/sites-available/${host} y recargar con: sudo nginx -t && sudo systemctl reload nginx
+
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+upstream galaxy_game_backend {
+    server 127.0.0.1:${port} max_fails=3 fail_timeout=10s;
+    keepalive 64;
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${host};
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name ${host};
+
+    # Certificados SSL (Let's Encrypt / Certbot)
+    ssl_certificate     /etc/letsencrypt/live/${host}/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/${host}/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_session_cache   shared:SSL:20m;
+    ssl_session_timeout 1d;
+    ssl_buffer_size     4k; # Reduce latencia de paquetes TLS en tiempo real
+
+    # Entrega inmediata TCP sin acumulación de paquetes (anti-lag en combates)
+    tcp_nodelay on;
+    tcp_nopush off;
+    keepalive_timeout 65s;
+    keepalive_requests 10000;
+    client_max_body_size 16m;
+
+    # 1) WebSocket en tiempo real (/ws) — Sin buffering, sin compresión gzip, sin cortes
+    location /ws {
+        proxy_pass http://galaxy_game_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Nginx-Proxy true;
+
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_cache off;
+        gzip off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_connect_timeout 15s;
+    }
+
+    # 2) Canal secundario SSE (/api/stream) — Sin buffering
+    location /api/stream {
+        proxy_pass http://galaxy_game_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Nginx-Proxy true;
+
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_cache off;
+        gzip off;
+        chunked_transfer_encoding on;
+        proxy_read_timeout 3600s;
+    }
+
+    # 3) Rutas API en tiempo real (/api/) — Keepalive upstream y respuesta inmediata
+    location /api/ {
+        proxy_pass http://galaxy_game_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Nginx-Proxy true;
+
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 60s;
+    }
+
+    # 4) Aplicación web estática / SPA
+    location / {
+        proxy_pass http://galaxy_game_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Nginx-Proxy true;
+    }
+}`;
+}
+
+
 
 

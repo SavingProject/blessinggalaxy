@@ -15,6 +15,9 @@ import {
   AdminRafagasDisparosConfig,
   normalizeAdminRafagasDisparosConfig,
   setGlobalAdminRafagasDisparosConfig,
+  AdminHttpsNginxConfig,
+  normalizeAdminHttpsNginxConfig,
+  setGlobalAdminHttpsNginxConfig,
   BLESSING_CHAIN_ID,
   BLESSING_DEFAULT_RPC_URL,
   BLOCK_TO_WBLESS_SELL_RATE,
@@ -2990,6 +2993,7 @@ export function updateAdminBlockchainDashboardConfig(params: {
   adminBroadcastMessages?: AdminBroadcastMessageItem[] | null;
   specialShipsSchedule?: Partial<AdminSpecialShipsScheduleConfig> | null;
   rafagasDisparos?: Partial<AdminRafagasDisparosConfig> | null;
+  httpsConfig?: Partial<AdminHttpsNginxConfig> | null;
 }): {
   ok: boolean;
   config: AdminBlockchainDashboardConfig;
@@ -3758,6 +3762,10 @@ export function updateAdminBlockchainDashboardConfig(params: {
         typeof params.rafagasDisparos.enabled === 'boolean'
           ? params.rafagasDisparos.enabled
           : prevRafagas.enabled,
+      visibleAtAnyDistance:
+        typeof params.rafagasDisparos.visibleAtAnyDistance === 'boolean'
+          ? params.rafagasDisparos.visibleAtAnyDistance
+          : prevRafagas.visibleAtAnyDistance,
       ships: {
         interceptor: { ...prevRafagas.ships.interceptor, ...(incomingShips.interceptor || {}) },
         solar_fighter: { ...prevRafagas.ships.solar_fighter, ...(incomingShips.solar_fighter || {}) },
@@ -3779,6 +3787,17 @@ export function updateAdminBlockchainDashboardConfig(params: {
     );
   }
   setGlobalAdminRafagasDisparosConfig(currentConfig.rafagasDisparos);
+
+  if (params.httpsConfig && typeof params.httpsConfig === 'object') {
+    const prevHttps = normalizeAdminHttpsNginxConfig(currentConfig.httpsConfig);
+    currentConfig.httpsConfig = normalizeAdminHttpsNginxConfig({
+      ...prevHttps,
+      ...params.httpsConfig,
+    });
+  } else {
+    currentConfig.httpsConfig = normalizeAdminHttpsNginxConfig(currentConfig.httpsConfig);
+  }
+  setGlobalAdminHttpsNginxConfig(currentConfig.httpsConfig);
 
   const finalNormalized = normalizeAdminBlockchainConfig(currentConfig);
   finalNormalized.updatedAt = Date.now();
@@ -3912,6 +3931,7 @@ export function getPublicActiveBlockchainConfig(
   adminBroadcastMessages: AdminBroadcastMessageItem[];
   specialShipsSchedule: AdminSpecialShipsScheduleConfig;
   rafagasDisparos: AdminRafagasDisparosConfig;
+  httpsConfig: AdminHttpsNginxConfig;
   networks: AdminBlockchainNetworkItem[];
   tokens: AdminExchangeTokenItem[];
   enabledNetworks: AdminBlockchainNetworkItem[];
@@ -4048,6 +4068,7 @@ export function getPublicActiveBlockchainConfig(
     adminBroadcastMessages: normalizeAdminBroadcastMessages(cfg.adminBroadcastMessages),
     specialShipsSchedule: normalizeAdminSpecialShipsScheduleConfig(cfg.specialShipsSchedule),
     rafagasDisparos: normalizeAdminRafagasDisparosConfig(cfg.rafagasDisparos),
+    httpsConfig: normalizeAdminHttpsNginxConfig(cfg.httpsConfig),
     networks: cfg.networks,
     tokens: cfg.tokens,
     enabledNetworks: catalog.enabledNetworks,

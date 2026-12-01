@@ -399,6 +399,13 @@ import {
   getEffectiveShipBurstFireProfile,
   normalizeAdminRafagasDisparosConfig,
   setGlobalAdminRafagasDisparosConfig,
+  AdminHttpsNginxConfig,
+  HttpsRuntimeDiagnostics,
+  normalizeAdminHttpsNginxConfig,
+  setGlobalAdminHttpsNginxConfig,
+  computeHttpsNginxRuntimeTuning,
+  generateOptimizedNginxHttpsConfig,
+  pruneStaleMapEntriesByActiveIds,
   computeStaggeredAttackCooldownTimestamp,
   processArregloDisparosFluidCombatBatch,
   ANTI_ATOMIC_SHIELD_MAX_USES,
@@ -1510,6 +1517,8 @@ function migrateAndNormalizeWorld(parsed: GalaxyWorldState): GalaxyWorldState {
   setGlobalAdminSpecialShipsSchedule(parsed.specialShipsSchedule);
   parsed.rafagasDisparos = normalizeAdminRafagasDisparosConfig(activeAdminCfg.rafagasDisparos);
   setGlobalAdminRafagasDisparosConfig(parsed.rafagasDisparos);
+  parsed.httpsConfig = normalizeAdminHttpsNginxConfig(activeAdminCfg.httpsConfig);
+  setGlobalAdminHttpsNginxConfig(parsed.httpsConfig);
   setGlobalAdminShipCapacityLimits(activeAdminCfg.gameplayPricing?.shipCapacityLimits);
   parsed.clans = reconcileClansAndSyncAlliances({
     clans: Array.isArray(parsed.clans) ? parsed.clans : [],
@@ -1606,6 +1615,8 @@ function loadOrCreateWorld(): GalaxyWorldState {
       setGlobalAdminSpecialShipsSchedule(normalized.specialShipsSchedule);
       normalized.rafagasDisparos = normalizeAdminRafagasDisparosConfig(activeCfg.rafagasDisparos);
       setGlobalAdminRafagasDisparosConfig(normalized.rafagasDisparos);
+      normalized.httpsConfig = normalizeAdminHttpsNginxConfig(activeCfg.httpsConfig);
+      setGlobalAdminHttpsNginxConfig(normalized.httpsConfig);
       setGlobalAdminShipCapacityLimits(normalized.gameplayPricing?.shipCapacityLimits);
       normalized.clans = reconcileClansAndSyncAlliances({
         clans: Array.isArray(normalized.clans) ? normalized.clans : [],
@@ -1683,6 +1694,8 @@ function loadOrCreateWorld(): GalaxyWorldState {
   setGlobalAdminSpecialShipsSchedule(fresh.specialShipsSchedule);
   fresh.rafagasDisparos = normalizeAdminRafagasDisparosConfig(activeCfg.rafagasDisparos);
   setGlobalAdminRafagasDisparosConfig(fresh.rafagasDisparos);
+  fresh.httpsConfig = normalizeAdminHttpsNginxConfig(activeCfg.httpsConfig);
+  setGlobalAdminHttpsNginxConfig(fresh.httpsConfig);
   setGlobalAdminShipCapacityLimits(fresh.gameplayPricing?.shipCapacityLimits);
   fresh.clans = reconcileClansAndSyncAlliances({
     clans: Array.isArray(fresh.clans) ? fresh.clans : [],
@@ -1734,6 +1747,9 @@ function saveWorldToDiskSync(targetWorld: GalaxyWorldState): void {
  * Volcado asíncrono inteligente en segundo plano que no bloquea el bucle de juego (10Hz) ni las peticiones HTTP,
  * y escribe directamente en STATE_FILE, BACKUP_STATE_FILE, espejos y archivos individuales de cada jugador.
  */
+let lastSuccessfulDiskFlushAt = Date.now();
+let deferredDiskFlushesCount = 0;
+
 async function flushWorldToDiskAsync(targetWorld: GalaxyWorldState): Promise<void> {
   if (isSavingAsync || !worldDirty) return;
   isSavingAsync = true;
@@ -1744,8 +1760,13 @@ async function flushWorldToDiskAsync(targetWorld: GalaxyWorldState): Promise<voi
     }
     targetWorld.lastSavedAt = Date.now();
     saveAllPlayersIndividualDataFiles(targetWorld, DATA_DIR);
-    const encryptedEnvelope = serializeAndEncryptWorldState(targetWorld, DATA_DIR);
-    const plainMirror = JSON.stringify(targetWorld);
+    // Con Configuración HTTPS activa, omitimos recentCombatFX volátil al serializar a disco para reducir tamaño y micro-pausas del event loop
+    const snapshotForDisk =
+      targetWorld.httpsConfig?.enabled && targetWorld.httpsConfig.deferDiskFlushDuringCombat
+        ? { ...targetWorld, recentCombatFX: [] }
+        : targetWorld;
+    const encryptedEnvelope = serializeAndEncryptWorldState(snapshotForDisk, DATA_DIR);
+    const plainMirror = JSON.stringify(snapshotForDisk);
     await fs.promises.writeFile(STATE_FILE, encryptedEnvelope, 'utf-8');
     await fs.promises.writeFile(BACKUP_STATE_FILE, encryptedEnvelope, 'utf-8');
     await fs.promises.writeFile(MIRROR_STATE_FILE, plainMirror, 'utf-8');
@@ -1754,6 +1775,7 @@ async function flushWorldToDiskAsync(targetWorld: GalaxyWorldState): Promise<voi
     } catch {
       // ignore /tmp mirror errors
     }
+    lastSuccessfulDiskFlushAt = Date.now();
   } catch (err) {
     worldDirty = true;
     console.error('Failed to asynchronously persist galaxy state:', err);
@@ -1769,12 +1791,14 @@ function saveWorldToDisk(targetWorld: GalaxyWorldState): void {
   worldDirty = true;
   targetWorld.lastSavedAt = Date.now();
   if (pendingAsyncFlushTimer) return;
-  const flushDelayMs =
-    targetWorld.websocket2Enabled ||
-    targetWorld.websocket3Enabled ||
-    targetWorld.arregloDisparosEnabled
-      ? 1800
-      : 350;
+  const httpsTuning = computeHttpsNginxRuntimeTuning(targetWorld.httpsConfig);
+  const flushDelayMs = httpsTuning.active
+    ? httpsTuning.diskFlushDelayMs
+    : targetWorld.websocket2Enabled ||
+      targetWorld.websocket3Enabled ||
+      targetWorld.arregloDisparosEnabled
+    ? 1800
+    : 350;
   pendingAsyncFlushTimer = setTimeout(() => {
     pendingAsyncFlushTimer = null;
     void flushWorldToDiskAsync(targetWorld);
@@ -2432,7 +2456,11 @@ let combatFxSequenceCounter = 0;
 
 function pushCombatFX(fx: Omit<CombatEventFX, 'id' | 'timestamp'>): void {
   const fxNow = Date.now();
-  const isRafagasActive = Boolean(world.rafagasDisparos?.enabled);
+  const isRafagasActive = Boolean(
+    world.rafagasDisparos?.enabled ||
+      world.rafagasDisparos?.visibleAtAnyDistance ||
+      world.httpsConfig?.enabled
+  );
   world.recentCombatFX.push({
     ...fx,
     zoneId: fx.zoneId ?? getZoneIdForPoint(fx.fromX, fx.fromY),
@@ -8864,10 +8892,53 @@ function simulateWorldTick(dtSec: number): void {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '15mb' }));
   app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 
+  let httpsDetectedProtocol: 'https' | 'http' = 'http';
+  let httpsNginxProxyDetected = false;
+  let httpsLastCleanupAt = 0;
+  let httpsTotalCleanupsRun = 0;
+  let httpsTotalFreedEntries = 0;
+  let httpsLastCleanupFreedEntries = 0;
+  let httpsWsBackpressureDropsCount = 0;
+
+  // Middleware ligero compatible con Nginx + HTTPS: detecta proxy inverso y evita buffering en /api/* cuando Configuración HTTPS está activa
+  app.use((req, res, next) => {
+    const fwdProto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+    if (fwdProto.includes('https') || req.secure) {
+      httpsDetectedProtocol = 'https';
+    }
+    if (
+      req.headers['x-nginx-proxy'] ||
+      req.headers['x-real-ip'] ||
+      req.headers['x-forwarded-for']
+    ) {
+      httpsNginxProxyDetected = true;
+    }
+    if (
+      world.httpsConfig?.enabled &&
+      world.httpsConfig.nginxAntiBufferingEnabled &&
+      req.path.startsWith('/api/')
+    ) {
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Connection', 'keep-alive');
+    }
+    next();
+  });
+
   const server = http.createServer(app);
+  function applyHttpsServerTimeouts() {
+    const tuning = computeHttpsNginxRuntimeTuning(world.httpsConfig);
+    server.keepAliveTimeout = tuning.httpKeepAliveTimeoutMs;
+    server.headersTimeout = tuning.httpHeadersTimeoutMs;
+    server.requestTimeout = tuning.active ? 0 : 300_000;
+  }
+  applyHttpsServerTimeouts();
+
   server.on('connection', (socket) => {
     socket.setNoDelay(true);
     socket.setKeepAlive(true, 15_000);
@@ -9047,6 +9118,7 @@ async function startServer() {
           ? world.arregloDisparosEnabled
           : DEFAULT_ARREGLO_DISPAROS_ENABLED,
       rafagasDisparos: normalizeAdminRafagasDisparosConfig(world.rafagasDisparos),
+      httpsConfig: normalizeAdminHttpsNginxConfig(world.httpsConfig),
       accessCountdown: normalizeAdminAccessCountdownConfig(world.accessCountdown, nowMs),
       graphicOptimizationEnabled:
         typeof world.graphicOptimizationEnabled === 'boolean'
@@ -9223,7 +9295,9 @@ async function startServer() {
     if (
       !world.arregloDisparosEnabled &&
       !world.websocket3Enabled &&
-      !world.rafagasDisparos?.enabled
+      !world.rafagasDisparos?.enabled &&
+      !world.rafagasDisparos?.visibleAtAnyDistance &&
+      !world.httpsConfig?.enabled
     ) {
       broadcastedCombatFxIds.clear();
       for (let i = 0; i < world.recentCombatFX.length; i++) {
@@ -9380,7 +9454,12 @@ async function startServer() {
           deltaCombatFX.push(fx);
         }
       }
-      const maxTrackedBroadcastFxIds = world.rafagasDisparos?.enabled ? 3200 : 1200;
+      const isFullDeliveryFx = Boolean(
+        world.rafagasDisparos?.enabled ||
+          world.rafagasDisparos?.visibleAtAnyDistance ||
+          world.httpsConfig?.enabled
+      );
+      const maxTrackedBroadcastFxIds = isFullDeliveryFx ? 3200 : 1200;
       if (broadcastedCombatFxIds.size > maxTrackedBroadcastFxIds) {
         const activeFxIds = new Set(world.recentCombatFX.map((fx) => fx.id));
         for (const id of broadcastedCombatFxIds) {
@@ -9388,8 +9467,12 @@ async function startServer() {
         }
       }
     }
-    if (world.rafagasDisparos?.enabled) {
-      // Con Ráfagas disparos activo, entregamos TODOS los disparos reales de naves y defensas
+    if (
+      world.rafagasDisparos?.enabled ||
+      world.rafagasDisparos?.visibleAtAnyDistance ||
+      world.httpsConfig?.enabled
+    ) {
+      // Con Ráfagas disparos, Disparos visibles a cualquier distancia o Configuración HTTPS activo, entregamos TODOS los disparos reales de naves y defensas
       // sin descartarlos por agrupación espacial ni recortes agresivos de lote.
       if (deltaCombatFX.length > 1200) {
         deltaCombatFX = deltaCombatFX.slice(deltaCombatFX.length - 1200);
@@ -9545,6 +9628,7 @@ async function startServer() {
                 ? world.arregloDisparosEnabled
                 : DEFAULT_ARREGLO_DISPAROS_ENABLED,
             rafagasDisparos: normalizeAdminRafagasDisparosConfig(world.rafagasDisparos),
+            httpsConfig: normalizeAdminHttpsNginxConfig(world.httpsConfig),
             accessCountdown: normalizeAdminAccessCountdownConfig(world.accessCountdown, nowMs),
             graphicOptimizationEnabled:
               typeof world.graphicOptimizationEnabled === 'boolean'
@@ -9599,11 +9683,14 @@ async function startServer() {
         saveWorldToDisk(world);
       }
     }
-    const maxFxRetentionMs = world.rafagasDisparos?.enabled
-      ? 1800
-      : world.arregloDisparosEnabled || world.websocket3Enabled
-      ? 1200
-      : 2600;
+    const maxFxRetentionMs =
+      world.rafagasDisparos?.enabled ||
+      world.rafagasDisparos?.visibleAtAnyDistance ||
+      world.httpsConfig?.enabled
+        ? 1800
+        : world.arregloDisparosEnabled || world.websocket3Enabled
+        ? 1200
+        : 2600;
     world.recentCombatFX = world.recentCombatFX.filter((fx) => now - fx.timestamp <= maxFxRetentionMs);
 
     const hasActiveWsClients = clients.size > 0;
@@ -9631,7 +9718,8 @@ async function startServer() {
       activeZones.add(resolvedZ);
     }
 
-    const fullSyncInterval = 300; // Resincronización completa periódica cada ~10s a 30 Hz para eliminar micro-pausas
+    const httpsTuning = computeHttpsNginxRuntimeTuning(world.httpsConfig);
+    const fullSyncInterval = httpsTuning.fullSyncIntervalTicks; // 300 (~10s) estándar; con Configuración HTTPS activo espacia snapshots completos (ej. 45s) para evitar picos TLS/Nginx
     const isPeriodicFull =
       !immediateActionSync && world.tickCount > 0 && world.tickCount % fullSyncInterval === 0;
     if (isPeriodicFull) {
@@ -9673,13 +9761,18 @@ async function startServer() {
       }
     }
 
+    const wsBackpressureLimit = httpsTuning.wsBackpressureBytes;
+    const wsRecoveryLimit = httpsTuning.wsRecoveryBytes;
     for (const [ws, info] of clients.entries()) {
       if (ws.readyState !== WebSocket.OPEN) continue;
-      if (ws.bufferedAmount >= 512 * 1024) {
+      if (ws.bufferedAmount >= wsBackpressureLimit) {
         info.needsFullSync = true;
+        if (httpsTuning.active) {
+          httpsWsBackpressureDropsCount++;
+        }
         continue;
       }
-      if (info.needsFullSync && ws.bufferedAmount < 128 * 1024) {
+      if (info.needsFullSync && ws.bufferedAmount < wsRecoveryLimit) {
         info.needsFullSync = false;
         ws.send(getFullZonePayload(info.zoneId));
         continue;
@@ -9714,7 +9807,115 @@ async function startServer() {
     }
   }
 
+  function runHttpsRealTimeMemoryCleanup(): number {
+    const cleanNow = Date.now();
+    let freed = 0;
+
+    // 1. Limpiar firmas de naves destruidas o inexistentes
+    const activeShipIds = new Set<string>();
+    for (let i = 0; i < world.ships.length; i++) {
+      activeShipIds.add(world.ships[i].id);
+    }
+    freed += pruneStaleMapEntriesByActiveIds(lastBroadcastShipSnap, activeShipIds);
+
+    // 2. Limpiar firmas de bases o jugadores inexistentes
+    const activeBaseIds = new Set<string>();
+    for (let i = 0; i < world.bases.length; i++) {
+      activeBaseIds.add(world.bases[i].id);
+    }
+    freed += pruneStaleMapEntriesByActiveIds(lastBroadcastBaseSig, activeBaseIds);
+
+    const activePlayerIds = new Set<string>(Object.keys(world.players));
+    freed += pruneStaleMapEntriesByActiveIds(lastBroadcastPlayerSig, activePlayerIds);
+
+    // 3. Limpiar IDs de FX ya expirados del conjunto de deduplicación (sin tocar disparos en vuelo)
+    const activeFxIds = new Set<string>();
+    for (let i = 0; i < world.recentCombatFX.length; i++) {
+      activeFxIds.add(world.recentCombatFX[i].id);
+    }
+    for (const id of broadcastedCombatFxIds) {
+      if (!activeFxIds.has(id)) {
+        broadcastedCombatFxIds.delete(id);
+        freed++;
+      }
+    }
+
+    // 4. Purgar sockets WS/SSE cerrados o rotos
+    for (const [ws] of clients.entries()) {
+      if (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING) {
+        clients.delete(ws);
+        freed++;
+      }
+    }
+    for (const [res] of sseClients.entries()) {
+      if (res.writableEnded || res.destroyed) {
+        sseClients.delete(res);
+        freed++;
+      }
+    }
+
+    // 5. Acotar historiales transitorios largos sin afectar estado activo del juego
+    if (Array.isArray(world.attackHistory) && world.attackHistory.length > 300) {
+      const removed = world.attackHistory.length - 300;
+      world.attackHistory = world.attackHistory.slice(0, 300);
+      freed += removed;
+    }
+    if (Array.isArray(world.marketHistory) && world.marketHistory.length > 300) {
+      const removed = world.marketHistory.length - 300;
+      world.marketHistory = world.marketHistory.slice(0, 300);
+      freed += removed;
+    }
+    if (Array.isArray(world.chatMessages) && world.chatMessages.length > 30) {
+      const removed = world.chatMessages.length - 30;
+      world.chatMessages = world.chatMessages.slice(world.chatMessages.length - 30);
+      freed += removed;
+    }
+
+    httpsLastCleanupAt = cleanNow;
+    httpsTotalCleanupsRun++;
+    httpsLastCleanupFreedEntries = freed;
+    httpsTotalFreedEntries += freed;
+    return freed;
+  }
+
+  function getHttpsRuntimeDiagnostics(): HttpsRuntimeDiagnostics {
+    const mem = process.memoryUsage();
+    return {
+      active: Boolean(world.httpsConfig?.enabled),
+      detectedProtocol: httpsDetectedProtocol,
+      nginxProxyDetected: httpsNginxProxyDetected,
+      activeWsClients: clients.size,
+      activeSseClients: sseClients.size,
+      serverHeapUsedMb: Number((mem.heapUsed / (1024 * 1024)).toFixed(1)),
+      serverRssMb: Number((mem.rss / (1024 * 1024)).toFixed(1)),
+      lastCleanupAt: httpsLastCleanupAt,
+      totalCleanupsRun: httpsTotalCleanupsRun,
+      totalFreedEntries: httpsTotalFreedEntries,
+      lastCleanupFreedEntries: httpsLastCleanupFreedEntries,
+      deferredDiskFlushesCount,
+      wsBackpressureDropsCount: httpsWsBackpressureDropsCount,
+    };
+  }
+
+  let lastWsHeartbeatPingAt = Date.now();
   const wsHeartbeatTimer = setInterval(() => {
+    const nowHb = Date.now();
+    const hbTuning = computeHttpsNginxRuntimeTuning(world.httpsConfig);
+
+    // Limpieza automática de memoria y cachés en tiempo real (solo si Configuración HTTPS + autoMemoryCleanupEnabled están activos)
+    if (
+      hbTuning.active &&
+      hbTuning.memoryCleanupIntervalMs > 0 &&
+      nowHb - httpsLastCleanupAt >= hbTuning.memoryCleanupIntervalMs
+    ) {
+      runHttpsRealTimeMemoryCleanup();
+    }
+
+    if (nowHb - lastWsHeartbeatPingAt < hbTuning.wsHeartbeatMs) {
+      return;
+    }
+    lastWsHeartbeatPingAt = nowHb;
+
     for (const [ws, info] of clients.entries()) {
       if (ws.readyState !== WebSocket.OPEN) {
         clients.delete(ws);
@@ -9736,7 +9937,7 @@ async function startServer() {
         // ignore
       }
     }
-  }, 15_000);
+  }, 2_000);
   wss.on('close', () => {
     clearInterval(wsHeartbeatTimer);
   });
@@ -11080,6 +11281,7 @@ async function startServer() {
         gameWalletAddress: systemBlessingPoolWallet.address,
         publicBlockchainConfig: getPublicActiveBlockchainConfig(DATA_DIR),
         combatCommunicationAudit: getCombatCommunicationAuditReport(),
+        httpsDiagnostics: getHttpsRuntimeDiagnostics(),
       });
     } catch (err) {
       res.status(401).json({
@@ -11151,6 +11353,7 @@ async function startServer() {
         websocket3Enabled,
         arregloDisparosEnabled,
         rafagasDisparos,
+        httpsConfig,
         accessCountdown,
         graphicOptimizationEnabled,
         spaceBgWeightReductionPercent,
@@ -11212,6 +11415,10 @@ async function startServer() {
         rafagasDisparos:
           rafagasDisparos && typeof rafagasDisparos === 'object'
             ? (rafagasDisparos as Partial<AdminRafagasDisparosConfig>)
+            : undefined,
+        httpsConfig:
+          httpsConfig && typeof httpsConfig === 'object'
+            ? (httpsConfig as Partial<AdminHttpsNginxConfig>)
             : undefined,
         accessCountdown:
           accessCountdown && typeof accessCountdown === 'object' ? accessCountdown : undefined,
@@ -11342,6 +11549,17 @@ async function startServer() {
           s.burstReloadUntil = 0;
         }
       }
+      const nextHttpsConfig = normalizeAdminHttpsNginxConfig(updated.config?.httpsConfig);
+      const httpsConfigChanged =
+        JSON.stringify(world.httpsConfig || null) !== JSON.stringify(nextHttpsConfig);
+      world.httpsConfig = nextHttpsConfig;
+      setGlobalAdminHttpsNginxConfig(nextHttpsConfig);
+      if (httpsConfigChanged) {
+        applyHttpsServerTimeouts();
+        if (nextHttpsConfig.enabled && nextHttpsConfig.autoMemoryCleanupEnabled) {
+          runHttpsRealTimeMemoryCleanup();
+        }
+      }
       const nextAccessCountdown = normalizeAdminAccessCountdownConfig(
         updated.config?.accessCountdown
       );
@@ -11431,6 +11649,7 @@ async function startServer() {
         websocket3Changed ||
         arregloDisparosChanged ||
         rafagasDisparosChanged ||
+        httpsConfigChanged ||
         accessCountdownChanged ||
         graphicOptimizationChanged ||
         spaceBgReductionChanged ||
@@ -11449,6 +11668,7 @@ async function startServer() {
         gameWalletAddress: systemBlessingPoolWallet.address,
         publicBlockchainConfig: getPublicActiveBlockchainConfig(DATA_DIR),
         combatCommunicationAudit: getCombatCommunicationAuditReport(),
+        httpsDiagnostics: getHttpsRuntimeDiagnostics(),
         zoneSummaries: getCachedZoneSummaries(Date.now(), true),
         message: 'Configuración de red blockchain, token, FPS de renderizado, sincronización delta WebSocket, Websocket2 de combate, modo memoria RAM + servidor oficial, wallet externa, zonas y precios guardada cifrada en disco.',
       });
@@ -11456,6 +11676,47 @@ async function startServer() {
       res.status(400).json({
         error: (err as Error)?.message || 'No se pudo guardar la configuración del administrador.',
       });
+    }
+  });
+
+  app.get('/api/admin/https-diagnostics', (req, res) => {
+    try {
+      const authHeader = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+      const tokenHeader = String(req.headers['x-admin-token'] || '').trim();
+      const sessionToken = authHeader || tokenHeader;
+      if (!verifyAdminSessionToken(DATA_DIR, sessionToken)) {
+        res.status(401).json({ error: 'Sesión de administrador no válida.' });
+        return;
+      }
+      res.json({
+        ok: true,
+        diagnostics: getHttpsRuntimeDiagnostics(),
+        nginxConfig: generateOptimizedNginxHttpsConfig(world.httpsConfig),
+      });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error)?.message || 'Error consultando diagnóstico HTTPS.' });
+    }
+  });
+
+  app.post('/api/admin/https-cleanup-now', (req, res) => {
+    try {
+      const authHeader = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+      const tokenHeader = String(req.headers['x-admin-token'] || '').trim();
+      const sessionToken =
+        authHeader || tokenHeader || String(req.body?.sessionToken || '').trim();
+      if (!verifyAdminSessionToken(DATA_DIR, sessionToken)) {
+        res.status(401).json({ error: 'Sesión de administrador no válida.' });
+        return;
+      }
+      const freed = runHttpsRealTimeMemoryCleanup();
+      res.json({
+        ok: true,
+        freed,
+        diagnostics: getHttpsRuntimeDiagnostics(),
+        message: `Limpieza de memoria en tiempo real completada (${freed} registros obsoletos liberados sin afectar la jugabilidad).`,
+      });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error)?.message || 'Error al ejecutar limpieza de memoria.' });
     }
   });
 
@@ -18732,9 +18993,18 @@ async function startServer() {
 
   // Respaldo y guardado automático inteligente en segundo plano (asíncrono y sin bloquear la jugabilidad ni causar lag)
   setInterval(() => {
-    if (worldDirty) {
-      void flushWorldToDiskAsync(world);
+    if (!worldDirty) return;
+    const flushTuning = computeHttpsNginxRuntimeTuning(world.httpsConfig);
+    if (
+      flushTuning.active &&
+      world.httpsConfig?.deferDiskFlushDuringCombat &&
+      world.recentCombatFX.length > 0 &&
+      Date.now() - lastSuccessfulDiskFlushAt < flushTuning.diskFlushMaxDeferMs
+    ) {
+      deferredDiskFlushesCount++;
+      return;
     }
+    void flushWorldToDiskAsync(world);
   }, 3500);
 
   const flushStateAndExit = (signal?: string) => {
