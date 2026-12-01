@@ -187,6 +187,14 @@ import {
   pruneStaleMapEntriesByActiveIds,
   pruneExpiredTimestampMap,
   generateOptimizedNginxHttpsConfig,
+  REALTIME_MAX_UNACKED_FRAMES,
+  REALTIME_CLIENT_STALE_FRAME_LAG_MS,
+  createClientRealtimeSyncFlowState,
+  recordClientRealtimeAck,
+  evaluateClientRealtimeDispatch,
+  createClientClockDriftState,
+  updateClientClockOffsetFromPong,
+  evaluateIncomingFrameRealTimeLag,
 } from './rules';
 import {
   createBless2CarrierShipInstance,
@@ -8670,6 +8678,107 @@ test('Configuración HTTPS (disabled by default): WebSocket + HTTPS + Nginx tuni
     setGlobalAdminHttpsNginxConfig(defaults);
   }
 });
+
+test('HTTPS/Nginx Reverse-Proxy Anti-Bufferbloat: end-to-end ws:ack flow control prevents multi-minute PC desync, calibrates server clock offset, detects stale frames, and accepts live resync snapshots', () => {
+  // 1. Even when Node->Nginx loopback wsBufferedAmount === 0, unacked window stops bufferbloat after REALTIME_MAX_UNACKED_FRAMES
+  let flow = createClientRealtimeSyncFlowState(10_000);
+  for (let i = 1; i <= REALTIME_MAX_UNACKED_FRAMES; i++) {
+    const res = evaluateClientRealtimeDispatch({
+      flow,
+      currentTick: 100 + i * 2,
+      payloadBytes: 8_000,
+      wsBufferedAmount: 0, // Local Nginx loopback reports 0 buffered bytes!
+      wsBackpressureLimit: 192 * 1024,
+      wsRecoveryLimit: 64 * 1024,
+      nowMs: 10_000 + i * 66,
+    });
+    assert.equal(res.decision, 'send_delta');
+    flow = res.nextFlow;
+  }
+
+  // Next frame MUST be skipped (not stuffed into Nginx buffer) and flagged for live resync
+  const congested = evaluateClientRealtimeDispatch({
+    flow,
+    currentTick: 100 + (REALTIME_MAX_UNACKED_FRAMES + 1) * 2,
+    payloadBytes: 8_000,
+    wsBufferedAmount: 0,
+    wsBackpressureLimit: 192 * 1024,
+    wsRecoveryLimit: 64 * 1024,
+    nowMs: 10_500,
+  });
+  assert.equal(congested.decision, 'skip_congested');
+  assert.equal(congested.nextFlow.needsLiveResync, true);
+  assert.equal(congested.nextFlow.totalSkippedForBackpressure, 1);
+
+  // 2. As soon as the player's browser sends ws:ack for the latest sent tick, the server snaps them directly to live state via full resync
+  const ackedFlow = recordClientRealtimeAck(
+    congested.nextFlow,
+    congested.nextFlow.lastSentTick,
+    10_700
+  );
+  assert.equal(ackedFlow.unackedFrames, 0);
+  assert.equal(ackedFlow.unackedBytes, 0);
+  assert.equal(ackedFlow.needsLiveResync, true);
+
+  const catchup = evaluateClientRealtimeDispatch({
+    flow: ackedFlow,
+    currentTick: 250,
+    payloadBytes: 24_000,
+    wsBufferedAmount: 0,
+    wsBackpressureLimit: 192 * 1024,
+    wsRecoveryLimit: 64 * 1024,
+    nowMs: 10_766,
+  });
+  assert.equal(catchup.decision, 'send_full_resync');
+  assert.equal(catchup.nextFlow.needsLiveResync, false);
+  assert.equal(catchup.nextFlow.lastSentTick, 250);
+
+  // 3. NTP clock offset calibration & stale-frame detection (handles different PC clocks cleanly!)
+  let clock = createClientClockDriftState();
+  // Suppose client PC clock is 5000ms behind server clock, RTT = 60ms
+  clock = updateClientClockOffsetFromPong(clock, 100_000, 105_030, 100_060);
+  assert.equal(clock.calibrated, true);
+  assert.equal(clock.rttMs, 60);
+  assert.equal(clock.offsetMs, 5000);
+
+  // Live packet arriving with 50ms latency is NOT stale
+  const liveEval = evaluateIncomingFrameRealTimeLag(clock, 105_150, 100_200);
+  assert.equal(liveEval.isStale, false);
+  assert.equal(liveEval.dropStaleCombatFx, false);
+  assert.ok(liveEval.lagMs <= 100);
+
+  // Delayed packet that sat in an HTTPS proxy buffer for 3500ms IS detected as stale & drops stale combat FX
+  const staleEval = evaluateIncomingFrameRealTimeLag(
+    clock,
+    105_200 - 3500,
+    100_200
+  );
+  assert.ok(staleEval.lagMs >= REALTIME_CLIENT_STALE_FRAME_LAG_MS);
+  assert.equal(staleEval.isStale, true);
+  assert.equal(staleEval.dropStaleCombatFx, true);
+
+  // 4. Authoritative WS full snapshot recovers cleanly even if server tick counter reset after restart
+  const coord = {
+    lastTickCount: 50_000,
+    lastServerTime: 1_000_000,
+    lastZoneId: 1,
+    wsConnected: true,
+    lastWsPacketAtMs: 1_000_000,
+  };
+  const resetSnap = evaluateCoordinatedWorldUpdate({
+    coordinator: coord,
+    source: 'ws',
+    incomingTickCount: 42,
+    incomingServerTime: 1_005_000,
+    incomingZoneId: 1,
+    activeZoneId: 1,
+    nowMs: 1_005_000,
+    isAuthoritativeFullSnapshot: true,
+  });
+  assert.equal(resetSnap.accepted, true);
+  assert.equal(resetSnap.nextCoordinator.lastTickCount, 42);
+});
+
 
 
 

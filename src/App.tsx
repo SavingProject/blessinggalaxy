@@ -98,6 +98,9 @@ import {
   normalizeAdminHttpsNginxConfig,
   setGlobalAdminHttpsNginxConfig,
   computeHttpsNginxRuntimeTuning,
+  createClientClockDriftState,
+  updateClientClockOffsetFromPong,
+  evaluateIncomingFrameRealTimeLag,
   getAccessCountdownStatus,
   normalizeAdminAccessCountdownConfig,
   normalizeSpaceBgWeightReductionPercent,
@@ -638,6 +641,52 @@ export default function App() {
 
     let wsPingTimer: ReturnType<typeof setInterval> | null = null;
     let reconnectAttempt = 0;
+    let clockDrift = createClientClockDriftState();
+    let lastAckSentAtMs = 0;
+    let lastAckTickSent = 0;
+    let lastStaleResyncRequestedAtMs = 0;
+
+    const sendWsAckIfReady = (tick: number, serverTime: number, forceImmediate = false) => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      const nowAck = Date.now();
+      if (!forceImmediate && tick <= lastAckTickSent && nowAck - lastAckSentAtMs < 200) {
+        return;
+      }
+      if (!forceImmediate && nowAck - lastAckSentAtMs < 90) {
+        return;
+      }
+      lastAckSentAtMs = nowAck;
+      lastAckTickSent = Math.max(lastAckTickSent, tick);
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'ws:ack',
+            tick,
+            serverTime,
+          })
+        );
+      } catch {
+        // ignore transient socket send errors
+      }
+    };
+
+    const requestImmediateLiveSyncIfNeeded = (reason: string) => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      const nowReq = Date.now();
+      if (nowReq - lastStaleResyncRequestedAtMs < 1800) return;
+      lastStaleResyncRequestedAtMs = nowReq;
+      try {
+        ws.send(
+          JSON.stringify({
+            type: 'ws:request_sync',
+            zoneId: activeZoneIdRef.current,
+            reason,
+          })
+        );
+      } catch {
+        // ignore
+      }
+    };
 
     const applyIncomingWorldMessage = (
       msg: {
@@ -697,21 +746,36 @@ export default function App() {
       if (msg.type === 'ws:pong') {
         lastPacketPerfTime = performance.now();
         wsPerfStatsRef.current.processedInWindow += 1;
+        const pongRecvNow = Date.now();
         if (typeof (msg as any).clientTime === 'number' && (msg as any).clientTime > 0) {
-          const rtt = Math.max(1, Date.now() - (msg as any).clientTime);
+          const rtt = Math.max(1, pongRecvNow - (msg as any).clientTime);
           wsPerfStatsRef.current.latencyMs = Math.round(
             wsPerfStatsRef.current.latencyMs * 0.7 + rtt * 0.3
           );
+          if (typeof msg.serverTime === 'number' && msg.serverTime > 0) {
+            clockDrift = updateClientClockOffsetFromPong(
+              clockDrift,
+              (msg as any).clientTime,
+              msg.serverTime,
+              pongRecvNow
+            );
+          }
         } else if (wsPerfStatsRef.current.lastPingSentAtMs > 0) {
           const rtt = Math.max(1, performance.now() - wsPerfStatsRef.current.lastPingSentAtMs);
           wsPerfStatsRef.current.latencyMs = Math.round(
             wsPerfStatsRef.current.latencyMs * 0.7 + rtt * 0.3
           );
         }
+        const srvTick = typeof (msg as any).serverTick === 'number' ? (msg as any).serverTick : 0;
+        const curClientTick = worldRef.current?.tickCount ?? 0;
+        if (srvTick > 0 && curClientTick > 0 && srvTick - curClientTick >= 45) {
+          // El cliente quedó >1.5s detrás del servidor en tiempo real: forzar resync inmediato
+          requestImmediateLiveSyncIfNeeded('pong_tick_drift');
+        }
         worldSyncCoordinatorRef.current = {
           ...worldSyncCoordinatorRef.current,
           wsConnected: true,
-          lastWsPacketAtMs: Date.now(),
+          lastWsPacketAtMs: pongRecvNow,
         };
         return;
       }
@@ -746,18 +810,31 @@ export default function App() {
       }
 
       if (msg.type === 'world:tick' && msg.world && Array.isArray(msg.world.bases)) {
+        const tickNow = Date.now();
         const evalRes = evaluateCoordinatedWorldUpdate({
           coordinator: worldSyncCoordinatorRef.current,
           source,
           incomingTickCount: msg.world.tickCount,
-          incomingServerTime: msg.serverTime ?? msg.world.lastSavedAt ?? Date.now(),
+          incomingServerTime: msg.serverTime ?? msg.world.lastSavedAt ?? tickNow,
           incomingZoneId: msg.world.activeZoneId,
           activeZoneId: activeZoneIdRef.current,
-          nowMs: Date.now(),
+          nowMs: tickNow,
+          isAuthoritativeFullSnapshot: source === 'ws',
         });
         if (!evalRes.accepted) return;
         worldSyncCoordinatorRef.current = evalRes.nextCoordinator;
         lastPacketPerfTime = performance.now();
+        if (!clockDrift.calibrated && typeof msg.serverTime === 'number' && msg.serverTime > 0) {
+          clockDrift = {
+            ...clockDrift,
+            offsetMs: Math.round(msg.serverTime - tickNow),
+            calibrated: true,
+            lastCalibratedAtMs: tickNow,
+          };
+        }
+        if (source === 'ws') {
+          sendWsAckIfReady(msg.world.tickCount, msg.serverTime ?? tickNow, true);
+        }
         const prevWorld = worldRef.current;
         if (msg.world.rafagasDisparos) {
           setGlobalAdminRafagasDisparosConfig(msg.world.rafagasDisparos);
@@ -860,6 +937,13 @@ export default function App() {
         }
 
         const nowWall = Date.now();
+        const lagCheck = evaluateIncomingFrameRealTimeLag(clockDrift, msg.serverTime, nowWall);
+        if (source === 'ws') {
+          if (lagCheck.isStale) {
+            requestImmediateLiveSyncIfNeeded('stale_delta_buffer');
+          }
+          sendWsAckIfReady(d.tickCount, msg.serverTime ?? nowWall, lagCheck.isStale);
+        }
         const isWs2Active = Boolean(
           typeof (d as any).websocket2Enabled === 'boolean'
             ? (d as any).websocket2Enabled
@@ -894,7 +978,11 @@ export default function App() {
           ? 1400
           : 2600;
         let mergedCombatFX = cur.recentCombatFX;
-        if (Array.isArray(d.recentCombatFX) && d.recentCombatFX.length > 0) {
+        if (
+          !lagCheck.dropStaleCombatFx &&
+          Array.isArray(d.recentCombatFX) &&
+          d.recentCombatFX.length > 0
+        ) {
           const kept = isRafagasDisparosActive
             ? cur.recentCombatFX.filter((fx) => refServerNow - fx.timestamp <= maxFxAgeClientMs)
             : cur.recentCombatFX.filter((fx) => nowWall - fx.timestamp <= maxFxAgeClientMs);
@@ -1120,13 +1208,19 @@ export default function App() {
       }
       const queue = wsMessageQueueRef.current;
       if (queue.length === 0) return;
-      // Procesamiento por lotes optimizado: si se acumularon múltiples paquetes en la cola,
-      // procesamos en orden en un solo barrido sin bloquear el hilo de animación.
-      const batch = queue.splice(0, queue.length);
-      // Con Configuración HTTPS activa, si Nginx/TLS entrega una ráfaga de deltas acumulados en el mismo tick de red,
-      // fusionamos los deltas consecutivos en un único delta coalescido preservando 100% de disparos (recentCombatFX)
-      // y todos los cambios de naves/bases/jugadores para eliminar pausas y colas de lag.
-      if (worldRef.current?.httpsConfig?.enabled && batch.length > 2) {
+      // Procesamiento por lotes optimizado: si Nginx/TLS entrega una ráfaga de frames acumulados en la cola,
+      // descartamos deltas viejos previos al último world:tick y fusionamos deltas consecutivos en uno solo
+      // preservando 100% de disparos frescos y últimos estados para mantener sincronización real sin colas de lag.
+      const rawBatch = queue.splice(0, queue.length);
+      let startIdx = 0;
+      for (let idx = rawBatch.length - 1; idx >= 0; idx--) {
+        if (rawBatch[idx].msg?.type === 'world:tick') {
+          startIdx = idx;
+          break;
+        }
+      }
+      const batch = startIdx > 0 ? rawBatch.slice(startIdx) : rawBatch;
+      if (batch.length > 1) {
         let i = 0;
         while (i < batch.length) {
           const item = batch[i];
@@ -1362,7 +1456,7 @@ export default function App() {
             );
           }
           if (wsPingTimer) clearInterval(wsPingTimer);
-          wsPingTimer = setInterval(() => {
+          const sendRealtimePing = () => {
             if (ws?.readyState === WebSocket.OPEN) {
               try {
                 wsPerfStatsRef.current.lastPingSentAtMs = performance.now();
@@ -1370,13 +1464,16 @@ export default function App() {
                   JSON.stringify({
                     type: 'ws:ping',
                     clientTime: Date.now(),
+                    lastTick: worldRef.current?.tickCount ?? 0,
                   })
                 );
               } catch {
                 // ignore
               }
             }
-          }, 5_000);
+          };
+          sendRealtimePing();
+          wsPingTimer = setInterval(sendRealtimePing, 3_000);
         };
 
         ws.onmessage = (ev) => {
@@ -1439,8 +1536,17 @@ export default function App() {
         });
     }, 220);
 
+    // Al regresar a la pestaña del juego tras estar en segundo plano, saltar de inmediato al estado real del servidor
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && !unmounted) {
+        requestImmediateLiveSyncIfNeeded('tab_visible_catchup');
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
     return () => {
       unmounted = true;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (fallbackPollTimer) clearInterval(fallbackPollTimer);
       if (wsPingTimer) clearInterval(wsPingTimer);

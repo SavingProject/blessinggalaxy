@@ -434,6 +434,10 @@ import {
   calculateClanEquitableBaseRestoreContributions,
   reconcileClansAndSyncAlliances,
   computeUnobstructedFleetArrangement,
+  ClientRealtimeSyncFlowState,
+  createClientRealtimeSyncFlowState,
+  recordClientRealtimeAck,
+  evaluateClientRealtimeDispatch,
 } from './src/game/rules';
 import {
   ActiveBaseSuperWeaponInstance,
@@ -1760,11 +1764,8 @@ async function flushWorldToDiskAsync(targetWorld: GalaxyWorldState): Promise<voi
     }
     targetWorld.lastSavedAt = Date.now();
     saveAllPlayersIndividualDataFiles(targetWorld, DATA_DIR);
-    // Con Configuración HTTPS activa, omitimos recentCombatFX volátil al serializar a disco para reducir tamaño y micro-pausas del event loop
-    const snapshotForDisk =
-      targetWorld.httpsConfig?.enabled && targetWorld.httpsConfig.deferDiskFlushDuringCombat
-        ? { ...targetWorld, recentCombatFX: [] }
-        : targetWorld;
+    // Nunca serializar recentCombatFX volátil a disco: reduce drásticamente el tamaño de escritura y elimina pausas en combate
+    const snapshotForDisk = { ...targetWorld, recentCombatFX: [] };
     const encryptedEnvelope = serializeAndEncryptWorldState(snapshotForDisk, DATA_DIR);
     const plainMirror = JSON.stringify(snapshotForDisk);
     await fs.promises.writeFile(STATE_FILE, encryptedEnvelope, 'utf-8');
@@ -1785,20 +1786,24 @@ async function flushWorldToDiskAsync(targetWorld: GalaxyWorldState): Promise<voi
 }
 
 /**
- * Marca el estado como modificado y ejecuta un respaldo rápido (350ms) en segundo plano para que ninguna nave ni cambio se pierda.
+ * Marca el estado como modificado y ejecuta un respaldo inteligente en segundo plano sin pausar combates en tiempo real.
  */
 function saveWorldToDisk(targetWorld: GalaxyWorldState): void {
   worldDirty = true;
   targetWorld.lastSavedAt = Date.now();
   if (pendingAsyncFlushTimer) return;
   const httpsTuning = computeHttpsNginxRuntimeTuning(targetWorld.httpsConfig);
+  const inActiveCombat =
+    Array.isArray(targetWorld.recentCombatFX) && targetWorld.recentCombatFX.length > 0;
   const flushDelayMs = httpsTuning.active
     ? httpsTuning.diskFlushDelayMs
+    : inActiveCombat
+    ? 3200
     : targetWorld.websocket2Enabled ||
       targetWorld.websocket3Enabled ||
       targetWorld.arregloDisparosEnabled
     ? 1800
-    : 350;
+    : 1200;
   pendingAsyncFlushTimer = setTimeout(() => {
     pendingAsyncFlushTimer = null;
     void flushWorldToDiskAsync(targetWorld);
@@ -8917,11 +8922,12 @@ async function startServer() {
     ) {
       httpsNginxProxyDetected = true;
     }
-    if (
-      world.httpsConfig?.enabled &&
-      world.httpsConfig.nginxAntiBufferingEnabled &&
-      req.path.startsWith('/api/')
-    ) {
+    const shouldDisableProxyBuffering =
+      req.path.startsWith('/api/') &&
+      ((world.httpsConfig?.enabled && world.httpsConfig.nginxAntiBufferingEnabled) ||
+        httpsDetectedProtocol === 'https' ||
+        httpsNginxProxyDetected);
+    if (shouldDisableProxyBuffering) {
       res.setHeader('X-Accel-Buffering', 'no');
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       res.setHeader('Pragma', 'no-cache');
@@ -8933,9 +8939,10 @@ async function startServer() {
   const server = http.createServer(app);
   function applyHttpsServerTimeouts() {
     const tuning = computeHttpsNginxRuntimeTuning(world.httpsConfig);
-    server.keepAliveTimeout = tuning.httpKeepAliveTimeoutMs;
-    server.headersTimeout = tuning.httpHeadersTimeoutMs;
-    server.requestTimeout = tuning.active ? 0 : 300_000;
+    // Mantener siempre keepAliveTimeout >= 65s para evitar cortes TCP prematuros con Nginx/Cloudflare sobre HTTPS
+    server.keepAliveTimeout = Math.max(65_000, tuning.httpKeepAliveTimeoutMs);
+    server.headersTimeout = Math.max(66_000, tuning.httpHeadersTimeoutMs);
+    server.requestTimeout = tuning.active || httpsDetectedProtocol === 'https' ? 0 : 300_000;
   }
   applyHttpsServerTimeouts();
 
@@ -8949,10 +8956,21 @@ async function startServer() {
     perMessageDeflate: false,
     maxPayload: 15 * 1024 * 1024,
   });
+  // Emitir X-Accel-Buffering: no en el propio handshake 101 de WebSocket para desactivar el buffering del proxy Nginx inmediatamente sobre HTTPS
+  wss.on('headers', (headers) => {
+    headers.push('X-Accel-Buffering: no');
+    headers.push('Cache-Control: no-store, no-transform');
+  });
 
   const clients = new Map<
     WebSocket,
-    { playerId: string | null; zoneId: number; isAlive: boolean; needsFullSync?: boolean }
+    {
+      playerId: string | null;
+      zoneId: number;
+      isAlive: boolean;
+      needsFullSync?: boolean;
+      flow: ClientRealtimeSyncFlowState;
+    }
   >();
   const sseClients = new Map<express.Response, { playerId: string | null; zoneId: number }>();
 
@@ -9494,10 +9512,10 @@ async function startServer() {
       });
     }
 
-    // Evaluar canales de interfaz secundarios cada 6 ticks (~5 Hz) o inmediatamente tras acciones de jugador
-    // para mantener los ticks rápidos de movimiento y combate a 30 Hz completamente ligeros y fluidos
+    // Evaluar canales de interfaz secundarios cada 30 ticks (~1 Hz) o inmediatamente tras acciones de jugador
+    // para evitar inundar HTTPS/Nginx con 300 registros de historial en medio de combates intensos
     const checkSlowUiChannels =
-      !commitDeduplication || forceImmediateMeta || world.tickCount % 6 === 0;
+      !commitDeduplication || forceImmediateMeta || world.tickCount % 30 === 0;
 
     let includeHistory = false;
     let zoneAttackHistory: typeof world.attackHistory = [];
@@ -9510,9 +9528,9 @@ async function startServer() {
     let zoneMarketHistory: typeof world.marketHistory = [];
 
     if (checkSlowUiChannels) {
-      zoneAttackHistory = (world.attackHistory || []).filter(
-        (h) => zonePlayerIds.has(h.attackerId) || zonePlayerIds.has(h.defenderId)
-      );
+      zoneAttackHistory = (world.attackHistory || [])
+        .filter((h) => zonePlayerIds.has(h.attackerId) || zonePlayerIds.has(h.defenderId))
+        .slice(0, 60);
       const curHistorySig = getAttackHistoryBroadcastSignature(zoneAttackHistory);
       includeHistory =
         !commitDeduplication || curHistorySig !== lastBroadcastHistorySigByZone.get(z);
@@ -9658,8 +9676,22 @@ async function startServer() {
     };
   }
 
+  let lastImmediateBroadcastAtMs = 0;
+  let pendingImmediateBroadcast = false;
+
   function broadcastStateSnapshot(immediateActionSync = false) {
     const now = Date.now();
+    // Coalescer ráfagas de broadcastStateSnapshot(true) (<25ms) para que múltiples clics simultáneos
+    // no serialicen el mundo entero 10 veces seguidas sobre HTTPS/Nginx
+    if (immediateActionSync && now - lastImmediateBroadcastAtMs < 25) {
+      pendingImmediateBroadcast = true;
+      return;
+    }
+    if (immediateActionSync) {
+      lastImmediateBroadcastAtMs = now;
+      pendingImmediateBroadcast = false;
+    }
+
     // Si el conteo regresivo estaba activo y el tiempo terminó, deshabilitarlo automáticamente
     if (world.accessCountdown?.enabled) {
       const countdownSt = getAccessCountdownStatus(world.accessCountdown, now);
@@ -9719,7 +9751,9 @@ async function startServer() {
     }
 
     const httpsTuning = computeHttpsNginxRuntimeTuning(world.httpsConfig);
-    const fullSyncInterval = httpsTuning.fullSyncIntervalTicks; // 300 (~10s) estándar; con Configuración HTTPS activo espacia snapshots completos (ej. 45s) para evitar picos TLS/Nginx
+    // Espaciar snapshots completos gigantes al menos cada 30s (45s con Configuración HTTPS activo);
+    // los clientes que necesiten resync instantáneo lo reciben bajo demanda vía ws:ack / ws:request_sync.
+    const fullSyncInterval = Math.max(900, httpsTuning.fullSyncIntervalTicks);
     const isPeriodicFull =
       !immediateActionSync && world.tickCount > 0 && world.tickCount % fullSyncInterval === 0;
     if (isPeriodicFull) {
@@ -9731,6 +9765,7 @@ async function startServer() {
     }
 
     const payloadByZone = new Map<number, string>();
+    const payloadBytesByZone = new Map<number, number>();
     const fullPayloadByZone = new Map<number, string>();
     const getFullZonePayload = (z: number): string => {
       let cached = fullPayloadByZone.get(z);
@@ -9747,41 +9782,62 @@ async function startServer() {
 
     for (const z of activeZones) {
       if (isPeriodicFull) {
-        payloadByZone.set(z, getFullZonePayload(z));
+        const fullStr = getFullZonePayload(z);
+        payloadByZone.set(z, fullStr);
+        payloadBytesByZone.set(z, Buffer.byteLength(fullStr, 'utf8'));
       } else {
-        payloadByZone.set(
-          z,
-          JSON.stringify({
-            type: 'world:delta',
-            serverTime: now,
-            immediateUiSync: immediateActionSync,
-            delta: buildDeltaObject(z, true, immediateActionSync),
-          })
-        );
+        const deltaStr = JSON.stringify({
+          type: 'world:delta',
+          serverTime: now,
+          immediateUiSync: immediateActionSync,
+          delta: buildDeltaObject(z, true, immediateActionSync),
+        });
+        payloadByZone.set(z, deltaStr);
+        payloadBytesByZone.set(z, Buffer.byteLength(deltaStr, 'utf8'));
       }
     }
 
-    const wsBackpressureLimit = httpsTuning.wsBackpressureBytes;
-    const wsRecoveryLimit = httpsTuning.wsRecoveryBytes;
+    // Control de flujo extremo-a-extremo (ws:ack + bufferedAmount):
+    // Impide que proxies HTTPS/Nginx acumulen megabytes de frames antiguos en buffer local,
+    // manteniendo a todas las PCs sincronizadas exactamente al tiempo real del servidor.
+    const wsBackpressureLimit = httpsTuning.active
+      ? httpsTuning.wsBackpressureBytes
+      : 192 * 1024;
+    const wsRecoveryLimit = httpsTuning.active
+      ? httpsTuning.wsRecoveryBytes
+      : 64 * 1024;
     for (const [ws, info] of clients.entries()) {
       if (ws.readyState !== WebSocket.OPEN) continue;
-      if (ws.bufferedAmount >= wsBackpressureLimit) {
-        info.needsFullSync = true;
-        if (httpsTuning.active) {
-          httpsWsBackpressureDropsCount++;
-        }
-        continue;
-      }
-      if (info.needsFullSync && ws.bufferedAmount < wsRecoveryLimit) {
-        info.needsFullSync = false;
-        ws.send(getFullZonePayload(info.zoneId));
-        continue;
-      }
       const zPayload = payloadByZone.get(info.zoneId);
-      if (zPayload) {
-        ws.send(zPayload);
-        serverWsPacketsDispatchedWindow++;
+      if (!zPayload) continue;
+      const zBytes = payloadBytesByZone.get(info.zoneId) ?? zPayload.length;
+      if (info.needsFullSync) {
+        info.flow.needsLiveResync = true;
+        info.needsFullSync = false;
       }
+      const dispatch = evaluateClientRealtimeDispatch({
+        flow: info.flow,
+        currentTick: world.tickCount,
+        payloadBytes: zBytes,
+        wsBufferedAmount: ws.bufferedAmount,
+        wsBackpressureLimit,
+        wsRecoveryLimit,
+        nowMs: now,
+      });
+      info.flow = dispatch.nextFlow;
+      if (dispatch.decision === 'skip_congested') {
+        httpsWsBackpressureDropsCount++;
+        continue;
+      }
+      if (dispatch.decision === 'send_full_resync') {
+        const fullPayload = getFullZonePayload(info.zoneId);
+        info.flow.unackedBytes = Buffer.byteLength(fullPayload, 'utf8');
+        ws.send(fullPayload);
+        serverWsPacketsDispatchedWindow++;
+        continue;
+      }
+      ws.send(zPayload);
+      serverWsPacketsDispatchedWindow++;
     }
 
     const windowElapsedMs = now - serverWsWindowStartedAt;
@@ -9974,19 +10030,29 @@ async function startServer() {
     } catch {
       initialZoneId = 1;
     }
-    clients.set(ws, { playerId: initialPlayerId, zoneId: initialZoneId, isAlive: true });
+    const connNow = Date.now();
+    const initialFlow = createClientRealtimeSyncFlowState(connNow);
+    clients.set(ws, {
+      playerId: initialPlayerId,
+      zoneId: initialZoneId,
+      isAlive: true,
+      flow: initialFlow,
+    });
     if (initialPlayerId && world.players[initialPlayerId]) {
       world.players[initialPlayerId].isOnline = true;
-      world.players[initialPlayerId].lastSeenAt = Date.now();
+      world.players[initialPlayerId].lastSeenAt = connNow;
     }
     if (ws.readyState === WebSocket.OPEN) {
-      ws.send(
-        JSON.stringify({
-          type: 'world:tick',
-          serverTime: Date.now(),
-          world: buildFullWorldObject(initialZoneId, initialPlayerId),
-        })
-      );
+      const initPayload = JSON.stringify({
+        type: 'world:tick',
+        serverTime: Date.now(),
+        world: buildFullWorldObject(initialZoneId, initialPlayerId),
+      });
+      initialFlow.lastSentTick = world.tickCount;
+      initialFlow.lastSentAtMs = connNow;
+      initialFlow.unackedFrames = 1;
+      initialFlow.unackedBytes = Buffer.byteLength(initPayload, 'utf8');
+      ws.send(initPayload);
     }
 
     ws.on('pong', () => {
@@ -10008,6 +10074,36 @@ async function startServer() {
         }
         const msg = JSON.parse(String(raw));
         serverWsPacketsReceivedWindow++;
+        if (msg.type === 'ws:ack') {
+          if (curInfo) {
+            const ackNow = Date.now();
+            const ackTick = Number(msg.tick) || 0;
+            curInfo.flow = recordClientRealtimeAck(curInfo.flow, ackTick, ackNow);
+            // Si el cliente estuvo retenido por congestión HTTPS/Nginx y ya drenó su buffer,
+            // enviamos al instante un snapshot actualizado al tick real actual para sincronizarlo de inmediato
+            if (
+              curInfo.flow.needsLiveResync &&
+              curInfo.flow.unackedFrames <= 1 &&
+              ws.readyState === WebSocket.OPEN &&
+              ws.bufferedAmount < 64 * 1024
+            ) {
+              const catchupPayload = JSON.stringify({
+                type: 'world:tick',
+                serverTime: ackNow,
+                world: buildFullWorldObject(curInfo.zoneId, curInfo.playerId),
+              });
+              curInfo.flow.needsLiveResync = false;
+              curInfo.flow.unackedFrames = 1;
+              curInfo.flow.unackedBytes = Buffer.byteLength(catchupPayload, 'utf8');
+              curInfo.flow.lastSentTick = world.tickCount;
+              curInfo.flow.lastSentAtMs = ackNow;
+              curInfo.flow.lastResyncSentAtMs = ackNow;
+              ws.send(catchupPayload);
+              serverWsPacketsDispatchedWindow++;
+            }
+          }
+          return;
+        }
         if (msg.type === 'ws:perf_telemetry' && msg.metrics && typeof msg.metrics === 'object') {
           latestClientReportedMetrics = normalizePerformanceDiagnosticMetrics(
             msg.metrics as Partial<AdminPerformanceDiagnosticMetrics>,
@@ -10016,16 +10112,21 @@ async function startServer() {
           return;
         }
         if (msg.type === 'ws:ping') {
+          const pingNow = Date.now();
+          if (curInfo && typeof msg.lastTick === 'number' && msg.lastTick > 0) {
+            curInfo.flow = recordClientRealtimeAck(curInfo.flow, msg.lastTick, pingNow);
+          }
           if (curInfo?.playerId && world.players[curInfo.playerId]) {
             world.players[curInfo.playerId].isOnline = true;
-            world.players[curInfo.playerId].lastSeenAt = Date.now();
+            world.players[curInfo.playerId].lastSeenAt = pingNow;
           }
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(
               JSON.stringify({
                 type: 'ws:pong',
                 clientTime: msg.clientTime || 0,
-                serverTime: Date.now(),
+                serverTime: pingNow,
+                serverTick: world.tickCount,
                 zoneId: curInfo?.zoneId ?? 1,
               })
             );
@@ -10033,6 +10134,7 @@ async function startServer() {
           return;
         }
         if (msg.type === 'ws:request_sync') {
+          const syncNow = Date.now();
           const z = resolveClientZoneId(
             curInfo?.playerId ?? null,
             msg.zoneId ?? curInfo?.zoneId ?? 1
@@ -10040,15 +10142,23 @@ async function startServer() {
           if (curInfo) {
             curInfo.zoneId = z;
             curInfo.needsFullSync = false;
+            curInfo.flow.needsLiveResync = false;
+            curInfo.flow.unackedFrames = 1;
+            curInfo.flow.lastSentTick = world.tickCount;
+            curInfo.flow.lastSentAtMs = syncNow;
+            curInfo.flow.lastResyncSentAtMs = syncNow;
+            curInfo.flow.lastAckAtMs = syncNow;
           }
           if (ws.readyState === WebSocket.OPEN) {
-            ws.send(
-              JSON.stringify({
-                type: 'world:tick',
-                serverTime: Date.now(),
-                world: buildFullWorldObject(z, curInfo?.playerId),
-              })
-            );
+            const syncPayload = JSON.stringify({
+              type: 'world:tick',
+              serverTime: syncNow,
+              world: buildFullWorldObject(z, curInfo?.playerId),
+            });
+            if (curInfo) {
+              curInfo.flow.unackedBytes = Buffer.byteLength(syncPayload, 'utf8');
+            }
+            ws.send(syncPayload);
           }
           return;
         }
@@ -10098,26 +10208,38 @@ async function startServer() {
           return;
         }
         if (msg.type === 'auth:bind') {
+          const bindNow = Date.now();
           const boundPlayerId = typeof msg.playerId === 'string' && msg.playerId ? msg.playerId : null;
           const prevInfo = clients.get(ws);
           const resolvedZone = resolveClientZoneId(boundPlayerId, msg.zoneId ?? prevInfo?.zoneId ?? 1);
           const zoneChanged = !prevInfo || prevInfo.zoneId !== resolvedZone || prevInfo.playerId !== boundPlayerId;
-          clients.set(ws, { playerId: boundPlayerId, zoneId: resolvedZone, isAlive: true });
+          const nextFlow = zoneChanged
+            ? createClientRealtimeSyncFlowState(bindNow)
+            : prevInfo.flow;
+          clients.set(ws, {
+            playerId: boundPlayerId,
+            zoneId: resolvedZone,
+            isAlive: true,
+            flow: nextFlow,
+          });
           if (boundPlayerId) {
             const p = world.players[boundPlayerId];
             if (p) {
               p.isOnline = true;
-              p.lastSeenAt = Date.now();
+              p.lastSeenAt = bindNow;
             }
           }
           if (zoneChanged && ws.readyState === WebSocket.OPEN) {
-            ws.send(
-              JSON.stringify({
-                type: 'world:tick',
-                serverTime: Date.now(),
-                world: buildFullWorldObject(resolvedZone, boundPlayerId),
-              })
-            );
+            const bindPayload = JSON.stringify({
+              type: 'world:tick',
+              serverTime: bindNow,
+              world: buildFullWorldObject(resolvedZone, boundPlayerId),
+            });
+            nextFlow.lastSentTick = world.tickCount;
+            nextFlow.lastSentAtMs = bindNow;
+            nextFlow.unackedFrames = 1;
+            nextFlow.unackedBytes = Buffer.byteLength(bindPayload, 'utf8');
+            ws.send(bindPayload);
           }
         }
       } catch {
@@ -18978,14 +19100,20 @@ async function startServer() {
     });
   });
 
-  // High-fluidity real-time simulation loop (30 ticks/s = 33ms interval via WebSocket deltas; client renders smoothly at 60/45/30 FPS)
+  // Simulación autoritativa a 30 Hz (33ms) + transmisión de red desacoplada a 15 Hz (66ms)
+  // con entrega inmediata de acciones (coalescidas) para evitar saturar proxies HTTPS/Nginx en combate
   let lastSimulationStepAt = Date.now();
   setInterval(() => {
     const nowSim = Date.now();
     const elapsedSec = Math.min(0.1, Math.max(0.008, (nowSim - lastSimulationStepAt) / 1000));
     lastSimulationStepAt = nowSim;
     simulateWorldTick(elapsedSec);
-    broadcastStateSnapshot(false);
+    if (pendingImmediateBroadcast) {
+      pendingImmediateBroadcast = false;
+      broadcastStateSnapshot(true);
+    } else if (world.tickCount % 2 === 0) {
+      broadcastStateSnapshot(false);
+    }
     if (world.tickCount % 105 === 0) {
       worldDirty = true;
     }
@@ -18995,12 +19123,13 @@ async function startServer() {
   setInterval(() => {
     if (!worldDirty) return;
     const flushTuning = computeHttpsNginxRuntimeTuning(world.httpsConfig);
-    if (
-      flushTuning.active &&
-      world.httpsConfig?.deferDiskFlushDuringCombat &&
-      world.recentCombatFX.length > 0 &&
-      Date.now() - lastSuccessfulDiskFlushAt < flushTuning.diskFlushMaxDeferMs
-    ) {
+    const nowFlush = Date.now();
+    const inActiveCombat = world.recentCombatFX.length > 0;
+    const maxDeferMs =
+      flushTuning.active && world.httpsConfig?.deferDiskFlushDuringCombat
+        ? flushTuning.diskFlushMaxDeferMs
+        : 12_000;
+    if (inActiveCombat && nowFlush - lastSuccessfulDiskFlushAt < maxDeferMs) {
       deferredDiskFlushesCount++;
       return;
     }

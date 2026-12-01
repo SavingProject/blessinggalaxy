@@ -10954,6 +10954,7 @@ export function evaluateCoordinatedWorldUpdate(params: {
   activeZoneId?: number;
   nowMs?: number;
   forceAcceptZoneSwitch?: boolean;
+  isAuthoritativeFullSnapshot?: boolean;
 }): {
   accepted: boolean;
   reason?: string;
@@ -10997,7 +10998,13 @@ export function evaluateCoordinatedWorldUpdate(params: {
       : nowMs;
 
   const isZoneChange = incomingZone !== cur.lastZoneId;
-  if (!isZoneChange && cur.lastTickCount > 0 && inTick > 0) {
+  const isAuthoritativeServerResetSnapshot =
+    Boolean(params.isAuthoritativeFullSnapshot) &&
+    params.source === 'ws' &&
+    cur.lastServerTime > 0 &&
+    inTime > cur.lastServerTime + 1500;
+
+  if (!isZoneChange && !isAuthoritativeServerResetSnapshot && cur.lastTickCount > 0 && inTick > 0) {
     if (inTick < cur.lastTickCount) {
       return {
         accepted: false,
@@ -11020,8 +11027,14 @@ export function evaluateCoordinatedWorldUpdate(params: {
   }
 
   const nextCoordinator: WorldStateSyncCoordinator = {
-    lastTickCount: isZoneChange ? inTick : Math.max(cur.lastTickCount, inTick),
-    lastServerTime: isZoneChange ? inTime : Math.max(cur.lastServerTime, inTime),
+    lastTickCount:
+      isZoneChange || isAuthoritativeServerResetSnapshot
+        ? inTick
+        : Math.max(cur.lastTickCount, inTick),
+    lastServerTime:
+      isZoneChange || isAuthoritativeServerResetSnapshot
+        ? inTime
+        : Math.max(cur.lastServerTime, inTime),
     lastZoneId: incomingZone,
     wsConnected: params.source === 'ws' ? true : cur.wsConnected,
     lastWsPacketAtMs: params.source === 'ws' ? nowMs : cur.lastWsPacketAtMs,
@@ -17061,6 +17074,234 @@ server {
     }
 }`;
 }
+
+/**
+ * Control de flujo extremo-a-extremo anti-bufferbloat sobre proxies inversos HTTPS/Nginx/Cloudflare:
+ * Evita que Node.js llene el buffer local de Nginx con cientos de frames antiguos cuando una PC tiene
+ * congestión TLS/red, garantizando que todos los jugadores permanezcan sincronizados al mismo tick real
+ * (nunca con minutos de retraso) y salten inmediatamente al estado actual en cuanto la conexión drena.
+ */
+export const REALTIME_MAX_UNACKED_FRAMES = 6;
+export const REALTIME_MAX_UNACKED_BYTES = 220 * 1024;
+export const REALTIME_ACK_STALL_TIMEOUT_MS = 1200;
+export const REALTIME_RESYNC_PROBE_COOLDOWN_MS = 1600;
+export const REALTIME_CLIENT_STALE_FRAME_LAG_MS = 1600;
+
+export interface ClientRealtimeSyncFlowState {
+  lastSentTick: number;
+  lastAckTick: number;
+  lastSentAtMs: number;
+  lastAckAtMs: number;
+  unackedFrames: number;
+  unackedBytes: number;
+  needsLiveResync: boolean;
+  lastResyncSentAtMs: number;
+  totalSkippedForBackpressure: number;
+}
+
+export function createClientRealtimeSyncFlowState(nowMs = Date.now()): ClientRealtimeSyncFlowState {
+  return {
+    lastSentTick: 0,
+    lastAckTick: 0,
+    lastSentAtMs: 0,
+    lastAckAtMs: nowMs,
+    unackedFrames: 0,
+    unackedBytes: 0,
+    needsLiveResync: false,
+    lastResyncSentAtMs: nowMs,
+    totalSkippedForBackpressure: 0,
+  };
+}
+
+export function recordClientRealtimeAck(
+  flow: ClientRealtimeSyncFlowState,
+  ackTick: number,
+  nowMs = Date.now()
+): ClientRealtimeSyncFlowState {
+  const cleanAckTick = Number.isFinite(ackTick) ? Math.max(0, Math.floor(ackTick)) : 0;
+  const nextAckTick = Math.max(flow.lastAckTick, cleanAckTick);
+  if (flow.lastSentTick <= 0 || nextAckTick >= flow.lastSentTick) {
+    return {
+      ...flow,
+      lastAckTick: nextAckTick,
+      lastAckAtMs: nowMs,
+      unackedFrames: 0,
+      unackedBytes: 0,
+    };
+  }
+  const tickGap = Math.max(1, flow.lastSentTick - nextAckTick);
+  const estimatedRemainingFrames = Math.min(flow.unackedFrames, Math.max(1, Math.ceil(tickGap / 2)));
+  const ratio = flow.unackedFrames > 0 ? estimatedRemainingFrames / flow.unackedFrames : 0;
+  return {
+    ...flow,
+    lastAckTick: nextAckTick,
+    lastAckAtMs: nowMs,
+    unackedFrames: estimatedRemainingFrames,
+    unackedBytes: Math.round(flow.unackedBytes * ratio),
+  };
+}
+
+export type ClientRealtimeDispatchDecision = 'send_delta' | 'send_full_resync' | 'skip_congested';
+
+export function evaluateClientRealtimeDispatch(params: {
+  flow: ClientRealtimeSyncFlowState;
+  currentTick: number;
+  payloadBytes: number;
+  wsBufferedAmount: number;
+  wsBackpressureLimit: number;
+  wsRecoveryLimit: number;
+  nowMs?: number;
+}): {
+  decision: ClientRealtimeDispatchDecision;
+  nextFlow: ClientRealtimeSyncFlowState;
+} {
+  const nowMs = params.nowMs ?? Date.now();
+  const cur = params.flow;
+  const bytes = Math.max(0, Math.round(params.payloadBytes));
+
+  if (params.wsBufferedAmount >= params.wsBackpressureLimit) {
+    return {
+      decision: 'skip_congested',
+      nextFlow: {
+        ...cur,
+        needsLiveResync: true,
+        totalSkippedForBackpressure: cur.totalSkippedForBackpressure + 1,
+      },
+    };
+  }
+
+  const refActivityMs = Math.max(cur.lastAckAtMs, cur.lastResyncSentAtMs);
+  const isAckStalled =
+    cur.unackedFrames >= 2 &&
+    cur.lastSentAtMs > 0 &&
+    nowMs - refActivityMs >= REALTIME_ACK_STALL_TIMEOUT_MS;
+  const isWindowFull =
+    cur.unackedFrames >= REALTIME_MAX_UNACKED_FRAMES ||
+    cur.unackedBytes >= REALTIME_MAX_UNACKED_BYTES ||
+    isAckStalled;
+
+  if (cur.needsLiveResync) {
+    const canProbeResync =
+      params.wsBufferedAmount < params.wsRecoveryLimit &&
+      (!isWindowFull || nowMs - cur.lastResyncSentAtMs >= REALTIME_RESYNC_PROBE_COOLDOWN_MS);
+    if (canProbeResync) {
+      return {
+        decision: 'send_full_resync',
+        nextFlow: {
+          ...cur,
+          needsLiveResync: false,
+          unackedFrames: 1,
+          unackedBytes: bytes,
+          lastSentTick: params.currentTick,
+          lastSentAtMs: nowMs,
+          lastResyncSentAtMs: nowMs,
+        },
+      };
+    }
+    return {
+      decision: 'skip_congested',
+      nextFlow: {
+        ...cur,
+        totalSkippedForBackpressure: cur.totalSkippedForBackpressure + 1,
+      },
+    };
+  }
+
+  if (isWindowFull) {
+    return {
+      decision: 'skip_congested',
+      nextFlow: {
+        ...cur,
+        needsLiveResync: true,
+        totalSkippedForBackpressure: cur.totalSkippedForBackpressure + 1,
+      },
+    };
+  }
+
+  return {
+    decision: 'send_delta',
+    nextFlow: {
+      ...cur,
+      unackedFrames: cur.unackedFrames + 1,
+      unackedBytes: cur.unackedBytes + bytes,
+      lastSentTick: params.currentTick,
+      lastSentAtMs: nowMs,
+    },
+  };
+}
+
+export interface ClientClockDriftState {
+  offsetMs: number;
+  rttMs: number;
+  calibrated: boolean;
+  lastCalibratedAtMs: number;
+}
+
+export function createClientClockDriftState(): ClientClockDriftState {
+  return {
+    offsetMs: 0,
+    rttMs: 40,
+    calibrated: false,
+    lastCalibratedAtMs: 0,
+  };
+}
+
+export function updateClientClockOffsetFromPong(
+  state: ClientClockDriftState,
+  clientSendMs: number,
+  serverTimeMs: number,
+  clientRecvMs = Date.now()
+): ClientClockDriftState {
+  if (
+    !Number.isFinite(clientSendMs) ||
+    clientSendMs <= 0 ||
+    !Number.isFinite(serverTimeMs) ||
+    serverTimeMs <= 0
+  ) {
+    return state;
+  }
+  const rtt = Math.max(1, Math.min(10_000, clientRecvMs - clientSendMs));
+  const midpointClientMs = clientSendMs + rtt / 2;
+  const sampleOffset = serverTimeMs - midpointClientMs;
+  const nextOffset =
+    !state.calibrated || Math.abs(sampleOffset - state.offsetMs) > 4000
+      ? sampleOffset
+      : state.offsetMs * 0.75 + sampleOffset * 0.25;
+  const nextRtt = !state.calibrated ? rtt : state.rttMs * 0.7 + rtt * 0.3;
+  return {
+    offsetMs: Math.round(nextOffset),
+    rttMs: Math.round(nextRtt),
+    calibrated: true,
+    lastCalibratedAtMs: clientRecvMs,
+  };
+}
+
+export function evaluateIncomingFrameRealTimeLag(
+  state: ClientClockDriftState,
+  incomingServerTimeMs: number | undefined,
+  clientNowMs = Date.now()
+): {
+  lagMs: number;
+  isStale: boolean;
+  dropStaleCombatFx: boolean;
+} {
+  if (
+    !state.calibrated ||
+    typeof incomingServerTimeMs !== 'number' ||
+    !Number.isFinite(incomingServerTimeMs) ||
+    incomingServerTimeMs <= 0
+  ) {
+    return { lagMs: 0, isStale: false, dropStaleCombatFx: false };
+  }
+  const estimatedServerNow = clientNowMs + state.offsetMs;
+  const lagMs = Math.max(0, Math.round(estimatedServerNow - incomingServerTimeMs));
+  return {
+    lagMs,
+    isStale: lagMs >= REALTIME_CLIENT_STALE_FRAME_LAG_MS,
+    dropStaleCombatFx: lagMs >= 2200,
+  };
+}
+
 
 
 
