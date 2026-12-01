@@ -170,6 +170,7 @@ export interface ActiveBaseSuperWeaponInstance {
   atomicPlasmaProjectileSpeed?: number;
   atomicPlasmaImpactAt?: number | null;
   atomicPlasmaDomeRadius?: number;
+  atomicPlasmaMaxDomeRadius?: number;
   atomicPlasmaDomeSpeed?: number;
   atomicPlasmaFadeStartedAt?: number | null;
   atomicPlasmaFadeEndsAt?: number | null;

@@ -113,12 +113,16 @@ import {
   type WarModeBattleRoom,
   type JoinableWarModeBattleOffer,
   WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM,
+  WAR_MODE_TITANUS_ACTIVE_MAX_ZOOM,
   normalizeAdminWarModeConfig,
   setGlobalAdminWarModeConfig,
   findPlayerActiveWarModeBattleRoom,
   findJoinableWarModeBattlesForClanAlly,
   getEffectivePlayerMaxZoom,
   getEffectivePlayerMinZoom,
+  clampPointToPlayerHomeBasePerimeter,
+  getEffectiveAtomicPlasmaMaxDomeRadius,
+  shouldEnforceWarModeOutsideBattleShipPerimeter,
 } from './game/rules';
 import { getSharedWebsocket3Coordinator } from './game/websocket3Workers';
 import {
@@ -184,6 +188,8 @@ export default function App() {
   const [selectedDefenseId, setSelectedDefenseId] = useState<string | null>(null);
   const [isAtomicPlasmaAiming, setIsAtomicPlasmaAiming] = useState<boolean>(false);
   const [zoomReadout, setZoomReadout] = useState<number>(DEFAULT_ZOOM);
+  const [dismissedBlessShipId, setDismissedBlessShipId] = useState<string | null>(null);
+  const [dismissedBless2CourierId, setDismissedBless2CourierId] = useState<string | null>(null);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [audioVolume, setAudioVolume] = useState<number>(150); // Por defecto en el máximo (+50% = 150%)
   const [countdownTickNowMs, setCountdownTickNowMs] = useState<number>(() => Date.now());
@@ -2834,7 +2840,16 @@ export default function App() {
 
   const triggerAttackMode = useCallback(() => {
     if (selectedShipIdsRef.current.length === 0) return;
-    if (worldRef.current?.warModeConfig?.enabled) {
+    const curW = worldRef.current;
+    const inBattleRoom = Boolean(
+      curW?.warModeConfig?.enabled &&
+        findPlayerActiveWarModeBattleRoom(currentPlayerIdRef.current, curW.activeBattleRooms)
+    );
+    const titanusActive = Boolean(
+      curW?.titanusState?.phase === 'active' &&
+        curW?.ships?.some((s) => s.isTitanus && s.energy > 0)
+    );
+    if (curW?.warModeConfig?.enabled && !inBattleRoom && !titanusActive) {
       setCommandMode(null);
       return;
     }
@@ -3091,7 +3106,19 @@ export default function App() {
           setActiveDockTab(null);
         }
       } else if (e.code === 'KeyF' && gameState === 'playing') {
-        if (selectedShipIdsRef.current.length > 0 && !worldRef.current?.warModeConfig?.enabled) {
+        const curW = worldRef.current;
+        const inBattleRoom = Boolean(
+          curW?.warModeConfig?.enabled &&
+            findPlayerActiveWarModeBattleRoom(currentPlayerIdRef.current, curW.activeBattleRooms)
+        );
+        const titanusActive = Boolean(
+          curW?.titanusState?.phase === 'active' &&
+            curW?.ships?.some((s) => s.isTitanus && s.energy > 0)
+        );
+        if (
+          selectedShipIdsRef.current.length > 0 &&
+          (!curW?.warModeConfig?.enabled || inBattleRoom || titanusActive)
+        ) {
           e.preventDefault();
           triggerAttackMode();
         }
@@ -3187,8 +3214,37 @@ export default function App() {
       setCommandMode(null);
       playSelectedFleetTurbineSound(ids);
 
+      const cur = worldRef.current;
+      let effX = worldX;
+      let effY = worldY;
+      if (cur?.warModeConfig?.enabled) {
+        const inBattle = findPlayerActiveWarModeBattleRoom(currentPlayerId, cur.activeBattleRooms);
+        const titanusActive = Boolean(
+          cur.titanusState?.phase === 'active' &&
+            cur.ships?.some((s) => s.isTitanus && s.energy > 0)
+        );
+        if (
+          myBase &&
+          shouldEnforceWarModeOutsideBattleShipPerimeter({
+            warModeConfig: cur.warModeConfig,
+            isPlayerInActiveBattle: Boolean(inBattle),
+            isTitanusActiveInZone: titanusActive,
+          })
+        ) {
+          const clamped = clampPointToPlayerHomeBasePerimeter({
+            x: effX,
+            y: effY,
+            baseX: myBase.x,
+            baseY: myBase.y,
+            maxRadiusU: normalizeAdminWarModeConfig(cur.warModeConfig)
+              .outsideBattleShipPerimeterRadiusU,
+          });
+          effX = clamped.x;
+          effY = clamped.y;
+        }
+      }
+
       if (modeToExecute === 'attack_move') {
-        const cur = worldRef.current;
         if (cur && ids.length > 0) {
           const curWarsMap: Record<string, string[]> = {};
           for (const [pid, p] of Object.entries(cur.players)) {
@@ -3199,8 +3255,8 @@ export default function App() {
             selectedShipIds: ids,
             playerId: currentPlayerId,
             order: modeToExecute,
-            targetX: Math.round(worldX),
-            targetY: Math.round(worldY),
+            targetX: Math.round(effX),
+            targetY: Math.round(effY),
             zoneId: cur.activeZoneId,
             bases: cur.bases,
             warsMap: curWarsMap,
@@ -3213,14 +3269,14 @@ export default function App() {
       if (modeToExecute === 'attack_move') {
         sendAction('fleet_order', {
           order: 'attack_move',
-          targetX: Math.round(worldX),
-          targetY: Math.round(worldY),
+          targetX: Math.round(effX),
+          targetY: Math.round(effY),
           ...(ids.length > 0 ? { shipIds: ids } : {}),
         });
       } else if (modeToExecute === 'galactic_jump') {
         sendAction('galactic_jump_fleet', {
-          targetX: Math.round(worldX),
-          targetY: Math.round(worldY),
+          targetX: Math.round(effX),
+          targetY: Math.round(effY),
           ...(ids.length > 0 ? { shipIds: ids } : {}),
         });
         soundEngine.playUpgradeChime();
@@ -3230,6 +3286,7 @@ export default function App() {
       commandMode,
       currentPlayerId,
       getActiveSelectedWarshipIds,
+      myBase,
       playSelectedFleetTurbineSound,
       sendAction,
     ]
@@ -3320,6 +3377,34 @@ export default function App() {
 
       // Optimistically update local ship state so selected ships in battle immediately break off toward the ordered point
       const cur = worldRef.current;
+      let effX = worldX;
+      let effY = worldY;
+      if (cur?.warModeConfig?.enabled) {
+        const inBattle = findPlayerActiveWarModeBattleRoom(currentPlayerId, cur.activeBattleRooms);
+        const titanusActive = Boolean(
+          cur.titanusState?.phase === 'active' &&
+            cur.ships?.some((s) => s.isTitanus && s.energy > 0)
+        );
+        if (
+          myBase &&
+          shouldEnforceWarModeOutsideBattleShipPerimeter({
+            warModeConfig: cur.warModeConfig,
+            isPlayerInActiveBattle: Boolean(inBattle),
+            isTitanusActiveInZone: titanusActive,
+          })
+        ) {
+          const clamped = clampPointToPlayerHomeBasePerimeter({
+            x: effX,
+            y: effY,
+            baseX: myBase.x,
+            baseY: myBase.y,
+            maxRadiusU: normalizeAdminWarModeConfig(cur.warModeConfig)
+              .outsideBattleShipPerimeterRadiusU,
+          });
+          effX = clamped.x;
+          effY = clamped.y;
+        }
+      }
       const curWarsMap: Record<string, string[]> = {};
       if (cur) {
         for (const [pid, p] of Object.entries(cur.players)) {
@@ -3333,8 +3418,8 @@ export default function App() {
           selectedShipIds: activeSelectedWarshipIds,
           playerId: currentPlayerId,
           order: 'move',
-          targetX: Math.round(worldX),
-          targetY: Math.round(worldY),
+          targetX: Math.round(effX),
+          targetY: Math.round(effY),
           zoneId: cur.activeZoneId,
           bases: cur.bases,
           warsMap: curWarsMap,
@@ -3352,8 +3437,8 @@ export default function App() {
       } else {
         sendAction('fleet_order', {
           order: 'move',
-          targetX: Math.round(worldX),
-          targetY: Math.round(worldY),
+          targetX: Math.round(effX),
+          targetY: Math.round(effY),
           shipIds: activeSelectedWarshipIds,
         });
       }
@@ -3361,6 +3446,7 @@ export default function App() {
     [
       currentPlayerId,
       getActiveSelectedWarshipIds,
+      myBase,
       playSelectedFleetTurbineSound,
       sendAction,
     ]
@@ -3369,6 +3455,10 @@ export default function App() {
   const myActiveBattleRoom: WarModeBattleRoom | null = findPlayerActiveWarModeBattleRoom(
     currentPlayerId,
     world.activeBattleRooms
+  );
+  const isTitanusActiveNow: boolean = Boolean(
+    world.titanusState?.phase === 'active' &&
+      world.ships.some((s) => s.isTitanus && s.energy > 0)
   );
   const joinableClanBattles: JoinableWarModeBattleOffer[] = findJoinableWarModeBattlesForClanAlly({
     playerId: currentPlayerId,
@@ -3384,6 +3474,7 @@ export default function App() {
   const effectiveMaxZoom = getEffectivePlayerMaxZoom({
     warModeConfig: world.warModeConfig,
     isPlayerInActiveBattle: Boolean(myActiveBattleRoom),
+    isTitanusActive: isTitanusActiveNow,
     cameraX: cameraRef.current.targetX,
     cameraY: cameraRef.current.targetY,
     ownBaseX: myBase?.x ?? null,
@@ -3442,6 +3533,7 @@ export default function App() {
     const curMaxZ = getEffectivePlayerMaxZoom({
       warModeConfig: world.warModeConfig,
       isPlayerInActiveBattle: Boolean(myActiveBattleRoom),
+      isTitanusActive: isTitanusActiveNow,
       cameraX: cam.targetX,
       cameraY: cam.targetY,
       ownBaseX: myBase?.x ?? null,
@@ -3535,13 +3627,20 @@ export default function App() {
         );
         return;
       }
+      const inBattleNow = Boolean(
+        worldRef.current?.warModeConfig?.enabled &&
+          findPlayerActiveWarModeBattleRoom(
+            currentPlayerIdRef.current,
+            worldRef.current.activeBattleRooms
+          )
+      );
       const check = canBaseInteractWithBless({
         blessPhase: ship.blessPhase,
         blessX: ship.x,
         blessY: ship.y,
         baseX: myBase.x,
         baseY: myBase.y,
-        maxRange: BLESS_INTERACTION_RANGE,
+        maxRange: inBattleNow ? Math.max(BLESS_INTERACTION_RANGE, 100000) : BLESS_INTERACTION_RANGE,
       });
       if (!check.allowed) {
         showNotice(
@@ -3568,13 +3667,17 @@ export default function App() {
       showNotice('Necesitas una Base Estelar activa para intercambiar con Bless.', true);
       return;
     }
+    const inBattleNow = Boolean(
+      worldRef.current?.warModeConfig?.enabled &&
+        findPlayerActiveWarModeBattleRoom(currentPlayerId, worldRef.current.activeBattleRooms)
+    );
     const check = canBaseInteractWithBless({
       blessPhase: activeBless.blessPhase,
       blessX: activeBless.x,
       blessY: activeBless.y,
       baseX: myBase.x,
       baseY: myBase.y,
-      maxRange: BLESS_INTERACTION_RANGE,
+      maxRange: inBattleNow ? Math.max(BLESS_INTERACTION_RANGE, 100000) : BLESS_INTERACTION_RANGE,
     });
     if (!check.allowed) {
       showNotice(check.reason || 'Tu base está fuera del rango de 60,000 u de la parada de Bless.', true);
@@ -5651,6 +5754,7 @@ export default function App() {
                   const curMaxZ = getEffectivePlayerMaxZoom({
                     warModeConfig: world.warModeConfig,
                     isPlayerInActiveBattle: Boolean(myActiveBattleRoom),
+                    isTitanusActive: isTitanusActiveNow,
                     cameraX: cameraRef.current.targetX,
                     cameraY: cameraRef.current.targetY,
                     ownBaseX: myBase?.x ?? null,
@@ -5662,8 +5766,8 @@ export default function App() {
                 }}
                 className="px-2 py-1 rounded bg-slate-800/90 hover:bg-slate-700 border-b-2 border-slate-950 text-[11px] font-mono-num text-slate-200 whitespace-nowrap"
               >
-                {effectiveMaxZoom <= WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM
-                  ? `${WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM.toFixed(2)}x`
+                {effectiveMaxZoom < MAX_ZOOM - 0.01
+                  ? `${effectiveMaxZoom.toFixed(2)}x`
                   : t.closeZoomBtn}
               </button>
 
@@ -5680,11 +5784,135 @@ export default function App() {
                   {t.myBaseBtn}
                 </button>
               )}
+
+              {myActiveBattleRoom && (
+                <button
+                  type="button"
+                  data-testid="war-mode-withdraw-battle-btn"
+                  onClick={() =>
+                    sendAction('war_mode_leave_battle', { battleId: myActiveBattleRoom.id })
+                  }
+                  title={
+                    lang === 'en'
+                      ? 'Withdraw from the Battle Room (primary opponents require opponent approval and pay BLOCK; allies withdraw immediately paying BLOCK)'
+                      : 'Retirarse de la Sala de Batalla (los primeros contrincantes requieren visto bueno del rival y pagan BLOCK; aliados pagan BLOCK)'
+                  }
+                  className="px-2 py-1 rounded bg-gradient-to-b from-rose-500 to-rose-700 hover:from-rose-400 hover:to-rose-600 border-b-2 border-rose-950 text-white text-[11px] font-extrabold whitespace-nowrap shadow cursor-pointer"
+                >
+                  🏳 {lang === 'en' ? 'Withdraw' : 'Retirarse'}
+                </button>
+              )}
             </div>
           </div>
 
-          {/* VENTANITAS DE INFORMACIÓN A LA DERECHA ARRIBA (Modo Guerra Botón Rojo Parpadeante para Aliados de Clan, Nave de Recompensas "Bless 2", Nave de Intercambios "Bless" y Super Nave "Titanus") */}
+          {/* VENTANITAS DE INFORMACIÓN A LA DERECHA ARRIBA (Solicitud de Retiro de Batalla, Botón Rojo Parpadeante para Aliados de Clan, Nave de Recompensas "Bless 2", Nave de Intercambios "Bless" y Super Nave "Titanus") */}
           <div className="fixed right-3.5 top-16 z-25 flex flex-col items-end gap-2.5 pointer-events-none">
+            {myActiveBattleRoom?.pendingWithdrawRequest &&
+              (() => {
+                const req = myActiveBattleRoom.pendingWithdrawRequest;
+                const amApprover =
+                  currentPlayerId === req.targetApproverId ||
+                  myActiveBattleRoom.participants.some(
+                    (p) =>
+                      p.playerId === currentPlayerId &&
+                      p.side !== req.requesterSide &&
+                      p.isLeader
+                  );
+                const amRequester = currentPlayerId === req.requesterId;
+                if (!amApprover && !amRequester) return null;
+
+                return (
+                  <div
+                    data-testid="war-mode-withdraw-request-box"
+                    className="pointer-events-auto w-72 rounded-xl bg-[#1a0a10]/95 backdrop-blur-md border-2 border-amber-400/90 border-b-[4px] border-b-rose-700 shadow-[0_12px_32px_rgba(244,63,94,0.42)] px-3.5 py-2.5 text-[11px]"
+                  >
+                    <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-amber-400/30">
+                      <div className="flex items-center gap-1.5">
+                        <span className="inline-block w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping shrink-0" />
+                        <span className="font-black uppercase tracking-wide text-amber-300">
+                          {amApprover
+                            ? lang === 'en'
+                              ? '🏳 Withdrawal Request'
+                              : '🏳 Solicitud de Retiro'
+                            : lang === 'en'
+                            ? '⏳ Waiting for Approval'
+                            : '⏳ Esperando Visto Bueno'}
+                        </span>
+                      </div>
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/60 text-amber-200 font-black font-mono-num">
+                        {req.costBlocks.toLocaleString()} BLOCK
+                      </span>
+                    </div>
+
+                    {amApprover ? (
+                      <div className="mt-2 space-y-2">
+                        <p className="text-slate-100 leading-snug">
+                          {lang === 'en' ? (
+                            <>
+                              <strong className="text-amber-300">{req.requesterName}</strong> wants to withdraw from the battle paying{' '}
+                              <strong className="text-emerald-300">{req.costBlocks.toLocaleString()} BLOCK</strong> to your side (higher share to you). Battle continues while you decide.
+                            </>
+                          ) : (
+                            <>
+                              <strong className="text-amber-300">{req.requesterName}</strong> solicita retirarse de la batalla pagando{' '}
+                              <strong className="text-emerald-300">{req.costBlocks.toLocaleString()} BLOCK</strong> a tu bando (mayor parte para ti). La batalla no se detiene.
+                            </>
+                          )}
+                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            data-testid="war-mode-accept-withdraw-btn"
+                            onClick={() =>
+                              sendAction('war_mode_respond_withdraw_request', {
+                                battleId: myActiveBattleRoom.id,
+                                accept: true,
+                              })
+                            }
+                            className="flex-1 px-2.5 py-1.5 rounded-lg bg-gradient-to-b from-emerald-500 to-emerald-700 hover:from-emerald-400 hover:to-emerald-600 border-b-2 border-emerald-950 text-white font-extrabold text-[11px] cursor-pointer shadow"
+                          >
+                            {lang === 'en' ? '✓ Accept Withdraw' : '✓ Aceptar Retiro'}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="war-mode-reject-withdraw-btn"
+                            onClick={() =>
+                              sendAction('war_mode_respond_withdraw_request', {
+                                battleId: myActiveBattleRoom.id,
+                                accept: false,
+                              })
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold text-[11px] cursor-pointer"
+                          >
+                            {lang === 'en' ? 'Cancel' : 'Cancelar'}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-2 space-y-2">
+                        <p className="text-slate-200 leading-snug">
+                          {lang === 'en'
+                            ? `Waiting for ${req.targetApproverName} to approve your withdrawal (${req.costBlocks.toLocaleString()} BLOCK). The battle continues.`
+                            : `Esperando el visto bueno de ${req.targetApproverName} para retirarte (${req.costBlocks.toLocaleString()} BLOCK). La batalla continúa.`}
+                        </p>
+                        <button
+                          type="button"
+                          data-testid="war-mode-cancel-own-withdraw-btn"
+                          onClick={() =>
+                            sendAction('war_mode_respond_withdraw_request', {
+                              battleId: myActiveBattleRoom.id,
+                              accept: false,
+                            })
+                          }
+                          className="w-full px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold text-[10px] cursor-pointer"
+                        >
+                          {lang === 'en' ? 'Cancel Request' : 'Cancelar Solicitud'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             {world.warModeConfig?.enabled &&
               !myActiveBattleRoom &&
               joinableClanBattles.map((offer) => {
@@ -5731,7 +5959,7 @@ export default function App() {
               const myCourier = (bless2State.couriers || []).find(
                 (c) => c.winnerPlayerId === currentPlayerId && c.phase === 'outbound'
               );
-              if (!myCourier) return null;
+              if (!myCourier || dismissedBless2CourierId === myCourier.id) return null;
 
               const bless2Ship =
                 world.ships.find((s) => s.isBless2Carrier && s.energy > 0) || null;
@@ -5762,16 +5990,27 @@ export default function App() {
                   data-testid="bless2-reward-eta-window"
                   className="pointer-events-auto w-72 rounded-xl bg-[#061412]/92 backdrop-blur-md border-2 border-emerald-400/80 border-b-[4px] border-b-rose-600/85 shadow-[0_12px_32px_rgba(16,185,129,0.28)] px-3.5 py-2.5 text-[11px]"
                 >
-                  <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-emerald-500/30">
-                    <div className="flex items-center gap-1.5">
-                      <span className="inline-block w-2.5 h-2.5 rounded-full bg-gradient-to-r from-emerald-400 to-rose-500 animate-pulse" />
-                      <span className="font-black tracking-wide uppercase text-emerald-300">
+                  <div className="flex items-center justify-between gap-1.5 pb-1.5 border-b border-emerald-500/30">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="inline-block w-2.5 h-2.5 rounded-full bg-gradient-to-r from-emerald-400 to-rose-500 animate-pulse shrink-0" />
+                      <span className="font-black tracking-wide uppercase text-emerald-300 truncate">
                         🎁 Regalo {BLESS2_SHIP_NAME} en Camino
                       </span>
                     </div>
-                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 font-black font-mono-num">
-                      +{myCourier.rewardBlocks} BLOCK
-                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 font-black font-mono-num">
+                        +{myCourier.rewardBlocks} BLOCK
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="close-bless2-reward-window-btn"
+                        aria-label="Cerrar ventanita Bless 2"
+                        onClick={() => setDismissedBless2CourierId(myCourier.id)}
+                        className="w-5 h-5 flex items-center justify-center rounded bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
                   </div>
 
                   <div className="mt-2 space-y-1.5">
@@ -5793,28 +6032,30 @@ export default function App() {
                         {breakdownText}
                       </div>
                     )}
-                    <div className="flex items-center gap-1.5 pt-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          focusCameraOn(myCourier.x, myCourier.y, 1.05)
-                        }
-                        className="flex-1 px-2 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 font-bold text-[10px] cursor-pointer"
-                      >
-                        Ver Navecita
-                      </button>
-                      {bless2Ship && (
+                    {!myActiveBattleRoom && (
+                      <div className="flex items-center gap-1.5 pt-1">
                         <button
                           type="button"
                           onClick={() =>
-                            focusCameraOn(bless2Ship.x, bless2Ship.y, 0.72)
+                            focusCameraOn(myCourier.x, myCourier.y, 1.05)
                           }
-                          className="flex-1 px-2 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/50 text-rose-200 font-bold text-[10px] cursor-pointer"
+                          className="flex-1 px-2 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/50 text-emerald-200 font-bold text-[10px] cursor-pointer"
                         >
-                          Ver {BLESS2_SHIP_NAME}
+                          Ver Navecita
                         </button>
-                      )}
-                    </div>
+                        {bless2Ship && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              focusCameraOn(bless2Ship.x, bless2Ship.y, 0.72)
+                            }
+                            className="flex-1 px-2 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/50 text-rose-200 font-bold text-[10px] cursor-pointer"
+                          >
+                            Ver {BLESS2_SHIP_NAME}
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               );
@@ -5939,7 +6180,8 @@ export default function App() {
                 maxRange: BLESS_INTERACTION_RANGE,
               });
 
-              if (!showBlessWindow || !blessState) {
+              const blessWindowKey = blessShip?.id || (myActiveDeliveries.length > 0 ? 'deliveries' : null);
+              if (!showBlessWindow || !blessState || (blessWindowKey && dismissedBlessShipId === blessWindowKey)) {
                 return null;
               }
 
@@ -6001,18 +6243,29 @@ export default function App() {
                       </div>
                     </div>
 
-                    {blessShip && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      {blessShip && !myActiveBattleRoom && (
+                        <button
+                          type="button"
+                          data-testid="focus-bless-btn"
+                          onClick={() => {
+                            focusCameraOn(blessShip.x, blessShip.y, Math.min(0.72, effectiveMaxZoom));
+                          }}
+                          className="px-2 py-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-[10px] whitespace-nowrap cursor-pointer shadow"
+                        >
+                          Ir a Bless
+                        </button>
+                      )}
                       <button
                         type="button"
-                        data-testid="focus-bless-btn"
-                        onClick={() => {
-                          focusCameraOn(blessShip.x, blessShip.y, 0.72);
-                        }}
-                        className="px-2.5 py-1 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-[10px] whitespace-nowrap cursor-pointer shrink-0 shadow"
+                        data-testid="close-bless-info-window-btn"
+                        aria-label="Cerrar ventanita Bless"
+                        onClick={() => setDismissedBlessShipId(blessWindowKey)}
+                        className="w-5 h-5 flex items-center justify-center rounded bg-slate-800/90 hover:bg-slate-700 text-slate-300 hover:text-white text-[11px] font-bold cursor-pointer"
                       >
-                        Ir a Bless
+                        ✕
                       </button>
-                    )}
+                    </div>
                   </div>
 
                   <div className="mt-2 space-y-1 text-[11px] font-mono-num">
@@ -6099,7 +6352,7 @@ export default function App() {
 
                     {blessShip && (
                       <div className="text-[10px] text-slate-300 pt-1 leading-snug">
-                        {isStopped && isWithin60k ? (
+                        {isStopped && (isWithin60k || Boolean(myActiveBattleRoom)) ? (
                           <button
                             type="button"
                             data-testid="open-bless-exchange-from-widget-btn"
@@ -6342,43 +6595,6 @@ export default function App() {
 
           {/* BOTTOM-CENTER: 2.5D Tactical Ship Menu positioned almost at the bottom edge in the center */}
           <div className="fixed bottom-1 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-1.5 pointer-events-none">
-            {/* MODO GUERRA: BOTÓN COMBINADO EN EL MENÚ DE ABAJO EN MEDIO PARA RETIRARSE DE LA BATALLA SIN MOLESTAR LA VISIÓN */}
-            {myActiveBattleRoom && (() => {
-              const attackersList = myActiveBattleRoom.participants.filter(
-                (p) => p.side === 'attackers' && !p.withdrawn
-              );
-              const defendersList = myActiveBattleRoom.participants.filter(
-                (p) => p.side === 'defenders' && !p.withdrawn
-              );
-              return (
-                <div
-                  data-testid="war-mode-active-battle-bottom-bar"
-                  className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 px-3 py-1 rounded-xl bg-gradient-to-b from-[#2a0c18]/92 via-[#170710]/94 to-[#090307]/96 backdrop-blur-md border border-rose-400/70 shadow-[0_6px_20px_rgba(244,63,94,0.45)]"
-                >
-                  <span className="text-[11px] font-extrabold text-rose-200 whitespace-nowrap">
-                    ⚔{' '}
-                    {lang === 'en'
-                      ? `Battle Room (${attackersList.length} vs ${defendersList.length} · 2,000 u Limit)`
-                      : `Sala de Batalla (${attackersList.length} vs ${defendersList.length} · Límite 2,000 u)`}
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="war-mode-withdraw-battle-btn"
-                    onClick={() =>
-                      sendAction('war_mode_leave_battle', { battleId: myActiveBattleRoom.id })
-                    }
-                    title={
-                      lang === 'en'
-                        ? 'Withdraw from the Battle Room and return your base, defenses, and ships to your original location'
-                        : 'Retirarse de la Sala de Batalla y regresar tu base, defensas y naves a tu lugar original'
-                    }
-                    className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-gradient-to-b from-rose-500 via-red-600 to-rose-800 hover:from-rose-400 hover:to-red-600 text-white border-t border-t-rose-200/80 border-b-[2px] border-b-rose-950 text-[11px] font-black uppercase tracking-wide shadow cursor-pointer transition-all"
-                  >
-                    <span>🏳 {lang === 'en' ? 'Withdraw from Battle' : 'Retirarse de la Batalla'}</span>
-                  </button>
-                </div>
-              );
-            })()}
             {!hideTutorialInfo && defensePlacementMode && myBase && (
               <div
                 data-testid="defense-placement-banner"
@@ -6441,7 +6657,9 @@ export default function App() {
                   </div>
                 </div>
 
-                {!world.warModeConfig?.enabled && (
+                {(!world.warModeConfig?.enabled ||
+                  Boolean(myActiveBattleRoom) ||
+                  isTitanusActiveNow) && (
                   <button
                     type="button"
                     data-testid="tactical-btn-attack"
@@ -6616,6 +6834,12 @@ export default function App() {
 
               const drainedSoFar = Math.round(ap.atomicPlasmaCrystalConsumedSoFar || 0);
               const totalToDrain = Math.round(ap.atomicPlasmaCrystalTotalToConsume || 0);
+              const effectiveMaxDomeR =
+                ap.atomicPlasmaMaxDomeRadius ||
+                getEffectiveAtomicPlasmaMaxDomeRadius({
+                  warModeConfig: world.warModeConfig,
+                  isShooterInBattleRoom: Boolean(myActiveBattleRoom),
+                });
               const livePhaseText =
                 apState === 'charging'
                   ? lang === 'en'
@@ -6627,8 +6851,8 @@ export default function App() {
                     : `☄️ Cometa de Plasma en Vuelo (${Math.round(ap.atomicPlasmaProjectileSpeed || 20)} u/s)...`
                   : apState === 'expanding'
                   ? lang === 'en'
-                    ? `💥 Plasma Energy Dome Expanding (${Math.round(ap.atomicPlasmaDomeRadius || 0).toLocaleString()} / ${ATOMIC_PLASMA_MAX_DOME_RADIUS.toLocaleString()} u)`
-                    : `💥 Cúpula de Plasma Expandiendo (${Math.round(ap.atomicPlasmaDomeRadius || 0).toLocaleString()} / ${ATOMIC_PLASMA_MAX_DOME_RADIUS.toLocaleString()} u)`
+                    ? `💥 Plasma Energy Dome Expanding (${Math.round(ap.atomicPlasmaDomeRadius || 0).toLocaleString()} / ${effectiveMaxDomeR.toLocaleString()} u)`
+                    : `💥 Cúpula de Plasma Expandiendo (${Math.round(ap.atomicPlasmaDomeRadius || 0).toLocaleString()} / ${effectiveMaxDomeR.toLocaleString()} u)`
                   : lang === 'en'
                   ? '🌫️ Plasma Dome Dissipating (4s · -70% dmg)...'
                   : '🌫️ Cúpula de Plasma Disipándose (4s · -70% daño)...';

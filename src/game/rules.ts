@@ -17352,26 +17352,48 @@ export const WAR_MODE_ALLY_SPAWN_DISTANCE = 700;
 export const WAR_MODE_ARENA_NAVIGATION_MARGIN = 2000;
 export const WAR_MODE_MAX_PLAYERS_PER_SIDE = 3;
 export const WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM = 0.14;
+export const WAR_MODE_TITANUS_ACTIVE_MAX_ZOOM = 0.8;
 export const WAR_MODE_LUMINOUS_POWER_DURATION_MS = 6500;
+export const WAR_MODE_BATTLE_ATOMIC_PLASMA_MAX_RADIUS = 5000;
+export const WAR_MODE_OUTSIDE_BATTLE_SHIP_PERIMETER_RADIUS = 2000;
+export const WAR_MODE_DEFAULT_LEADER_WITHDRAW_COST_BLOCKS = 500;
+export const WAR_MODE_DEFAULT_ALLY_WITHDRAW_COST_BLOCKS = 250;
 
 export interface AdminWarModeConfig {
   enabled: boolean; // Desactivado por defecto (false)
-  attackerSpawnDistanceU: number; // 7000 u
-  allySpawnDistanceU: number; // 700 u
-  arenaNavigationMarginU: number; // 2000 u
-  maxPlayersPerSide: number; // 3 (hasta 3 contra 3)
-  outsideBattleMaxZoom: number; // 0.14x
+  attackerSpawnDistanceU: number; // Distancia de la posición de la base del atacante (por defecto 7,000 u)
+  allySpawnDistanceU: number; // Distancia de la posición de las bases aliadas de clan (por defecto 700 u)
+  arenaNavigationMarginU: number; // Radio/margen del perímetro navegable en el escenario de batalla (por defecto 2,000 u)
+  outsideBattleShipPerimeterRadiusU: number; // Radio máximo del perímetro de su propia base que las naves no pueden cruzar cuando no están en batalla (por defecto 2,000 u)
+  homeBaseZoomRadiusU: number; // Radio alrededor de su propia base donde puede hacer zoom hasta 1.00x sin estar en batalla (por defecto 2,000 u)
+  battleAtomicPlasmaMaxRadiusU: number; // Radio máximo de alcance alrededor cuando se lanza un Atomic Plasma en el escenario de batalla (por defecto 5,000 u)
+  maxPlayersPerSide: number; // Jugadores máximos por bando en sala de batalla (por defecto 3, hasta 3 contra 3)
+  outsideBattleMaxZoom: number; // Zoom máximo de vista aérea fuera de su base y fuera de batalla (por defecto 0.14x)
+  titanusActiveMaxZoom: number; // Zoom máximo en todo el mapa cuando aparece Titanus en Modo Guerra (por defecto 0.80x)
+  leaderWithdrawCostBlocks: number; // Cantidad de BLOCK que paga cualquiera de los primeros contrincantes al retirarse con visto bueno (por defecto 500 BLOCK)
+  allyWithdrawCostBlocks: number; // Cantidad de BLOCK que paga un aliado adicional al retirarse sin requerir visto bueno (por defecto 250 BLOCK)
   updatedAt: number;
 }
 
-export function createDefaultAdminWarModeConfig(nowMs = 0): AdminWarModeConfig {
+export function createDefaultAdminWarModeConfig(
+  nowOrEnabled: number | boolean = 0
+): AdminWarModeConfig {
+  const enabled =
+    typeof nowOrEnabled === 'boolean' ? nowOrEnabled : DEFAULT_ADMIN_WAR_MODE_ENABLED;
+  const nowMs = typeof nowOrEnabled === 'number' ? nowOrEnabled : 0;
   return {
-    enabled: DEFAULT_ADMIN_WAR_MODE_ENABLED,
+    enabled,
     attackerSpawnDistanceU: WAR_MODE_ATTACKER_SPAWN_DISTANCE,
     allySpawnDistanceU: WAR_MODE_ALLY_SPAWN_DISTANCE,
     arenaNavigationMarginU: WAR_MODE_ARENA_NAVIGATION_MARGIN,
+    outsideBattleShipPerimeterRadiusU: WAR_MODE_OUTSIDE_BATTLE_SHIP_PERIMETER_RADIUS,
+    homeBaseZoomRadiusU: WAR_MODE_OUTSIDE_BATTLE_SHIP_PERIMETER_RADIUS,
+    battleAtomicPlasmaMaxRadiusU: WAR_MODE_BATTLE_ATOMIC_PLASMA_MAX_RADIUS,
     maxPlayersPerSide: WAR_MODE_MAX_PLAYERS_PER_SIDE,
     outsideBattleMaxZoom: WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM,
+    titanusActiveMaxZoom: WAR_MODE_TITANUS_ACTIVE_MAX_ZOOM,
+    leaderWithdrawCostBlocks: WAR_MODE_DEFAULT_LEADER_WITHDRAW_COST_BLOCKS,
+    allyWithdrawCostBlocks: WAR_MODE_DEFAULT_ALLY_WITHDRAW_COST_BLOCKS,
     updatedAt: typeof nowMs === 'number' && Number.isFinite(nowMs) && nowMs >= 0 ? Math.floor(nowMs) : 0,
   };
 }
@@ -17383,13 +17405,68 @@ export function normalizeAdminWarModeConfig(
   if (!raw || typeof raw !== 'object') {
     return defaults;
   }
+  const attackerSpawnDistanceU =
+    typeof raw.attackerSpawnDistanceU === 'number' && Number.isFinite(raw.attackerSpawnDistanceU)
+      ? Math.max(800, Math.min(40_000, Math.round(raw.attackerSpawnDistanceU)))
+      : defaults.attackerSpawnDistanceU;
+  const allySpawnDistanceU =
+    typeof raw.allySpawnDistanceU === 'number' && Number.isFinite(raw.allySpawnDistanceU)
+      ? Math.max(250, Math.min(15_000, Math.round(raw.allySpawnDistanceU)))
+      : defaults.allySpawnDistanceU;
+  const arenaNavigationMarginU =
+    typeof raw.arenaNavigationMarginU === 'number' && Number.isFinite(raw.arenaNavigationMarginU)
+      ? Math.max(500, Math.min(25_000, Math.round(raw.arenaNavigationMarginU)))
+      : defaults.arenaNavigationMarginU;
+  const outsideBattleShipPerimeterRadiusU =
+    typeof raw.outsideBattleShipPerimeterRadiusU === 'number' &&
+    Number.isFinite(raw.outsideBattleShipPerimeterRadiusU)
+      ? Math.max(300, Math.min(25_000, Math.round(raw.outsideBattleShipPerimeterRadiusU)))
+      : defaults.outsideBattleShipPerimeterRadiusU;
+  const homeBaseZoomRadiusU =
+    typeof raw.homeBaseZoomRadiusU === 'number' && Number.isFinite(raw.homeBaseZoomRadiusU)
+      ? Math.max(300, Math.min(25_000, Math.round(raw.homeBaseZoomRadiusU)))
+      : raw.outsideBattleShipPerimeterRadiusU !== undefined
+      ? outsideBattleShipPerimeterRadiusU
+      : defaults.homeBaseZoomRadiusU;
+  const battleAtomicPlasmaMaxRadiusU =
+    typeof raw.battleAtomicPlasmaMaxRadiusU === 'number' &&
+    Number.isFinite(raw.battleAtomicPlasmaMaxRadiusU)
+      ? Math.max(500, Math.min(30_000, Math.round(raw.battleAtomicPlasmaMaxRadiusU)))
+      : defaults.battleAtomicPlasmaMaxRadiusU;
+  const maxPlayersPerSide =
+    typeof raw.maxPlayersPerSide === 'number' && Number.isFinite(raw.maxPlayersPerSide)
+      ? Math.max(1, Math.min(5, Math.round(raw.maxPlayersPerSide)))
+      : defaults.maxPlayersPerSide;
+  const outsideBattleMaxZoom =
+    typeof raw.outsideBattleMaxZoom === 'number' && Number.isFinite(raw.outsideBattleMaxZoom)
+      ? Number(Math.max(0.04, Math.min(1.0, raw.outsideBattleMaxZoom)).toFixed(3))
+      : defaults.outsideBattleMaxZoom;
+  const titanusActiveMaxZoom =
+    typeof raw.titanusActiveMaxZoom === 'number' && Number.isFinite(raw.titanusActiveMaxZoom)
+      ? Number(Math.max(outsideBattleMaxZoom, Math.min(1.0, raw.titanusActiveMaxZoom)).toFixed(3))
+      : defaults.titanusActiveMaxZoom;
+  const leaderWithdrawCostBlocks =
+    typeof raw.leaderWithdrawCostBlocks === 'number' && Number.isFinite(raw.leaderWithdrawCostBlocks)
+      ? Math.max(0, Math.min(1_000_000, Math.round(raw.leaderWithdrawCostBlocks)))
+      : defaults.leaderWithdrawCostBlocks;
+  const allyWithdrawCostBlocks =
+    typeof raw.allyWithdrawCostBlocks === 'number' && Number.isFinite(raw.allyWithdrawCostBlocks)
+      ? Math.max(0, Math.min(1_000_000, Math.round(raw.allyWithdrawCostBlocks)))
+      : defaults.allyWithdrawCostBlocks;
+
   return {
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : defaults.enabled,
-    attackerSpawnDistanceU: WAR_MODE_ATTACKER_SPAWN_DISTANCE,
-    allySpawnDistanceU: WAR_MODE_ALLY_SPAWN_DISTANCE,
-    arenaNavigationMarginU: WAR_MODE_ARENA_NAVIGATION_MARGIN,
-    maxPlayersPerSide: WAR_MODE_MAX_PLAYERS_PER_SIDE,
-    outsideBattleMaxZoom: WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM,
+    attackerSpawnDistanceU,
+    allySpawnDistanceU,
+    arenaNavigationMarginU,
+    outsideBattleShipPerimeterRadiusU,
+    homeBaseZoomRadiusU,
+    battleAtomicPlasmaMaxRadiusU,
+    maxPlayersPerSide,
+    outsideBattleMaxZoom,
+    titanusActiveMaxZoom,
+    leaderWithdrawCostBlocks,
+    allyWithdrawCostBlocks,
     updatedAt:
       typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) && raw.updatedAt >= 0
         ? Math.floor(raw.updatedAt)
@@ -17408,6 +17485,62 @@ export function setGlobalAdminWarModeConfig(
 
 export function getGlobalAdminWarModeConfig(): AdminWarModeConfig {
   return normalizeAdminWarModeConfig(globalAdminWarModeConfig);
+}
+
+/**
+ * Si el Modo Guerra está activo y un jugador NO está dentro de una batalla, sus naves no pueden
+ * salir del radio de su perímetro alrededor de su propia Base Estelar (`outsideBattleShipPerimeterRadiusU`, editable por el Admin).
+ */
+export function clampPointToPlayerHomeBasePerimeter(params: {
+  x: number;
+  y: number;
+  baseX: number;
+  baseY: number;
+  maxPerimeterRadiusU?: number;
+  maxRadiusU?: number;
+}): { x: number; y: number; clamped: boolean; wasClamped: boolean } {
+  const rawMaxR = params.maxPerimeterRadiusU ?? params.maxRadiusU;
+  const maxR =
+    typeof rawMaxR === 'number' &&
+    Number.isFinite(rawMaxR) &&
+    rawMaxR > 0
+      ? rawMaxR
+      : WAR_MODE_OUTSIDE_BATTLE_SHIP_PERIMETER_RADIUS;
+  const dx = params.x - params.baseX;
+  const dy = params.y - params.baseY;
+  const dist = Math.hypot(dx, dy);
+  if (dist <= maxR || dist <= 0.001) {
+    return {
+      x: params.x,
+      y: params.y,
+      clamped: false,
+      wasClamped: false,
+    };
+  }
+  const ratio = maxR / dist;
+  return {
+    x: Math.round(params.baseX + dx * ratio),
+    y: Math.round(params.baseY + dy * ratio),
+    clamped: true,
+    wasClamped: true,
+  };
+}
+
+/**
+ * Calcula el radio máximo de alcance de la cúpula de Atomic Plasma:
+ * - Si se lanza dentro de un escenario de batalla en Modo Guerra, el radio máximo es `battleAtomicPlasmaMaxRadiusU`
+ *   (por defecto 5,000 u alrededor, editable por el Admin).
+ * - Fuera de un escenario de batalla (o con Modo Guerra desactivado), el radio máximo es `ATOMIC_PLASMA_MAX_DOME_RADIUS` (15,000 u).
+ */
+export function getEffectiveAtomicPlasmaMaxDomeRadius(params: {
+  warModeConfig?: Partial<AdminWarModeConfig> | null;
+  isShooterInBattleRoom: boolean;
+}): number {
+  const cfg = normalizeAdminWarModeConfig(params.warModeConfig);
+  if (cfg.enabled && params.isShooterInBattleRoom) {
+    return cfg.battleAtomicPlasmaMaxRadiusU;
+  }
+  return ATOMIC_PLASMA_MAX_DOME_RADIUS;
 }
 
 export type WarModeBattleSide = 'attackers' | 'defenders';
@@ -17446,6 +17579,16 @@ export interface WarModeBattleArenaBounds {
   centerY: number;
 }
 
+export interface WarModePendingWithdrawRequest {
+  requesterId: string;
+  requesterName: string;
+  requesterSide: WarModeBattleSide;
+  targetApproverId: string;
+  targetApproverName: string;
+  costBlocks: number;
+  requestedAt: number;
+}
+
 export interface WarModeBattleRoom {
   id: string;
   zoneId: number;
@@ -17467,6 +17610,76 @@ export interface WarModeBattleRoom {
   battleAngleRad?: number;
   arenaBounds: WarModeBattleArenaBounds;
   participants: WarModeBattleParticipant[];
+  pendingWithdrawRequest?: WarModePendingWithdrawRequest | null;
+}
+
+/**
+ * Determina si se debe limitar el movimiento de las naves al perímetro de su propia base fuera de batalla:
+ * - Si el Modo Guerra está activo, el jugador NO está en batalla, y Titanus NO está activa en su zona,
+ *   las naves no pueden pasar de su perímetro (`outsideBattleShipPerimeterRadiusU`).
+ * - Cuando aparece Titanus en la zona, TODOS los jugadores fuera de batalla pueden moverse libremente
+ *   por todo el mapa para atacar a Titanus como amigos.
+ */
+export function shouldEnforceWarModeOutsideBattleShipPerimeter(params: {
+  warModeConfig?: Partial<AdminWarModeConfig> | null;
+  isPlayerInActiveBattle: boolean;
+  isTitanusActiveInZone: boolean;
+}): boolean {
+  const cfg = normalizeAdminWarModeConfig(params.warModeConfig);
+  return Boolean(cfg.enabled && !params.isPlayerInActiveBattle && !params.isTitanusActiveInZone);
+}
+
+/**
+ * Calcula la repartición de BLOCK que paga un participante al retirarse de una Sala de Batalla:
+ * - Si se retira uno de los primeros contrincantes (`isLeaderWithdrawal === true`, tras el visto bueno del otro líder):
+ *   se reparte equitativamente entre los contrincantes activos dando mayor cantidad al contrincante principal
+ *   con el que inició la batalla (`isLeader: true` recibe peso 2, cada aliado `isLeader: false` recibe peso 1).
+ * - Si se retira uno de los otros aliados (`isLeaderWithdrawal === false`, sin requerir consentimiento):
+ *   se reparte en partes equitativas exactas entre todos los contrincantes activos en la batalla (peso 1 para cada uno).
+ */
+export function calculateWarModeWithdrawBlockDistribution(params: {
+  totalBlocks: number;
+  isLeaderWithdrawal: boolean;
+  opposingParticipants: ReadonlyArray<{
+    playerId: string;
+    isLeader: boolean;
+    withdrawn?: boolean;
+  }>;
+}): {
+  totalDistributedBlocks: number;
+  payouts: Record<string, number>;
+} {
+  const cleanTotal = Math.max(0, Math.round(Number(params.totalBlocks) || 0));
+  const activeOpponents = (params.opposingParticipants || []).filter(
+    (p) => p && p.playerId && !p.withdrawn
+  );
+  const payouts: Record<string, number> = {};
+  if (cleanTotal <= 0 || activeOpponents.length === 0) {
+    return { totalDistributedBlocks: 0, payouts };
+  }
+  const weights = activeOpponents.map((p) =>
+    params.isLeaderWithdrawal && p.isLeader ? 2 : 1
+  );
+  const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+  let distributedSoFar = 0;
+  let primaryLeaderId =
+    activeOpponents.find((p) => p.isLeader)?.playerId || activeOpponents[0].playerId;
+
+  for (let i = 0; i < activeOpponents.length; i++) {
+    const opp = activeOpponents[i];
+    const share = Math.floor((cleanTotal * weights[i]) / totalWeight);
+    payouts[opp.playerId] = (payouts[opp.playerId] || 0) + share;
+    distributedSoFar += share;
+  }
+  const remainder = cleanTotal - distributedSoFar;
+  if (remainder > 0) {
+    payouts[primaryLeaderId] = (payouts[primaryLeaderId] || 0) + remainder;
+    distributedSoFar += remainder;
+  }
+  return {
+    totalDistributedBlocks: distributedSoFar,
+    payouts,
+  };
 }
 
 export function computeWarModeAttackerAnchorPosition(params: {
@@ -17709,14 +17922,18 @@ export function findJoinableWarModeBattlesForClanAlly(params: {
   clans?: ReadonlyArray<GalaxyClan> | null;
   activeBattleRooms?: ReadonlyArray<WarModeBattleRoom> | null;
   warModeConfig?: Partial<AdminWarModeConfig> | null;
+  maxPlayersPerSide?: number;
 }): JoinableWarModeBattleOffer[] {
   if (!params.playerId) return [];
   if (params.warModeConfig && params.warModeConfig.enabled === false) {
     return [];
   }
-  const cfg = normalizeAdminWarModeConfig(
-    params.warModeConfig ?? { enabled: true }
-  );
+  const cfg = normalizeAdminWarModeConfig({
+    ...(params.warModeConfig ?? { enabled: true }),
+    ...(typeof params.maxPlayersPerSide === 'number'
+      ? { maxPlayersPerSide: params.maxPlayersPerSide }
+      : {}),
+  });
   const rooms = params.activeBattleRooms || [];
   if (rooms.length === 0) return [];
 
@@ -17918,6 +18135,7 @@ export function isCameraWithinPlayerHomeBaseZoomArea(params: {
 export function getEffectivePlayerMaxZoom(params: {
   warModeConfig?: Partial<AdminWarModeConfig> | null;
   isPlayerInActiveBattle: boolean;
+  isTitanusActive?: boolean;
   cameraX?: number | null;
   cameraY?: number | null;
   ownBaseX?: number | null;
@@ -17932,10 +18150,13 @@ export function getEffectivePlayerMaxZoom(params: {
         cameraY: params.cameraY,
         ownBaseX: params.ownBaseX,
         ownBaseY: params.ownBaseY,
-        radiusU: params.homeBaseZoomRadiusU ?? WAR_MODE_HOME_BASE_FULL_ZOOM_RADIUS,
+        radiusU: params.homeBaseZoomRadiusU ?? cfg.homeBaseZoomRadiusU,
       })
     ) {
       return MAX_ZOOM;
+    }
+    if (params.isTitanusActive) {
+      return Math.max(cfg.outsideBattleMaxZoom, cfg.titanusActiveMaxZoom);
     }
     return cfg.outsideBattleMaxZoom;
   }

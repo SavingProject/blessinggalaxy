@@ -1036,6 +1036,10 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         viewportWidth: width,
         viewportHeight: height,
       });
+      const isTitanusActiveZoom = Boolean(
+        wZoom?.titanusState?.phase === 'active' &&
+          wZoom?.ships?.some((s) => s.isTitanus && s.energy > 0)
+      );
       const effMaxZoom = getEffectivePlayerMaxZoom({
         warModeConfig: wZoom?.warModeConfig,
         isPlayerInActiveBattle: Boolean(myBattleRoomZoom),
@@ -1043,6 +1047,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         cameraY: mouseWorldY,
         ownBaseX: myOwnBaseZoom?.x ?? null,
         ownBaseY: myOwnBaseZoom?.y ?? null,
+        isTitanusActive: isTitanusActiveZoom,
       });
       const nextZoom = clampCameraZoom(cam.targetZoom * factor, effMinZoom, effMaxZoom);
       const nextRenderZoom = getEffectiveViewportRenderZoom(nextZoom, width, height);
@@ -1301,6 +1306,10 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         viewportWidth: width,
         viewportHeight: height,
       });
+      const isTitanusActiveFrame = Boolean(
+        wFrame?.titanusState?.phase === 'active' &&
+          wFrame?.ships?.some((s) => s.isTitanus && s.energy > 0)
+      );
       const effFrameMaxZoom = getEffectivePlayerMaxZoom({
         warModeConfig: wFrame?.warModeConfig,
         isPlayerInActiveBattle: Boolean(myActiveBattleRoomFrame),
@@ -1308,6 +1317,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         cameraY: cam.targetY,
         ownBaseX: myOwnBaseFrame?.x ?? null,
         ownBaseY: myOwnBaseFrame?.y ?? null,
+        isTitanusActive: isTitanusActiveFrame,
       });
       if (curState === 'playing') {
         if (cam.targetZoom > effFrameMaxZoom) {
@@ -1939,8 +1949,6 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         if (roomsToDrawBounds.length > 0) {
           for (const bRoom of roomsToDrawBounds) {
             const ab = bRoom.arenaBounds;
-            const bWidth = Math.max(100, ab.maxX - ab.minX);
-            const bHeight = Math.max(100, ab.maxY - ab.minY);
             if (
               ab.maxX < cam.x - viewHalfW - 600 ||
               ab.minX > cam.x + viewHalfW + 600 ||
@@ -1949,20 +1957,8 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
             ) {
               continue;
             }
-            ctx.save();
-            const pulseArena = 0.55 + 0.45 * Math.sin(nowMs * 0.0045);
-            ctx.fillStyle = myActiveBattleRoomFrame
-              ? 'rgba(244, 63, 94, 0.025)'
-              : 'rgba(244, 63, 94, 0.045)';
-            ctx.fillRect(ab.minX, ab.minY, bWidth, bHeight);
-
-            ctx.strokeStyle = `rgba(244, 63, 94, ${0.48 + 0.32 * pulseArena})`;
-            ctx.lineWidth = Math.max(2, 2.8 / cam.zoom);
-            ctx.setLineDash([22 / cam.zoom, 12 / cam.zoom]);
-            ctx.strokeRect(ab.minX, ab.minY, bWidth, bHeight);
-            ctx.setLineDash([]);
-
             if (!myActiveBattleRoomFrame && cam.zoom < 0.3) {
+              ctx.save();
               const attCount = bRoom.participants.filter(
                 (p) => p.side === 'attackers' && !p.withdrawn
               ).length;
@@ -1977,8 +1973,8 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
                 ab.centerX,
                 ab.minY - 14 / cam.zoom
               );
+              ctx.restore();
             }
-            ctx.restore();
 
             // Poder Luminoso en los participantes atacantes (a 7,000 u) o aliados de clan (a 700 u)
             for (const part of bRoom.participants) {
@@ -2249,39 +2245,68 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
               ctx.restore();
               continue;
             }
-            if (ship.isBlessCarrier) {
-              const bRad = Math.max(BLESS_SHIP_VISUAL_RADIUS, 9.5 / cam.zoom);
-              ctx.save();
-              ctx.fillStyle = 'rgba(37, 99, 235, 0.34)';
-              ctx.beginPath();
-              ctx.arc(drawX, drawY, bRad * 1.45, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.fillStyle = '#e2e8f0';
-              ctx.strokeStyle = ship.blessPhase === 'stopped' ? '#38bdf8' : '#ef4444';
-              ctx.lineWidth = 2.4 / cam.zoom;
-              ctx.beginPath();
-              ctx.arc(drawX, drawY, bRad, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.stroke();
-              ctx.restore();
-              continue;
-            }
-            if (ship.isBless2Carrier) {
-              const b2Rad = Math.max(BLESS2_SHIP_VISUAL_RADIUS, 9.0 / cam.zoom);
-              ctx.save();
-              ctx.fillStyle = 'rgba(16, 185, 129, 0.34)';
-              ctx.beginPath();
-              ctx.arc(drawX, drawY, b2Rad * 1.45, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.fillStyle = '#10b981';
-              ctx.strokeStyle = '#ef4444';
-              ctx.lineWidth = 2.4 / cam.zoom;
-              ctx.beginPath();
-              ctx.arc(drawX, drawY, b2Rad, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.stroke();
-              ctx.restore();
-              continue;
+            if (ship.isBlessCarrier || ship.isBless2Carrier) {
+              // En Modo Guerra, cuando NO se está en batalla, a la distancia que puedan acercarse (ej. 0.14x)
+              // las naves Bless y Bless 2 se ven tal y como son realmente (su modelo 2.5D completo)
+              if ((warModeActive && !myActiveBattleRoomFrame) || cam.zoom >= 0.08) {
+                const visualScaleBoost =
+                  cam.zoom < 0.28 ? Math.min(2.35, 0.28 / Math.max(0.08, cam.zoom)) : 1;
+                const renderShipObj: ShipInstance = visPos
+                  ? { ...ship, x: drawX, y: drawY, angle: visPos.angle }
+                  : ship;
+                ctx.save();
+                if (visualScaleBoost > 1.01) {
+                  ctx.translate(drawX, drawY);
+                  ctx.scale(visualScaleBoost, visualScaleBoost);
+                  ctx.translate(-drawX, -drawY);
+                }
+                draw25DShip(
+                  ctx,
+                  renderShipObj,
+                  false,
+                  false,
+                  selShipIds.includes(ship.id),
+                  nowMs,
+                  undefined,
+                  null
+                );
+                ctx.restore();
+                continue;
+              }
+              if (ship.isBlessCarrier) {
+                const bRad = Math.max(BLESS_SHIP_VISUAL_RADIUS, 9.5 / cam.zoom);
+                ctx.save();
+                ctx.fillStyle = 'rgba(37, 99, 235, 0.34)';
+                ctx.beginPath();
+                ctx.arc(drawX, drawY, bRad * 1.45, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#e2e8f0';
+                ctx.strokeStyle = ship.blessPhase === 'stopped' ? '#38bdf8' : '#ef4444';
+                ctx.lineWidth = 2.4 / cam.zoom;
+                ctx.beginPath();
+                ctx.arc(drawX, drawY, bRad, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+                ctx.restore();
+                continue;
+              }
+              if (ship.isBless2Carrier) {
+                const b2Rad = Math.max(BLESS2_SHIP_VISUAL_RADIUS, 9.0 / cam.zoom);
+                ctx.save();
+                ctx.fillStyle = 'rgba(16, 185, 129, 0.34)';
+                ctx.beginPath();
+                ctx.arc(drawX, drawY, b2Rad * 1.45, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#10b981';
+                ctx.strokeStyle = '#ef4444';
+                ctx.lineWidth = 2.4 / cam.zoom;
+                ctx.beginPath();
+                ctx.arc(drawX, drawY, b2Rad, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+                ctx.restore();
+                continue;
+              }
             }
             if (
               cam.zoom < 0.045 &&
@@ -2301,6 +2326,41 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
               Math.PI * 2
             );
             ctx.fill();
+          }
+
+          // En Modo Guerra (fuera de batalla) a zoom < 0.30, también mostrar las navecitas de entrega de Bless y Bless 2 tal y como son
+          if (warModeActive && !myActiveBattleRoomFrame && cam.zoom >= 0.08) {
+            const courierScale = Math.min(2.2, 0.28 / Math.max(0.08, cam.zoom));
+            if (world.blessState?.couriers && world.blessState.couriers.length > 0) {
+              for (const courier of world.blessState.couriers) {
+                if (
+                  Math.abs(courier.x - cam.x) <= viewHalfW + 240 &&
+                  Math.abs(courier.y - cam.y) <= viewHalfH + 240
+                ) {
+                  ctx.save();
+                  ctx.translate(courier.x, courier.y);
+                  ctx.scale(courierScale, courierScale);
+                  ctx.translate(-courier.x, -courier.y);
+                  draw25DBlessDefenseCourier(ctx, courier, nowMs);
+                  ctx.restore();
+                }
+              }
+            }
+            if (world.bless2State?.couriers && world.bless2State.couriers.length > 0) {
+              for (const courier of world.bless2State.couriers) {
+                if (
+                  Math.abs(courier.x - cam.x) <= viewHalfW + 240 &&
+                  Math.abs(courier.y - cam.y) <= viewHalfH + 240
+                ) {
+                  ctx.save();
+                  ctx.translate(courier.x, courier.y);
+                  ctx.scale(courierScale, courierScale);
+                  ctx.translate(-courier.x, -courier.y);
+                  draw25DBless2RewardCourier(ctx, courier, nowMs);
+                  ctx.restore();
+                }
+              }
+            }
           }
 
           // Renderizar los disparos, impactos y explosiones en vista desde arriba (zoom < 0.30) con su forma real escalada según la distancia
@@ -3025,8 +3085,12 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
             }
           }
 
-          // Renderizar las pequeñas naves transportadoras de defensas de Bless (175 u/s ida, 225 u/s regreso con cubierta de plasma anti-ataques)
-          if (world.blessState?.couriers && world.blessState.couriers.length > 0) {
+          // Renderizar las pequeñas naves transportadoras de defensas de Bless (solo si NO se está dentro de una Sala de Batalla)
+          if (
+            !myActiveBattleRoomFrame &&
+            world.blessState?.couriers &&
+            world.blessState.couriers.length > 0
+          ) {
             for (const courier of world.blessState.couriers) {
               if (
                 Math.abs(courier.x - cam.x) <= viewHalfW + 180 &&
@@ -3037,8 +3101,12 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
             }
           }
 
-          // Renderizar las navecitas de recompensas de Ranking de "Bless 2" (tamaño 17, velocidad 500 u/s, verde y rojo, campo anti-impacto)
-          if (world.bless2State?.couriers && world.bless2State.couriers.length > 0) {
+          // Renderizar las navecitas de recompensas de Ranking de "Bless 2" (solo si NO se está dentro de una Sala de Batalla)
+          if (
+            !myActiveBattleRoomFrame &&
+            world.bless2State?.couriers &&
+            world.bless2State.couriers.length > 0
+          ) {
             for (const courier of world.bless2State.couriers) {
               if (
                 Math.abs(courier.x - cam.x) <= viewHalfW + 180 &&
@@ -3281,9 +3349,11 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
                 lastAtomicDomePulseAtByBaseId.set(b.id, nowMs);
                 const domeX = apSw.atomicPlasmaTargetX ?? b.x;
                 const domeY = apSw.atomicPlasmaTargetY ?? b.y;
+                const maxDomeR =
+                  apSw.atomicPlasmaMaxDomeRadius || ATOMIC_PLASMA_MAX_DOME_RADIUS;
                 const progress01 = Math.max(
                   0,
-                  Math.min(1, (apSw.atomicPlasmaDomeRadius || 0) / Math.max(1, ATOMIC_PLASMA_MAX_DOME_RADIUS))
+                  Math.min(1, (apSw.atomicPlasmaDomeRadius || 0) / Math.max(1, maxDomeR))
                 );
                 const spatial = soundEngine.computeSpatialParams(
                   domeX,

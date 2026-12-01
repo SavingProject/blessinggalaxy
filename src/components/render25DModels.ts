@@ -8051,7 +8051,8 @@ export function draw25DAtomicPlasmaGlobalEffects(
   // 2. CÚPULA EXPANSIVA DE ENERGÍA PURA DE PLASMA (HASTA 15,000 u) CON DESTELLOS DE PODER ALEATORIOS
   if (st === 'expanding' || st === 'fading') {
     const domeR = Math.max(40, activeSw.atomicPlasmaDomeRadius || 110);
-    const progress01 = Math.max(0, Math.min(1, domeR / Math.max(1, ATOMIC_PLASMA_MAX_DOME_RADIUS)));
+    const maxDomeR = activeSw.atomicPlasmaMaxDomeRadius || ATOMIC_PLASMA_MAX_DOME_RADIUS;
+    const progress01 = Math.max(0, Math.min(1, domeR / Math.max(1, maxDomeR)));
     let fadeAlpha = 1;
     if (st === 'fading') {
       const fStart = activeSw.atomicPlasmaFadeStartedAt || nowMs;

@@ -457,6 +457,16 @@ import {
   WAR_MODE_ARENA_NAVIGATION_MARGIN,
   WAR_MODE_MAX_PLAYERS_PER_SIDE,
   WAR_MODE_LUMINOUS_POWER_DURATION_MS,
+  WAR_MODE_BATTLE_ATOMIC_PLASMA_MAX_RADIUS,
+  WAR_MODE_OUTSIDE_BATTLE_SHIP_PERIMETER_RADIUS,
+  WAR_MODE_TITANUS_ACTIVE_MAX_ZOOM,
+  WAR_MODE_DEFAULT_LEADER_WITHDRAW_COST_BLOCKS,
+  WAR_MODE_DEFAULT_ALLY_WITHDRAW_COST_BLOCKS,
+  WarModePendingWithdrawRequest,
+  clampPointToPlayerHomeBasePerimeter,
+  getEffectiveAtomicPlasmaMaxDomeRadius,
+  shouldEnforceWarModeOutsideBattleShipPerimeter,
+  calculateWarModeWithdrawBlockDistribution,
 } from './src/game/rules';
 import {
   ActiveBaseSuperWeaponInstance,
@@ -2927,12 +2937,21 @@ function concludeWarModeBattleRoom(room: WarModeBattleRoom): void {
   worldDirty = true;
 }
 
+function isTitanusActiveInZoneOnServer(zoneId: number): boolean {
+  const zState = world.titanusByZone?.[zoneId] || (zoneId === 1 ? world.titanusState : null);
+  const phaseActive = zState?.phase === 'active';
+  const hasLivingTitanus = world.ships.some(
+    (s) => s.isTitanus && s.energy > 0 && getShipZoneId(s) === zoneId
+  );
+  return Boolean(phaseActive && hasLivingTitanus);
+}
+
 function reconcileWarModeBattleRooms(): void {
   if (!Array.isArray(world.activeBattleRooms)) {
     world.activeBattleRooms = [];
-    return;
   }
-  if (!world.warModeConfig?.enabled) {
+  const warCfg = normalizeAdminWarModeConfig(world.warModeConfig);
+  if (!warCfg.enabled) {
     if (world.activeBattleRooms.length > 0) {
       const roomsCopy = [...world.activeBattleRooms];
       for (const room of roomsCopy) {
@@ -2942,85 +2961,174 @@ function reconcileWarModeBattleRooms(): void {
     }
     return;
   }
-  if (world.activeBattleRooms.length === 0) return;
 
-  const roomsSnapshot = [...world.activeBattleRooms];
-  for (const room of roomsSnapshot) {
-    room.arenaBounds = computeWarModeBattleArenaBounds(
-      room.participants,
-      WAR_MODE_ARENA_NAVIGATION_MARGIN
-    );
-    const removedParticipants: WarModeBattleParticipant[] = [];
-    const survivingParticipants: WarModeBattleParticipant[] = [];
-
-    for (const part of room.participants) {
-      const base = world.bases.find((b) => b.id === part.baseId) || null;
-      // Si una base es destruida en la guerra o batalla, aparece destruida en su lugar original
-      if (base && (base.isDestroyed || base.energy <= 0)) {
-        restoreBattleParticipantBaseOnlyToHome(part);
-      }
-
-      // Acotar las naves de los participantes al límite de 2,000 u alrededor del escenario de batalla
-      for (const s of world.ships) {
-        if (s.ownerId !== part.playerId || s.energy <= 0) continue;
-        const clampedPos = clampPointToWarModeBattleArena(s.x, s.y, room.arenaBounds, 40);
-        if (clampedPos.wasClamped) {
-          s.x = clampedPos.x;
-          s.y = clampedPos.y;
-        }
-        if (typeof s.targetX === 'number' && typeof s.targetY === 'number') {
-          const clampedTarget = clampPointToWarModeBattleArena(
-            s.targetX,
-            s.targetY,
-            room.arenaBounds,
-            40
-          );
-          if (clampedTarget.wasClamped) {
-            s.targetX = clampedTarget.x;
-            s.targetY = clampedTarget.y;
-          }
-        }
-      }
-
-      // En una batalla mientras haya una base o una nave o una defensa viva, esa batalla no ha culminado
-      const vitality = evaluateWarModeParticipantVitality({
-        playerId: part.playerId,
-        baseId: part.baseId,
-        bases: world.bases,
-        ships: world.ships,
-      });
-      if (vitality.isStillAliveInBattle) {
-        survivingParticipants.push(part);
-      } else {
-        removedParticipants.push(part);
-      }
-    }
-
-    if (removedParticipants.length > 0) {
-      for (const deadPart of removedParticipants) {
-        restoreBattleParticipantToHomeLocation(deadPart);
-        for (const other of room.participants) {
-          if (other.side !== deadPart.side) {
-            clearWarDeclarationsBetweenPlayers(deadPart.playerId, other.playerId);
-          }
-        }
-      }
-      room.participants = survivingParticipants;
-      worldDirty = true;
-    }
-
-    const remAttackers = room.participants.filter((p) => p.side === 'attackers');
-    const remDefenders = room.participants.filter((p) => p.side === 'defenders');
-    if (remAttackers.length === 0 || remDefenders.length === 0) {
-      // Cuando termina una batalla por cualquier motivo, ese escenario desaparece del juego para no sobrecargarlo
-      concludeWarModeBattleRoom(room);
-    } else {
-      if (!remAttackers.some((p) => p.isLeader)) remAttackers[0].isLeader = true;
-      if (!remDefenders.some((p) => p.isLeader)) remDefenders[0].isLeader = true;
+  if (world.activeBattleRooms.length > 0) {
+    const roomsSnapshot = [...world.activeBattleRooms];
+    for (const room of roomsSnapshot) {
       room.arenaBounds = computeWarModeBattleArenaBounds(
         room.participants,
-        WAR_MODE_ARENA_NAVIGATION_MARGIN
+        warCfg.arenaNavigationMarginU
       );
+      const removedParticipants: WarModeBattleParticipant[] = [];
+      const survivingParticipants: WarModeBattleParticipant[] = [];
+
+      for (const part of room.participants) {
+        const base = world.bases.find((b) => b.id === part.baseId) || null;
+        // Si una base es destruida en la guerra o batalla, aparece destruida en su lugar original
+        if (base && (base.isDestroyed || base.energy <= 0)) {
+          restoreBattleParticipantBaseOnlyToHome(part);
+        }
+
+        // Acotar las naves de los participantes al límite alrededor del escenario de batalla
+        for (const s of world.ships) {
+          if (s.ownerId !== part.playerId || s.energy <= 0 || s.blessProtectedTransit) continue;
+          const clampedPos = clampPointToWarModeBattleArena(s.x, s.y, room.arenaBounds, 40);
+          if (clampedPos.wasClamped) {
+            s.x = clampedPos.x;
+            s.y = clampedPos.y;
+          }
+          if (typeof s.targetX === 'number' && typeof s.targetY === 'number') {
+            const clampedTarget = clampPointToWarModeBattleArena(
+              s.targetX,
+              s.targetY,
+              room.arenaBounds,
+              40
+            );
+            if (clampedTarget.wasClamped) {
+              s.targetX = clampedTarget.x;
+              s.targetY = clampedTarget.y;
+            }
+          }
+        }
+
+        // En una batalla mientras haya una base o una nave o una defensa viva, esa batalla no ha culminado
+        const vitality = evaluateWarModeParticipantVitality({
+          playerId: part.playerId,
+          baseId: part.baseId,
+          bases: world.bases,
+          ships: world.ships,
+        });
+        if (vitality.isStillAliveInBattle) {
+          survivingParticipants.push(part);
+        } else {
+          removedParticipants.push(part);
+        }
+      }
+
+      if (removedParticipants.length > 0) {
+        for (const deadPart of removedParticipants) {
+          restoreBattleParticipantToHomeLocation(deadPart);
+          for (const other of room.participants) {
+            if (other.side !== deadPart.side) {
+              clearWarDeclarationsBetweenPlayers(deadPart.playerId, other.playerId);
+            }
+          }
+        }
+        room.participants = survivingParticipants;
+        worldDirty = true;
+      }
+
+      if (room.pendingWithdrawRequest) {
+        const reqStillInRoom = room.participants.some(
+          (p) => p.playerId === room.pendingWithdrawRequest?.requesterId
+        );
+        const appStillInRoom = room.participants.some(
+          (p) => p.playerId === room.pendingWithdrawRequest?.targetApproverId
+        );
+        if (!reqStillInRoom || !appStillInRoom) {
+          room.pendingWithdrawRequest = null;
+        }
+      }
+
+      const remAttackers = room.participants.filter((p) => p.side === 'attackers');
+      const remDefenders = room.participants.filter((p) => p.side === 'defenders');
+      if (remAttackers.length === 0 || remDefenders.length === 0) {
+        // Cuando termina una batalla por cualquier motivo, ese escenario desaparece del juego para no sobrecargarlo
+        concludeWarModeBattleRoom(room);
+      } else {
+        if (!remAttackers.some((p) => p.isLeader)) remAttackers[0].isLeader = true;
+        if (!remDefenders.some((p) => p.isLeader)) remDefenders[0].isLeader = true;
+        room.arenaBounds = computeWarModeBattleArenaBounds(
+          room.participants,
+          warCfg.arenaNavigationMarginU
+        );
+      }
+    }
+  }
+
+  // Si el Modo Guerra está activo y un jugador NO está en batalla (y Titanus NO está activo en su zona), sus naves no pueden pasar del perímetro de su base
+  const playersInActiveBattle = new Set<string>();
+  for (const room of world.activeBattleRooms) {
+    for (const part of room.participants) {
+      playersInActiveBattle.add(part.playerId);
+    }
+  }
+  const baseByOwnerOrId = new Map<string, StarBaseInstance>();
+  for (const b of world.bases) {
+    baseByOwnerOrId.set(b.id, b);
+    if (b.ownerId) baseByOwnerOrId.set(b.ownerId, b);
+  }
+  const maxOutsidePerimeterU = warCfg.outsideBattleShipPerimeterRadiusU;
+  for (const s of world.ships) {
+    if (
+      s.energy <= 0 ||
+      s.isPirate ||
+      s.isTitanus ||
+      s.isBlessCarrier ||
+      s.isBless2Carrier ||
+      s.blessProtectedTransit ||
+      playersInActiveBattle.has(s.ownerId)
+    ) {
+      continue;
+    }
+    const homeBase = baseByOwnerOrId.get(s.baseId) || baseByOwnerOrId.get(s.ownerId);
+    if (!homeBase) continue;
+    const baseZoneId = getBaseZoneId(homeBase);
+    if (
+      !shouldEnforceWarModeOutsideBattleShipPerimeter({
+        warModeConfig: warCfg,
+        isPlayerInActiveBattle: false,
+        isTitanusActiveInZone: isTitanusActiveInZoneOnServer(baseZoneId),
+      })
+    ) {
+      continue;
+    }
+    const clampedPos = clampPointToPlayerHomeBasePerimeter({
+      x: s.x,
+      y: s.y,
+      baseX: homeBase.x,
+      baseY: homeBase.y,
+      maxRadiusU: maxOutsidePerimeterU,
+    });
+    if (clampedPos.wasClamped) {
+      s.x = clampedPos.x;
+      s.y = clampedPos.y;
+    }
+    if (typeof s.targetX === 'number' && typeof s.targetY === 'number') {
+      const clampedTarget = clampPointToPlayerHomeBasePerimeter({
+        x: s.targetX,
+        y: s.targetY,
+        baseX: homeBase.x,
+        baseY: homeBase.y,
+        maxRadiusU: maxOutsidePerimeterU,
+      });
+      if (clampedTarget.wasClamped) {
+        s.targetX = clampedTarget.x;
+        s.targetY = clampedTarget.y;
+      }
+    }
+    if (typeof s.patrolEndX === 'number' && typeof s.patrolEndY === 'number') {
+      const clampedPatrol = clampPointToPlayerHomeBasePerimeter({
+        x: s.patrolEndX,
+        y: s.patrolEndY,
+        baseX: homeBase.x,
+        baseY: homeBase.y,
+        maxRadiusU: maxOutsidePerimeterU,
+      });
+      if (clampedPatrol.wasClamped) {
+        s.patrolEndX = clampedPatrol.x;
+        s.patrolEndY = clampedPatrol.y;
+      }
     }
   }
 }
@@ -3961,12 +4069,33 @@ function simulateWorldTick(dtSec: number): void {
       bState.exchangesByPlayer = {};
     }
 
+    const getEffectiveBlessDistanceToPlayerBase = (
+      b: StarBaseInstance,
+      blessX: number,
+      blessY: number
+    ): number => {
+      let dist = Math.hypot(b.x - blessX, b.y - blessY);
+      if (world.warModeConfig?.enabled && b.ownerId) {
+        const room = findPlayerActiveWarModeBattleRoom(b.ownerId, world.activeBattleRooms);
+        const part = room?.participants.find((p) => p.playerId === b.ownerId);
+        if (part) {
+          const homeDist = Math.hypot(part.savedHomeX - blessX, part.savedHomeY - blessY);
+          dist = Math.min(dist, homeDist);
+        }
+      }
+      return dist;
+    };
+
     const markPlayersInRangeOfBless = (blessX: number, blessY: number) => {
       for (const b of zoneBases) {
         if (!b.ownerId || b.ownerId.startsWith('faction-') || b.isDestroyed) continue;
-        const dist = Math.hypot(b.x - blessX, b.y - blessY);
+        const dist = getEffectiveBlessDistanceToPlayerBase(b, blessX, blessY);
+        const inBattleRoom = Boolean(
+          world.warModeConfig?.enabled &&
+            findPlayerActiveWarModeBattleRoom(b.ownerId, world.activeBattleRooms)
+        );
         if (
-          dist <= BLESS_ALERT_RANGE &&
+          (dist <= BLESS_ALERT_RANGE || inBattleRoom) &&
           !bState.inRangeRevealedPlayerIds!.includes(b.ownerId)
         ) {
           bState.inRangeRevealedPlayerIds!.push(b.ownerId);
@@ -3984,7 +4113,7 @@ function simulateWorldTick(dtSec: number): void {
       markPlayersInRangeOfBless(blessX, blessY);
       for (const b of zoneBases) {
         if (!b.ownerId || b.ownerId.startsWith('faction-') || b.isDestroyed) continue;
-        const dist = Math.hypot(b.x - blessX, b.y - blessY);
+        const dist = getEffectiveBlessDistanceToPlayerBase(b, blessX, blessY);
         if (dist <= BLESS_ALERT_RANGE && !bState.alertedPlayerIds.includes(b.ownerId)) {
           bState.alertedPlayerIds.push(b.ownerId);
           pushGalaxyMessage({
@@ -9260,26 +9389,50 @@ function simulateWorldTick(dtSec: number): void {
         }
         worldDirty = true;
       } else if (apState === 'expanding') {
+        const maxDomeRadius =
+          typeof sw.atomicPlasmaMaxDomeRadius === 'number' &&
+          Number.isFinite(sw.atomicPlasmaMaxDomeRadius) &&
+          sw.atomicPlasmaMaxDomeRadius > 0
+            ? sw.atomicPlasmaMaxDomeRadius
+            : getEffectiveAtomicPlasmaMaxDomeRadius({
+                warModeConfig: world.warModeConfig,
+                isShooterInBattleRoom: Boolean(
+                  base.ownerId && battleRoomByPlayerId.has(base.ownerId)
+                ),
+              });
+        sw.atomicPlasmaMaxDomeRadius = maxDomeRadius;
         const impactAt = sw.atomicPlasmaImpactAt || now;
         const impactElapsedSec = Math.max(0, (now - impactAt) / 1000);
         const expSpeed = getAtomicPlasmaDomeExpansionSpeed(impactElapsedSec);
         sw.atomicPlasmaDomeSpeed = expSpeed;
         const nextRadius = Math.min(
-          ATOMIC_PLASMA_MAX_DOME_RADIUS,
+          maxDomeRadius,
           (sw.atomicPlasmaDomeRadius || ATOMIC_PLASMA_PROJECTILE_CORE_RADIUS) + expSpeed * dtSec
         );
         sw.atomicPlasmaDomeRadius = nextRadius;
         applyAtomicPlasmaDomeDamageTick(nextRadius, false);
 
-        if (nextRadius >= ATOMIC_PLASMA_MAX_DOME_RADIUS) {
+        if (nextRadius >= maxDomeRadius) {
           sw.atomicPlasmaState = 'fading';
           sw.atomicPlasmaFadeStartedAt = now;
           sw.atomicPlasmaFadeEndsAt = now + ATOMIC_PLASMA_FADE_DURATION_MS;
         }
         worldDirty = true;
       } else if (apState === 'fading') {
+        const maxDomeRadius =
+          typeof sw.atomicPlasmaMaxDomeRadius === 'number' &&
+          Number.isFinite(sw.atomicPlasmaMaxDomeRadius) &&
+          sw.atomicPlasmaMaxDomeRadius > 0
+            ? sw.atomicPlasmaMaxDomeRadius
+            : getEffectiveAtomicPlasmaMaxDomeRadius({
+                warModeConfig: world.warModeConfig,
+                isShooterInBattleRoom: Boolean(
+                  base.ownerId && battleRoomByPlayerId.has(base.ownerId)
+                ),
+              });
+        sw.atomicPlasmaMaxDomeRadius = maxDomeRadius;
         const fadeEndsAt = sw.atomicPlasmaFadeEndsAt || now;
-        applyAtomicPlasmaDomeDamageTick(ATOMIC_PLASMA_MAX_DOME_RADIUS, true);
+        applyAtomicPlasmaDomeDamageTick(maxDomeRadius, true);
         if (now >= fadeEndsAt) {
           pushCombatFX({
             type: 'super_weapon_vanish_flash',
@@ -15156,6 +15309,28 @@ async function startServer() {
                 );
                 tx = arenaClamped.x;
                 ty = arenaClamped.y;
+              } else if (
+                shouldEnforceWarModeOutsideBattleShipPerimeter({
+                  warModeConfig: world.warModeConfig,
+                  isPlayerInActiveBattle: false,
+                  isTitanusActiveInZone: isTitanusCurrentlyActive,
+                })
+              ) {
+                const homeBase = world.bases.find(
+                  (b) => b.id === s.baseId || b.ownerId === player.id
+                );
+                if (homeBase) {
+                  const perimClamped = clampPointToPlayerHomeBasePerimeter({
+                    x: tx,
+                    y: ty,
+                    baseX: homeBase.x,
+                    baseY: homeBase.y,
+                    maxRadiusU: normalizeAdminWarModeConfig(world.warModeConfig)
+                      .outsideBattleShipPerimeterRadiusU,
+                  });
+                  tx = perimClamped.x;
+                  ty = perimClamped.y;
+                }
               }
               s.targetX = tx;
               s.targetY = ty;
@@ -15203,6 +15378,28 @@ async function startServer() {
                 );
                 endX = Math.round(arenaClamped.x);
                 endY = Math.round(arenaClamped.y);
+              } else if (
+                shouldEnforceWarModeOutsideBattleShipPerimeter({
+                  warModeConfig: world.warModeConfig,
+                  isPlayerInActiveBattle: false,
+                  isTitanusActiveInZone: isTitanusCurrentlyActive,
+                })
+              ) {
+                const homeBase = world.bases.find(
+                  (b) => b.id === s.baseId || b.ownerId === player.id
+                );
+                if (homeBase) {
+                  const perimClamped = clampPointToPlayerHomeBasePerimeter({
+                    x: endX,
+                    y: endY,
+                    baseX: homeBase.x,
+                    baseY: homeBase.y,
+                    maxRadiusU: normalizeAdminWarModeConfig(world.warModeConfig)
+                      .outsideBattleShipPerimeterRadiusU,
+                  });
+                  endX = Math.round(perimClamped.x);
+                  endY = Math.round(perimClamped.y);
+                }
               }
               s.patrolStartX = startX;
               s.patrolStartY = startY;
@@ -15445,13 +15642,14 @@ async function startServer() {
                     b.id !== targetBase!.id
                 )
                 .map((b) => ({ id: b.id, x: b.x, y: b.y }));
+              const warCfg = normalizeAdminWarModeConfig(world.warModeConfig);
               const attackerAnchor = computeWarModeAttackerAnchorPosition({
                 defenderX: defenderAnchorX,
                 defenderY: defenderAnchorY,
                 preferredFromX: myBase.x,
                 preferredFromY: myBase.y,
                 zoneId: battleZoneId,
-                attackDistance: WAR_MODE_ATTACKER_SPAWN_DISTANCE,
+                attackDistance: warCfg.attackerSpawnDistanceU,
                 otherBases: otherBasesInZone,
               });
 
@@ -15488,7 +15686,7 @@ async function startServer() {
                 luminousPowerUntil: nowWarMs + WAR_MODE_LUMINOUS_POWER_DURATION_MS,
               };
 
-              // Trasladar al atacante con su base, defensas y naves de guerra a 7,000 u del defensor con poder luminoso
+              // Trasladar al atacante con su base, defensas y naves de guerra a la distancia configurada del defensor con poder luminoso
               relocatePlayerEntitiesToBattleArena({
                 playerId: player.id,
                 base: myBase,
@@ -15499,7 +15697,7 @@ async function startServer() {
               const participants = [attackerParticipant, defenderParticipant];
               const arenaBounds = computeWarModeBattleArenaBounds(
                 participants,
-                WAR_MODE_ARENA_NAVIGATION_MARGIN
+                warCfg.arenaNavigationMarginU
               );
               openedBattleRoom = {
                 id: `war-room-${nowWarMs}-${Math.random().toString(36).slice(2, 7)}`,
@@ -15758,12 +15956,14 @@ async function startServer() {
             return;
           }
 
+          const warCfg = normalizeAdminWarModeConfig(world.warModeConfig);
           const joinableOffers = findJoinableWarModeBattlesForClanAlly({
             playerId: player.id,
             playerClanId: player.clanId,
             playerZoneId: getPlayerZoneId(player),
             activeBattleRooms: world.activeBattleRooms,
             clans: world.clans,
+            maxPlayersPerSide: warCfg.maxPlayersPerSide,
           });
           const requestedBattleId = payload?.battleId ? String(payload.battleId) : null;
           const chosenOffer = requestedBattleId
@@ -15772,7 +15972,7 @@ async function startServer() {
           if (!chosenOffer) {
             res.status(400).json({
               error:
-                'No hay una Sala de Batalla de tu clan disponible con cupo libre (máximo 3 contra 3).',
+                `No hay una Sala de Batalla de tu clan disponible con cupo libre (máximo ${warCfg.maxPlayersPerSide} contra ${warCfg.maxPlayersPerSide}).`,
             });
             return;
           }
@@ -15783,9 +15983,9 @@ async function startServer() {
             return;
           }
           const sideParticipants = room.participants.filter((p) => p.side === chosenOffer.side);
-          if (sideParticipants.length >= WAR_MODE_MAX_PLAYERS_PER_SIDE) {
+          if (sideParticipants.length >= warCfg.maxPlayersPerSide) {
             res.status(400).json({
-              error: 'Tu bando ya alcanzó el límite máximo de 3 jugadores en esta Sala de Batalla.',
+              error: `Tu bando ya alcanzó el límite máximo de ${warCfg.maxPlayersPerSide} jugadores en esta Sala de Batalla.`,
             });
             return;
           }
@@ -15808,7 +16008,7 @@ async function startServer() {
             opposingAnchorY: opposingLeader.battleY,
             allySlotIndex: existingAlliesCount + 1,
             zoneId: room.zoneId,
-            allyDistance: WAR_MODE_ALLY_SPAWN_DISTANCE,
+            allyDistance: warCfg.allySpawnDistanceU,
           });
 
           const joinNow = Date.now();
@@ -15842,7 +16042,7 @@ async function startServer() {
           room.participants.push(newParticipant);
           room.arenaBounds = computeWarModeBattleArenaBounds(
             room.participants,
-            WAR_MODE_ARENA_NAVIGATION_MARGIN
+            warCfg.arenaNavigationMarginU
           );
 
           if (!Array.isArray(player.declaredWarOnIds)) player.declaredWarOnIds = [];
@@ -15907,6 +16107,106 @@ async function startServer() {
             return;
           }
 
+          const warCfg = normalizeAdminWarModeConfig(world.warModeConfig);
+          const opposingParticipants = room.participants.filter(
+            (p) => p.side !== myPart.side && !p.withdrawn
+          );
+
+          // Caso 1: Uno de los dos primeros contrincantes principales (isLeader === true) solicita retirarse ->
+          // Debe esperar el visto bueno de su contrincante principal y pagar leaderWithdrawCostBlocks BLOCK
+          if (myPart.isLeader && opposingParticipants.length > 0) {
+            const requiredBlocks = warCfg.leaderWithdrawCostBlocks;
+            if ((player.blocks || 0) < requiredBlocks) {
+              res.status(400).json({
+                error: `Para retirarte de la batalla necesitas pagar ${requiredBlocks.toLocaleString()} BLOCK a tus contrincantes (tienes ${Math.floor(player.blocks || 0).toLocaleString()} BLOCK).`,
+              });
+              return;
+            }
+            const opposingLeader =
+              opposingParticipants.find((p) => p.isLeader) || opposingParticipants[0];
+
+            // Si el contrincante principal es una facción IA/bot, acepta automáticamente y cobra los BLOCK
+            if (opposingLeader.playerId.startsWith('faction-')) {
+              const dist = calculateWarModeWithdrawBlockDistribution({
+                totalBlocks: requiredBlocks,
+                isLeaderWithdrawal: true,
+                opposingParticipants,
+              });
+              player.blocks = Math.max(0, Math.round((player.blocks || 0) - requiredBlocks));
+              sealPlayerAccountResources(player, DATA_DIR);
+              for (const [oppPlayerId, amountBlocks] of Object.entries(dist.payouts)) {
+                const oppPlayer = world.players[oppPlayerId];
+                if (oppPlayer && amountBlocks > 0) {
+                  oppPlayer.blocks = Math.round((oppPlayer.blocks || 0) + amountBlocks);
+                  sealPlayerAccountResources(oppPlayer, DATA_DIR);
+                }
+              }
+            } else {
+              room.pendingWithdrawRequest = {
+                requesterId: player.id,
+                requesterName: player.username,
+                requesterSide: myPart.side,
+                targetApproverId: opposingLeader.playerId,
+                targetApproverName: opposingLeader.username || 'Contrincante',
+                costBlocks: requiredBlocks,
+                requestedAt: Date.now(),
+              };
+              saveWorldToDisk(world);
+              broadcastStateSnapshot(true);
+              res.json({
+                ok: true,
+                pendingApproval: true,
+                message: `Solicitud de retiro enviada a ${opposingLeader.username} (Pago: ${requiredBlocks.toLocaleString()} BLOCK si acepta). La batalla continúa mientras responde.`,
+              });
+              return;
+            }
+          } else if (!myPart.isLeader && opposingParticipants.length > 0) {
+            // Caso 2: Un aliado que se integró (no es de los 2 primeros contrincantes) puede retirarse sin consentimiento,
+            // pero debe pagar allyWithdrawCostBlocks BLOCK que se reparten en partes equitativas entre los contrincantes en guerra
+            const requiredBlocks = warCfg.allyWithdrawCostBlocks;
+            if (requiredBlocks > 0) {
+              if ((player.blocks || 0) < requiredBlocks) {
+                res.status(400).json({
+                  error: `Para retirarte de la batalla necesitas pagar ${requiredBlocks.toLocaleString()} BLOCK a tus contrincantes (tienes ${Math.floor(player.blocks || 0).toLocaleString()} BLOCK).`,
+                });
+                return;
+              }
+              const dist = calculateWarModeWithdrawBlockDistribution({
+                totalBlocks: requiredBlocks,
+                isLeaderWithdrawal: false,
+                opposingParticipants,
+              });
+              player.blocks = Math.max(0, Math.round((player.blocks || 0) - requiredBlocks));
+              sealPlayerAccountResources(player, DATA_DIR);
+              for (const [oppPlayerId, amountBlocks] of Object.entries(dist.payouts)) {
+                const oppPlayer = world.players[oppPlayerId];
+                if (oppPlayer && amountBlocks > 0) {
+                  oppPlayer.blocks = Math.round((oppPlayer.blocks || 0) + amountBlocks);
+                  sealPlayerAccountResources(oppPlayer, DATA_DIR);
+                  pushGalaxyMessage({
+                    recipientId: oppPlayer.id,
+                    senderId: player.id,
+                    senderName: player.username,
+                    subject: `Pago por Retiro de Batalla: +${amountBlocks.toLocaleString()} BLOCK de ${player.username}`,
+                    body: `El comandante aliado ${player.username} se retiró de la Sala de Batalla pagando ${requiredBlocks.toLocaleString()} BLOCK en partes equitativas a los contrincantes. Has recibido +${amountBlocks.toLocaleString()} BLOCK.`,
+                    category: 'war_suspended',
+                    urgent: false,
+                    read: false,
+                    alertDismissed: true,
+                    relatedBaseId: myPart.baseId,
+                    relatedBaseName: player.username,
+                    relatedBaseX: myPart.savedHomeX,
+                    relatedBaseY: myPart.savedHomeY,
+                  });
+                }
+              }
+            }
+          }
+
+          if (room.pendingWithdrawRequest?.requesterId === player.id) {
+            room.pendingWithdrawRequest = null;
+          }
+
           // Restaurar al jugador a su lugar original (base, defensas y naves) y limpiar guerra con el bando contrario
           restoreBattleParticipantToHomeLocation(myPart);
           for (const other of room.participants) {
@@ -15946,7 +16246,7 @@ async function startServer() {
             }
             room.arenaBounds = computeWarModeBattleArenaBounds(
               room.participants,
-              WAR_MODE_ARENA_NAVIGATION_MARGIN
+              warCfg.arenaNavigationMarginU
             );
           }
 
@@ -15956,8 +16256,151 @@ async function startServer() {
             ok: true,
             homeX: myPart.savedHomeX,
             homeY: myPart.savedHomeY,
-            message:
-              'Te has retirado de la Sala de Batalla. Tu Base Estelar, defensas y naves han regresado a su ubicación original.',
+            message: !myPart.isLeader && warCfg.allyWithdrawCostBlocks > 0
+              ? `Te has retirado de la Sala de Batalla pagando ${warCfg.allyWithdrawCostBlocks.toLocaleString()} BLOCK a tus contrincantes. Tu Base Estelar, defensas y naves han regresado a su ubicación original.`
+              : 'Te has retirado de la Sala de Batalla. Tu Base Estelar, defensas y naves han regresado a su ubicación original.',
+          });
+          return;
+        }
+
+        case 'war_mode_respond_withdraw_request': {
+          const battleId = payload?.battleId ? String(payload.battleId) : null;
+          const accept = Boolean(payload?.accept);
+          const room =
+            (battleId && Array.isArray(world.activeBattleRooms)
+              ? world.activeBattleRooms.find((r) => r.id === battleId) || null
+              : null) ||
+            findPlayerActiveWarModeBattleRoom(player.id, world.activeBattleRooms);
+
+          if (!room || !room.pendingWithdrawRequest) {
+            res.status(400).json({
+              error: 'No hay ninguna solicitud de retiro activa en esta Sala de Batalla.',
+            });
+            return;
+          }
+
+          const req = room.pendingWithdrawRequest;
+          const isApprover =
+            player.id === req.targetApproverId ||
+            room.participants.some(
+              (p) => p.playerId === player.id && p.side !== req.requesterSide && p.isLeader
+            );
+          const isRequesterCancelling = !accept && player.id === req.requesterId;
+
+          if (!isApprover && !isRequesterCancelling) {
+            res.status(403).json({
+              error: 'Solo el contrincante principal puede dar el visto bueno o cancelar esta solicitud de retiro.',
+            });
+            return;
+          }
+
+          if (!accept) {
+            room.pendingWithdrawRequest = null;
+            saveWorldToDisk(world);
+            broadcastStateSnapshot(true);
+            res.json({
+              ok: true,
+              accepted: false,
+              message: isRequesterCancelling
+                ? 'Solicitud de retiro cancelada. La batalla continúa.'
+                : `Rechazaste el retiro de ${req.requesterName}. ¡La batalla continúa!`,
+            });
+            return;
+          }
+
+          const requesterPart = room.participants.find((p) => p.playerId === req.requesterId);
+          const requesterPlayer = world.players[req.requesterId];
+          if (!requesterPart || !requesterPlayer) {
+            room.pendingWithdrawRequest = null;
+            saveWorldToDisk(world);
+            broadcastStateSnapshot(true);
+            res.status(400).json({
+              error: 'El comandante solicitante ya no se encuentra en la Sala de Batalla.',
+            });
+            return;
+          }
+
+          const warCfg = normalizeAdminWarModeConfig(world.warModeConfig);
+          const costBlocks = Math.max(0, Math.round(req.costBlocks ?? warCfg.leaderWithdrawCostBlocks));
+          if ((requesterPlayer.blocks || 0) < costBlocks) {
+            room.pendingWithdrawRequest = null;
+            saveWorldToDisk(world);
+            broadcastStateSnapshot(true);
+            res.status(400).json({
+              error: `${requesterPlayer.username} ya no dispone de los ${costBlocks.toLocaleString()} BLOCK requeridos para retirarse.`,
+            });
+            return;
+          }
+
+          const opposingParticipants = room.participants.filter(
+            (p) => p.side !== requesterPart.side && !p.withdrawn
+          );
+          const dist = calculateWarModeWithdrawBlockDistribution({
+            totalBlocks: costBlocks,
+            isLeaderWithdrawal: true,
+            opposingParticipants,
+          });
+
+          if (costBlocks > 0 && dist.totalDistributedBlocks > 0) {
+            requesterPlayer.blocks = Math.max(0, Math.round((requesterPlayer.blocks || 0) - costBlocks));
+            sealPlayerAccountResources(requesterPlayer, DATA_DIR);
+            for (const [oppPlayerId, amountBlocks] of Object.entries(dist.payouts)) {
+              const oppPlayer = world.players[oppPlayerId];
+              if (oppPlayer && amountBlocks > 0) {
+                oppPlayer.blocks = Math.round((oppPlayer.blocks || 0) + amountBlocks);
+                sealPlayerAccountResources(oppPlayer, DATA_DIR);
+                pushGalaxyMessage({
+                  recipientId: oppPlayer.id,
+                  senderId: requesterPlayer.id,
+                  senderName: requesterPlayer.username,
+                  subject: `Retiro Aceptado: Recibiste +${amountBlocks.toLocaleString()} BLOCK de ${requesterPlayer.username}`,
+                  body: `Se aceptó el retiro de ${requesterPlayer.username} de la Sala de Batalla por ${costBlocks.toLocaleString()} BLOCK (repartidos dando mayor cantidad al contrincante principal). Has recibido +${amountBlocks.toLocaleString()} BLOCK.`,
+                  category: 'war_suspended',
+                  urgent: false,
+                  read: false,
+                  alertDismissed: true,
+                  relatedBaseId: requesterPart.baseId,
+                  relatedBaseName: requesterPlayer.username,
+                  relatedBaseX: requesterPart.savedHomeX,
+                  relatedBaseY: requesterPart.savedHomeY,
+                });
+              }
+            }
+          }
+
+          const myAward = dist.payouts[player.id] || 0;
+          room.pendingWithdrawRequest = null;
+
+          // Retirar al solicitante y si era una batalla entre los primeros o ya no quedan en su lado, concluir la sala
+          restoreBattleParticipantToHomeLocation(requesterPart);
+          for (const other of room.participants) {
+            if (other.side !== requesterPart.side) {
+              clearWarDeclarationsBetweenPlayers(requesterPart.playerId, other.playerId);
+            }
+          }
+          room.participants = room.participants.filter((p) => p.playerId !== requesterPart.playerId);
+
+          const remainingReqSide = room.participants.filter((p) => p.side === requesterPart.side);
+          const remainingOppSide = room.participants.filter((p) => p.side !== requesterPart.side);
+
+          if (remainingReqSide.length === 0 || remainingOppSide.length === 0) {
+            concludeWarModeBattleRoom(room);
+          } else {
+            if (!remainingReqSide.some((p) => p.isLeader)) {
+              remainingReqSide[0].isLeader = true;
+            }
+            room.arenaBounds = computeWarModeBattleArenaBounds(
+              room.participants,
+              warCfg.arenaNavigationMarginU
+            );
+          }
+
+          saveWorldToDisk(world);
+          broadcastStateSnapshot(true);
+          res.json({
+            ok: true,
+            accepted: true,
+            message: `Aceptaste el retiro de ${requesterPlayer.username}. Recibiste +${myAward.toLocaleString()} BLOCK y los combatientes se han retirado de la batalla.`,
           });
           return;
         }
@@ -15968,44 +16411,11 @@ async function startServer() {
             world.activeBattleRooms
           );
           if (world.warModeConfig?.enabled && activeRoomForSuspend) {
-            const myPart = activeRoomForSuspend.participants.find((p) => p.playerId === player.id);
-            if (myPart) {
-              restoreBattleParticipantToHomeLocation(myPart);
-              for (const other of activeRoomForSuspend.participants) {
-                if (other.side !== myPart.side) {
-                  clearWarDeclarationsBetweenPlayers(player.id, other.playerId);
-                }
-              }
-              activeRoomForSuspend.participants = activeRoomForSuspend.participants.filter(
-                (p) => p.playerId !== player.id
-              );
-              const remAttackers = activeRoomForSuspend.participants.filter(
-                (p) => p.side === 'attackers'
-              );
-              const remDefenders = activeRoomForSuspend.participants.filter(
-                (p) => p.side === 'defenders'
-              );
-              if (remAttackers.length === 0 || remDefenders.length === 0) {
-                concludeWarModeBattleRoom(activeRoomForSuspend);
-              } else {
-                if (!remAttackers.some((p) => p.isLeader)) remAttackers[0].isLeader = true;
-                if (!remDefenders.some((p) => p.isLeader)) remDefenders[0].isLeader = true;
-                activeRoomForSuspend.arenaBounds = computeWarModeBattleArenaBounds(
-                  activeRoomForSuspend.participants,
-                  WAR_MODE_ARENA_NAVIGATION_MARGIN
-                );
-              }
-              saveWorldToDisk(world);
-              broadcastStateSnapshot(true);
-              res.json({
-                ok: true,
-                homeX: myPart.savedHomeX,
-                homeY: myPart.savedHomeY,
-                message:
-                  'Te has retirado de la Sala de Batalla y tu Base Estelar, defensas y naves han regresado a su lugar.',
-              });
-              return;
-            }
+            res.status(400).json({
+              error:
+                'En Modo Guerra debes usar el botón "Retirarse" arriba a la derecha para solicitar el retiro de la Sala de Batalla.',
+            });
+            return;
           }
 
           const rawBaseId = payload?.targetBaseId ? String(payload.targetBaseId) : null;
@@ -17553,13 +17963,31 @@ async function startServer() {
             res.status(400).json({ error: 'La nave de intercambios Bless no se encuentra en el escenario en este momento.' });
             return;
           }
+          const activeBattleRoomForBless = world.warModeConfig?.enabled
+            ? findPlayerActiveWarModeBattleRoom(player.id, world.activeBattleRooms)
+            : null;
+          const battlePartForBless = activeBattleRoomForBless?.participants.find(
+            (p) => p.playerId === player.id
+          );
+          const effectiveBaseXForBless =
+            battlePartForBless &&
+            Math.hypot(battlePartForBless.savedHomeX - activeBlessShip.x, battlePartForBless.savedHomeY - activeBlessShip.y) <
+              Math.hypot(base.x - activeBlessShip.x, base.y - activeBlessShip.y)
+              ? battlePartForBless.savedHomeX
+              : base.x;
+          const effectiveBaseYForBless =
+            battlePartForBless &&
+            Math.hypot(battlePartForBless.savedHomeX - activeBlessShip.x, battlePartForBless.savedHomeY - activeBlessShip.y) <
+              Math.hypot(base.x - activeBlessShip.x, base.y - activeBlessShip.y)
+              ? battlePartForBless.savedHomeY
+              : base.y;
           const interactionCheck = canBaseInteractWithBless({
             blessPhase: bState.phase,
             blessX: activeBlessShip.x,
             blessY: activeBlessShip.y,
-            baseX: base.x,
-            baseY: base.y,
-            maxRange: BLESS_INTERACTION_RANGE,
+            baseX: effectiveBaseXForBless,
+            baseY: effectiveBaseYForBless,
+            maxRange: activeBattleRoomForBless ? Math.max(BLESS_INTERACTION_RANGE, 100000) : BLESS_INTERACTION_RANGE,
           });
           if (!interactionCheck.allowed) {
             res.status(400).json({ error: interactionCheck.reason || 'No puedes intercambiar en este momento.' });
@@ -17829,10 +18257,46 @@ async function startServer() {
             GALACTIC_JUMP_MAX_SHIPS
           );
           const playerZoneId = getPlayerZoneId(player);
+          let effectiveJumpTargetX = rawTargetX;
+          let effectiveJumpTargetY = rawTargetY;
+          if (world.warModeConfig?.enabled) {
+            const activeBattleRoom = findPlayerActiveWarModeBattleRoom(
+              player.id,
+              world.activeBattleRooms
+            );
+            if (activeBattleRoom) {
+              const clampedJump = clampPointToWarModeBattleArena(
+                effectiveJumpTargetX,
+                effectiveJumpTargetY,
+                activeBattleRoom.arenaBounds,
+                40
+              );
+              effectiveJumpTargetX = clampedJump.x;
+              effectiveJumpTargetY = clampedJump.y;
+            } else if (
+              base &&
+              shouldEnforceWarModeOutsideBattleShipPerimeter({
+                warModeConfig: world.warModeConfig,
+                isPlayerInActiveBattle: false,
+                isTitanusActiveInZone: isTitanusActiveInZoneOnServer(playerZoneId),
+              })
+            ) {
+              const clampedJump = clampPointToPlayerHomeBasePerimeter({
+                x: effectiveJumpTargetX,
+                y: effectiveJumpTargetY,
+                baseX: base.x,
+                baseY: base.y,
+                maxRadiusU: normalizeAdminWarModeConfig(world.warModeConfig)
+                  .outsideBattleShipPerimeterRadiusU,
+              });
+              effectiveJumpTargetX = clampedJump.x;
+              effectiveJumpTargetY = clampedJump.y;
+            }
+          }
           const destinations = computeGalacticJumpDestinations({
             ships: jumpingShips,
-            targetX: rawTargetX,
-            targetY: rawTargetY,
+            targetX: effectiveJumpTargetX,
+            targetY: effectiveJumpTargetY,
             zoneId: playerZoneId,
           });
           const destById = new Map(destinations.map((d) => [d.shipId, d]));
@@ -18494,6 +18958,15 @@ async function startServer() {
           player.lastAtomicPlasmaUsedAt = nowTs;
           player.lastAtomicPlasmaPurchasedAt = nowTs;
 
+          const shooterInBattleRoom = Boolean(
+            world.warModeConfig?.enabled &&
+              findPlayerActiveWarModeBattleRoom(player.id, world.activeBattleRooms)
+          );
+          const effectiveAtomicMaxDomeRadius = getEffectiveAtomicPlasmaMaxDomeRadius({
+            warModeConfig: world.warModeConfig,
+            isShooterInBattleRoom: shooterInBattleRoom,
+          });
+
           const mountDist = STAR_BASE_OUTER_RADIUS * 0.76;
           const swX = base.x + Math.cos(sw.mountAngleRad) * mountDist;
           const swY = base.y + Math.sin(sw.mountAngleRad) * mountDist;
@@ -18508,6 +18981,7 @@ async function startServer() {
           sw.atomicPlasmaLaunchedAt = null;
           sw.atomicPlasmaImpactAt = null;
           sw.atomicPlasmaDomeRadius = 0;
+          sw.atomicPlasmaMaxDomeRadius = effectiveAtomicMaxDomeRadius;
           sw.atomicPlasmaFadeStartedAt = null;
           sw.atomicPlasmaFadeEndsAt = null;
           sw.atomicPlasmaLastDamageTickByTargetId = {};
@@ -18533,7 +19007,7 @@ async function startServer() {
             zoneId: baseZoneId,
           });
 
-          // Alerta de emergencia 2: cuando es disparado y comienza a cargar (4s) avisa a todo usuario enemigo en la misma zona en el rango de alcance (30,000 u)
+          // Alerta de emergencia 2: cuando es disparado y comienza a cargar (4s) avisa a todo usuario enemigo en la misma zona en el rango de alcance
           const warsMap: Record<string, string[]> = {};
           for (const p of Object.values(world.players)) {
             warsMap[p.id] = p.declaredWarOnIds || [];
@@ -18550,13 +19024,13 @@ async function startServer() {
             const baseInReach =
               enemyBase &&
               Math.hypot(enemyBase.x - targetX, enemyBase.y - targetY) <=
-                ATOMIC_PLASMA_MAX_DOME_RADIUS + STAR_BASE_OUTER_RADIUS;
+                effectiveAtomicMaxDomeRadius + STAR_BASE_OUTER_RADIUS;
             const shipInReach = world.ships.some(
               (s) =>
                 s.ownerId === otherPlayer.id &&
                 s.energy > 0 &&
                 getShipZoneId(s) === baseZoneId &&
-                Math.hypot(s.x - targetX, s.y - targetY) <= ATOMIC_PLASMA_MAX_DOME_RADIUS
+                Math.hypot(s.x - targetX, s.y - targetY) <= effectiveAtomicMaxDomeRadius
             );
 
             if (baseInReach || shipInReach) {
@@ -18572,7 +19046,7 @@ async function startServer() {
                     : baseInReach
                     ? 'Base Estelar está'
                     : 'flota está'
-                } dentro del radio de expansión de ${ATOMIC_PLASMA_MAX_DOME_RADIUS.toLocaleString()} u de la cúpula de plasma letal.`,
+                } dentro del radio de expansión de ${effectiveAtomicMaxDomeRadius.toLocaleString()} u de la cúpula de plasma letal.`,
                 category: 'war_declared',
                 urgent: true,
                 relatedBaseId: enemyBase?.id ?? base.id,
@@ -18639,7 +19113,7 @@ async function startServer() {
           broadcastStateSnapshot(true);
           res.json({
             ok: true,
-            message: `¡ATOMIC PLASMA cargando energía (4s · consumiendo ${fireCrystalCheck.totalToConsume.toLocaleString()} Crystal / 80%) hacia [${targetX}, ${targetY}]! La gran bola de plasma saldrá a 20 → 70 → 850 u/s y formará la cúpula de ${ATOMIC_PLASMA_MAX_DOME_RADIUS.toLocaleString()} u.${
+            message: `¡ATOMIC PLASMA cargando energía (4s · consumiendo ${fireCrystalCheck.totalToConsume.toLocaleString()} Crystal / 80%) hacia [${targetX}, ${targetY}]! La gran bola de plasma saldrá a 20 → 70 → 850 u/s y formará la cúpula de ${effectiveAtomicMaxDomeRadius.toLocaleString()} u.${
               alertedEnemyIds.size > 0
                 ? ` Alerta de emergencia enviada a ${alertedEnemyIds.size} enemigo(s) en rango.`
                 : ''

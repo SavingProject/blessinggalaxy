@@ -4082,12 +4082,43 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   </span>
                 </div>
                 <p className="text-xs text-slate-300 mt-1 max-w-4xl leading-relaxed">
-                  Cuando está activado, al pulsar el botón <strong className="text-rose-200">Atacar</strong> se envía alerta urgente al comandante objetivo y a los miembros de su clan, abriendo una <strong className="text-amber-200">Sala de Batalla aislada</strong> donde el atacante aparece con <strong className="text-cyan-200">Poder Luminoso a {WAR_MODE_ATTACKER_SPAWN_DISTANCE.toLocaleString()} u</strong> de su objetivo con toda su base, defensas y naves. Entre ellos solo se ven y procesan quienes participan en esa batalla (navegación hasta <strong className="text-cyan-200">{WAR_MODE_ARENA_NAVIGATION_MARGIN.toLocaleString()} u</strong> alrededor del escenario), descargando por completo al servidor y a los jugadores de cargar toda la zona.
+                  Cuando está activado, al pulsar el botón <strong className="text-rose-200">Atacar</strong> se envía alerta urgente al comandante objetivo y a los miembros de su clan, abriendo una <strong className="text-amber-200">Sala de Batalla aislada</strong> donde el atacante aparece con <strong className="text-cyan-200">Poder Luminoso a {warModeConfig.attackerSpawnDistanceU.toLocaleString()} u</strong> de su objetivo con toda su base, defensas y naves. Entre ellos solo se ven y procesan quienes participan en esa batalla (navegación hasta <strong className="text-cyan-200">{warModeConfig.arenaNavigationMarginU.toLocaleString()} u</strong> alrededor del escenario), descargando por completo al servidor y a los jugadores de cargar toda la zona.
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="admin-save-war-mode-config-btn"
+                disabled={savingBusy}
+                onClick={() =>
+                  void handleSaveWarModeConfig(
+                    warModeConfig,
+                    'Parámetros de Modo Guerra y Sala de Batalla guardados y aplicados en tiempo real.'
+                  )
+                }
+                className="rounded-xl border border-amber-400/70 bg-amber-500/20 hover:bg-amber-500/30 px-3.5 py-2 text-xs font-extrabold uppercase tracking-wider text-amber-200 transition cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Guardar Parámetros</span>
+              </button>
+              <button
+                type="button"
+                data-testid="admin-reset-war-mode-defaults-btn"
+                disabled={savingBusy}
+                onClick={() => {
+                  const defaults = createDefaultAdminWarModeConfig(warModeConfig.enabled);
+                  setWarModeConfig(defaults);
+                  void handleSaveWarModeConfig(
+                    defaults,
+                    'Valores por defecto del Modo Guerra restaurados y guardados.'
+                  );
+                }}
+                className="rounded-xl border border-slate-600 bg-slate-800/80 hover:bg-slate-700/80 px-3 py-2 text-xs font-bold text-slate-200 transition cursor-pointer"
+              >
+                Restaurar Defecto
+              </button>
               <button
                 type="button"
                 data-testid="admin-toggle-war-mode-btn"
@@ -4104,31 +4135,298 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </div>
           </div>
 
+          {/* Formulario editable de todos los parámetros del Modo Batalla / Modo Guerra */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-xl border border-rose-500/30 bg-slate-950/85 p-4 text-xs">
+            <label className="space-y-1">
+              <span className="block font-extrabold text-amber-200">
+                Distancia Base Atacante (u)
+              </span>
+              <input
+                type="number"
+                data-testid="admin-war-mode-attacker-distance-input"
+                min={1200}
+                max={40000}
+                step={100}
+                value={warModeConfig.attackerSpawnDistanceU}
+                onChange={(e) =>
+                  setWarModeConfig((prev) => ({
+                    ...prev,
+                    attackerSpawnDistanceU: Number(e.target.value) || 0,
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-white focus:border-amber-400 focus:outline-none"
+              />
+              <span className="block text-[10px] text-slate-400">
+                Distancia a la que aparece el atacante frente al defensor (defecto: 7,000 u).
+              </span>
+            </label>
+
+            <label className="space-y-1">
+              <span className="block font-extrabold text-rose-200">
+                Distancia Bases Aliadas (u)
+              </span>
+              <input
+                type="number"
+                data-testid="admin-war-mode-ally-distance-input"
+                min={250}
+                max={15000}
+                step={50}
+                value={warModeConfig.allySpawnDistanceU}
+                onChange={(e) =>
+                  setWarModeConfig((prev) => ({
+                    ...prev,
+                    allySpawnDistanceU: Number(e.target.value) || 0,
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-white focus:border-rose-400 focus:outline-none"
+              />
+              <span className="block text-[10px] text-slate-400">
+                Distancia a la que aparece un aliado de clan junto a su líder (defecto: 700 u).
+              </span>
+            </label>
+
+            <label className="space-y-1">
+              <span className="block font-extrabold text-cyan-200">
+                Radio Perímetro Escenario Batalla (u)
+              </span>
+              <input
+                type="number"
+                data-testid="admin-war-mode-arena-margin-input"
+                min={500}
+                max={25000}
+                step={100}
+                value={warModeConfig.arenaNavigationMarginU}
+                onChange={(e) =>
+                  setWarModeConfig((prev) => ({
+                    ...prev,
+                    arenaNavigationMarginU: Number(e.target.value) || 0,
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-white focus:border-cyan-400 focus:outline-none"
+              />
+              <span className="block text-[10px] text-slate-400">
+                Límite navegable alrededor del escenario de batalla (defecto: 2,000 u).
+              </span>
+            </label>
+
+            <label className="space-y-1">
+              <span className="block font-extrabold text-emerald-200">
+                Perímetro Naves Fuera de Batalla (u)
+              </span>
+              <input
+                type="number"
+                data-testid="admin-war-mode-ship-perimeter-input"
+                min={400}
+                max={40000}
+                step={100}
+                value={warModeConfig.outsideBattleShipPerimeterRadiusU}
+                onChange={(e) =>
+                  setWarModeConfig((prev) => ({
+                    ...prev,
+                    outsideBattleShipPerimeterRadiusU: Number(e.target.value) || 0,
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-white focus:border-emerald-400 focus:outline-none"
+              />
+              <span className="block text-[10px] text-slate-400">
+                Si no estás en batalla, las naves no pueden pasar de este perímetro (defecto: 2,000 u).
+              </span>
+            </label>
+
+            <label className="space-y-1">
+              <span className="block font-extrabold text-fuchsia-200">
+                Radio Máx. Atomic Plasma en Batalla (u)
+              </span>
+              <input
+                type="number"
+                data-testid="admin-war-mode-atomic-radius-input"
+                min={500}
+                max={30000}
+                step={250}
+                value={warModeConfig.battleAtomicPlasmaMaxRadiusU}
+                onChange={(e) =>
+                  setWarModeConfig((prev) => ({
+                    ...prev,
+                    battleAtomicPlasmaMaxRadiusU: Number(e.target.value) || 0,
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-white focus:border-fuchsia-400 focus:outline-none"
+              />
+              <span className="block text-[10px] text-slate-400">
+                Alcance máximo alrededor de un disparo Atomic Plasma en batalla (defecto: 5,000 u).
+              </span>
+            </label>
+
+            <label className="space-y-1">
+              <span className="block font-extrabold text-sky-200">
+                Radio Zoom 1.00x en Propia Base (u)
+              </span>
+              <input
+                type="number"
+                data-testid="admin-war-mode-home-zoom-radius-input"
+                min={400}
+                max={25000}
+                step={100}
+                value={warModeConfig.homeBaseZoomRadiusU}
+                onChange={(e) =>
+                  setWarModeConfig((prev) => ({
+                    ...prev,
+                    homeBaseZoomRadiusU: Number(e.target.value) || 0,
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-white focus:border-sky-400 focus:outline-none"
+              />
+              <span className="block text-[10px] text-slate-400">
+                Área alrededor de la propia base con zoom completo 1.00x (defecto: 2,000 u).
+              </span>
+            </label>
+
+            <label className="space-y-1">
+              <span className="block font-extrabold text-amber-200">
+                Máx. Jugadores por Bando
+              </span>
+              <input
+                type="number"
+                data-testid="admin-war-mode-max-players-input"
+                min={1}
+                max={5}
+                step={1}
+                value={warModeConfig.maxPlayersPerSide}
+                onChange={(e) =>
+                  setWarModeConfig((prev) => ({
+                    ...prev,
+                    maxPlayersPerSide: Number(e.target.value) || 1,
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-white focus:border-amber-400 focus:outline-none"
+              />
+              <span className="block text-[10px] text-slate-400">
+                Cantidad máxima por bando en la sala de batalla (defecto: 3 vs 3).
+              </span>
+            </label>
+
+            <label className="space-y-1">
+              <span className="block font-extrabold text-cyan-200">
+                Zoom Máximo Vista Aérea (x)
+              </span>
+              <input
+                type="number"
+                data-testid="admin-war-mode-outside-zoom-input"
+                min={0.05}
+                max={1.0}
+                step={0.01}
+                value={warModeConfig.outsideBattleMaxZoom}
+                onChange={(e) =>
+                  setWarModeConfig((prev) => ({
+                    ...prev,
+                    outsideBattleMaxZoom: Number(e.target.value) || 0.14,
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-white focus:border-cyan-400 focus:outline-none"
+              />
+              <span className="block text-[10px] text-slate-400">
+                Zoom aéreo máximo en el resto del mapa fuera de batalla (defecto: 0.14x).
+              </span>
+            </label>
+
+            <label className="space-y-1">
+              <span className="block font-extrabold text-sky-200">
+                Zoom Máximo al Aparecer Titanus (x)
+              </span>
+              <input
+                type="number"
+                data-testid="admin-war-mode-titanus-zoom-input"
+                min={0.14}
+                max={1.0}
+                step={0.05}
+                value={warModeConfig.titanusActiveMaxZoom}
+                onChange={(e) =>
+                  setWarModeConfig((prev) => ({
+                    ...prev,
+                    titanusActiveMaxZoom: Number(e.target.value) || 0.8,
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-white focus:border-sky-400 focus:outline-none"
+              />
+              <span className="block text-[10px] text-slate-400">
+                Zoom máximo y movimiento libre en todo el mapa cuando aparece Titanus (defecto: 0.80x).
+              </span>
+            </label>
+
+            <label className="space-y-1">
+              <span className="block font-extrabold text-amber-200">
+                Costo Retiro Contrincante Principal (BLOCK)
+              </span>
+              <input
+                type="number"
+                data-testid="admin-war-mode-leader-withdraw-blocks-input"
+                min={0}
+                max={1000000}
+                step={50}
+                value={warModeConfig.leaderWithdrawCostBlocks}
+                onChange={(e) =>
+                  setWarModeConfig((prev) => ({
+                    ...prev,
+                    leaderWithdrawCostBlocks: Math.max(0, Number(e.target.value) || 0),
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-white focus:border-amber-400 focus:outline-none"
+              />
+              <span className="block text-[10px] text-slate-400">
+                BLOCK que paga uno de los primeros contrincantes al aceptarse su retiro (más al rival inicial; defecto: 500).
+              </span>
+            </label>
+
+            <label className="space-y-1">
+              <span className="block font-extrabold text-rose-200">
+                Costo Retiro Aliado Adicional (BLOCK)
+              </span>
+              <input
+                type="number"
+                data-testid="admin-war-mode-ally-withdraw-blocks-input"
+                min={0}
+                max={1000000}
+                step={50}
+                value={warModeConfig.allyWithdrawCostBlocks}
+                onChange={(e) =>
+                  setWarModeConfig((prev) => ({
+                    ...prev,
+                    allyWithdrawCostBlocks: Math.max(0, Number(e.target.value) || 0),
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 font-mono text-white focus:border-rose-400 focus:outline-none"
+              />
+              <span className="block text-[10px] text-slate-400">
+                BLOCK que paga un aliado al retirarse sin aprobación, repartido equitativamente entre rivales (defecto: 250).
+              </span>
+            </label>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
             <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 space-y-1.5">
               <div className="font-extrabold text-amber-300 uppercase tracking-wide">
-                1. Sala de Batalla a {WAR_MODE_ATTACKER_SPAWN_DISTANCE.toLocaleString()} u y Límite {WAR_MODE_ARENA_NAVIGATION_MARGIN.toLocaleString()} u
+                1. Sala de Batalla a {warModeConfig.attackerSpawnDistanceU.toLocaleString()} u y Titanus ({warModeConfig.titanusActiveMaxZoom.toFixed(2)}x)
               </div>
               <p className="text-slate-300 leading-relaxed">
-                Al pulsar <strong>Atacar</strong>, el atacante aparece con Poder Luminoso a <strong>{WAR_MODE_ATTACKER_SPAWN_DISTANCE.toLocaleString()} u</strong> del defensor junto con su Base Estelar, nodo de cristal, defensas y naves de guerra. Los participantes solo ven a los integrantes de su sala y navegan hasta <strong>{WAR_MODE_ARENA_NAVIGATION_MARGIN.toLocaleString()} u</strong> alrededor del escenario entre las bases.
+                Al pulsar <strong>Atacar</strong>, el atacante aparece con Poder Luminoso a <strong>{warModeConfig.attackerSpawnDistanceU.toLocaleString()} u</strong> del defensor. Cuando aparece <strong>Titanus</strong>, todos son amigos, pueden moverse libremente por el mapa y acercarse hasta <strong>{warModeConfig.titanusActiveMaxZoom.toFixed(2)}x</strong> para atacarlo.
               </p>
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 space-y-1.5">
               <div className="font-extrabold text-rose-300 uppercase tracking-wide">
-                2. Aliados de Clan a {WAR_MODE_ALLY_SPAWN_DISTANCE} u (Hasta {WAR_MODE_MAX_PLAYERS_PER_SIDE} vs {WAR_MODE_MAX_PLAYERS_PER_SIDE}) y Retirada
+                2. Retiro con Visto Bueno ({warModeConfig.leaderWithdrawCostBlocks.toLocaleString()} BLOCK) y Aliados ({warModeConfig.allyWithdrawCostBlocks.toLocaleString()} BLOCK)
               </div>
               <p className="text-slate-300 leading-relaxed">
-                Hasta 2 aliados pertenecientes al clan pueden integrarse mediante el <strong>botón rojo parpadeante arriba a la derecha</strong>, apareciendo al lado de su aliado a <strong>{WAR_MODE_ALLY_SPAWN_DISTANCE} u</strong> con su base, defensas y naves. Cualquiera puede retirarse cuando quiera con el <strong>botón combinado en el menú inferior central</strong> y reaparecer en su lugar original.
+                Si uno de los primeros contrincantes pulsa <strong>Retirarse</strong>, envía alerta a la derecha a su rival sin detener la batalla y al aceptarse paga <strong>{warModeConfig.leaderWithdrawCostBlocks.toLocaleString()} BLOCK</strong> (mayor parte al rival inicial). Los aliados pueden retirarse sin visto bueno pagando <strong>{warModeConfig.allyWithdrawCostBlocks.toLocaleString()} BLOCK</strong> equitativos a sus adversarios.
               </p>
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 space-y-1.5">
               <div className="font-extrabold text-cyan-300 uppercase tracking-wide">
-                3. Vista Aérea {WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM.toFixed(2)}x y Limpieza Automática
+                3. Perímetro {warModeConfig.outsideBattleShipPerimeterRadiusU.toLocaleString()} u, Atomic Plasma {warModeConfig.battleAtomicPlasmaMaxRadiusU.toLocaleString()} u y Bless / Bless 2
               </div>
               <p className="text-slate-300 leading-relaxed">
-                Quienes no están dentro de una batalla pueden ver cualquier lugar del mapa desde arriba hasta <strong>{WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM.toFixed(2)}x</strong> (incluyendo observar una batalla desde arriba al asomarse al jugador atacado) sin saturar ni frizar el juego. Si una base es destruida aparece destruida en su lugar, y al culminar la batalla el escenario desaparece automáticamente.
+                Fuera de batalla (sin Titanus) las naves respetan el perímetro de <strong>{warModeConfig.outsideBattleShipPerimeterRadiusU.toLocaleString()} u</strong> y ven a <strong>Bless y Bless 2</strong> tal y como son. Quienes estén en batalla no las ven en el mapa pero sí reciben beneficios, pueden interactuar con Bless y cerrar la ventanita derecha.
               </p>
             </div>
           </div>

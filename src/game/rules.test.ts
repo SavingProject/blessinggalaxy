@@ -397,6 +397,15 @@ import {
   normalizeAdminBroadcastMessages,
   processDueAdminBroadcastMessages,
   getPendingUnreadAdminBroadcastsForUser,
+  WAR_MODE_BATTLE_ATOMIC_PLASMA_MAX_RADIUS,
+  WAR_MODE_OUTSIDE_BATTLE_SHIP_PERIMETER_RADIUS,
+  WAR_MODE_TITANUS_ACTIVE_MAX_ZOOM,
+  WAR_MODE_DEFAULT_LEADER_WITHDRAW_COST_BLOCKS,
+  WAR_MODE_DEFAULT_ALLY_WITHDRAW_COST_BLOCKS,
+  clampPointToPlayerHomeBasePerimeter,
+  getEffectiveAtomicPlasmaMaxDomeRadius,
+  shouldEnforceWarModeOutsideBattleShipPerimeter,
+  calculateWarModeWithdrawBlockDistribution,
 } from './rules';
 import { DEFAULT_GAME_LANGUAGE, GAME_TRANSLATIONS } from './i18n';
 import {
@@ -9090,7 +9099,125 @@ test('Admin Modo Guerra del Juego (disabled by default): opens isolated 7,000 u 
     0.008
   );
 
-  // 7. Admin Vault persistence for warModeConfig
+  // 7. Outside-battle ship perimeter clamping (default 2,000 u, editable by Admin)
+  assert.equal(WAR_MODE_OUTSIDE_BATTLE_SHIP_PERIMETER_RADIUS, 2000);
+  const insidePerim = clampPointToPlayerHomeBasePerimeter({
+    x: 11_200,
+    y: 10_000,
+    baseX: 10_000,
+    baseY: 10_000,
+    maxRadiusU: 2000,
+  });
+  assert.equal(insidePerim.wasClamped, false);
+  assert.equal(insidePerim.x, 11_200);
+  assert.equal(insidePerim.y, 10_000);
+
+  const outsidePerim = clampPointToPlayerHomeBasePerimeter({
+    x: 15_000,
+    y: 10_000,
+    baseX: 10_000,
+    baseY: 10_000,
+    maxRadiusU: 2000,
+  });
+  assert.equal(outsidePerim.wasClamped, true);
+  assert.equal(outsidePerim.x, 12_000);
+  assert.equal(outsidePerim.y, 10_000);
+
+  // 8. Atomic Plasma maximum dome radius in Battle Room is 5,000 u (editable by Admin) vs 15,000 u outside
+  assert.equal(WAR_MODE_BATTLE_ATOMIC_PLASMA_MAX_RADIUS, 5000);
+  assert.equal(
+    getEffectiveAtomicPlasmaMaxDomeRadius({
+      warModeConfig: { enabled: true },
+      isShooterInBattleRoom: true,
+    }),
+    5000
+  );
+  assert.equal(
+    getEffectiveAtomicPlasmaMaxDomeRadius({
+      warModeConfig: { enabled: true, battleAtomicPlasmaMaxRadiusU: 6500 },
+      isShooterInBattleRoom: true,
+    }),
+    6500
+  );
+  assert.equal(
+    getEffectiveAtomicPlasmaMaxDomeRadius({
+      warModeConfig: { enabled: true },
+      isShooterInBattleRoom: false,
+    }),
+    15_000
+  );
+  assert.equal(
+    getEffectiveAtomicPlasmaMaxDomeRadius({
+      warModeConfig: { enabled: false },
+      isShooterInBattleRoom: true,
+    }),
+    15_000
+  );
+
+  // 8b. When Titanus appears in Modo Guerra, all players can move across the map and zoom up to 0.80x
+  assert.equal(WAR_MODE_TITANUS_ACTIVE_MAX_ZOOM, 0.8);
+  assert.equal(
+    getEffectivePlayerMaxZoom({
+      warModeConfig: { enabled: true },
+      isPlayerInActiveBattle: false,
+      isTitanusActive: true,
+      cameraX: 30_000,
+      cameraY: 30_000,
+      ownBaseX: 10_000,
+      ownBaseY: 10_000,
+    }),
+    0.8
+  );
+  assert.equal(
+    shouldEnforceWarModeOutsideBattleShipPerimeter({
+      warModeConfig: { enabled: true },
+      isPlayerInActiveBattle: false,
+      isTitanusActiveInZone: false,
+    }),
+    true
+  );
+  assert.equal(
+    shouldEnforceWarModeOutsideBattleShipPerimeter({
+      warModeConfig: { enabled: true },
+      isPlayerInActiveBattle: false,
+      isTitanusActiveInZone: true,
+    }),
+    false
+  );
+
+  // 8c. Battle Room withdrawal Block payment distribution (leader gives more to primary opponent; ally splits equally)
+  assert.equal(WAR_MODE_DEFAULT_LEADER_WITHDRAW_COST_BLOCKS, 500);
+  assert.equal(WAR_MODE_DEFAULT_ALLY_WITHDRAW_COST_BLOCKS, 250);
+  const leaderDist = calculateWarModeWithdrawBlockDistribution({
+    totalBlocks: 600,
+    isLeaderWithdrawal: true,
+    opposingParticipants: [
+      { playerId: 'def-leader', isLeader: true },
+      { playerId: 'def-ally-1', isLeader: false },
+      { playerId: 'def-ally-2', isLeader: false },
+    ],
+  });
+  assert.equal(leaderDist.totalDistributedBlocks, 600);
+  assert.equal(leaderDist.payouts['def-leader'], 300);
+  assert.equal(leaderDist.payouts['def-ally-1'], 150);
+  assert.equal(leaderDist.payouts['def-ally-2'], 150);
+  assert.ok(leaderDist.payouts['def-leader'] > leaderDist.payouts['def-ally-1']);
+
+  const allyDist = calculateWarModeWithdrawBlockDistribution({
+    totalBlocks: 300,
+    isLeaderWithdrawal: false,
+    opposingParticipants: [
+      { playerId: 'def-leader', isLeader: true },
+      { playerId: 'def-ally-1', isLeader: false },
+      { playerId: 'def-ally-2', isLeader: false },
+    ],
+  });
+  assert.equal(allyDist.totalDistributedBlocks, 300);
+  assert.equal(allyDist.payouts['def-leader'], 100);
+  assert.equal(allyDist.payouts['def-ally-1'], 100);
+  assert.equal(allyDist.payouts['def-ally-2'], 100);
+
+  // 9. Admin Vault persistence for warModeConfig including all editable Battle Mode parameters
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'war-mode-vault-test-'));
   try {
     initOrLoadInvisibleBlessingWallet(tmpDir);
@@ -9104,11 +9231,44 @@ test('Admin Modo Guerra del Juego (disabled by default): opens isolated 7,000 u 
     const updated = updateAdminBlockchainDashboardConfig({
       dataDir: tmpDir,
       sessionToken: auth.sessionToken!,
-      warModeConfig: { enabled: true },
+      warModeConfig: {
+        enabled: true,
+        attackerSpawnDistanceU: 8500,
+        allySpawnDistanceU: 900,
+        arenaNavigationMarginU: 2800,
+        outsideBattleShipPerimeterRadiusU: 2400,
+        battleAtomicPlasmaMaxRadiusU: 4500,
+        homeBaseZoomRadiusU: 2200,
+        maxPlayersPerSide: 4,
+        outsideBattleMaxZoom: 0.16,
+        titanusActiveMaxZoom: 0.85,
+        leaderWithdrawCostBlocks: 750,
+        allyWithdrawCostBlocks: 300,
+      },
     });
     assert.equal(updated.ok, true);
     assert.equal(updated.config?.warModeConfig?.enabled, true);
-    assert.equal(getPublicActiveBlockchainConfig(tmpDir).warModeConfig.enabled, true);
+    assert.equal(updated.config?.warModeConfig?.attackerSpawnDistanceU, 8500);
+    assert.equal(updated.config?.warModeConfig?.allySpawnDistanceU, 900);
+    assert.equal(updated.config?.warModeConfig?.arenaNavigationMarginU, 2800);
+    assert.equal(updated.config?.warModeConfig?.outsideBattleShipPerimeterRadiusU, 2400);
+    assert.equal(updated.config?.warModeConfig?.battleAtomicPlasmaMaxRadiusU, 4500);
+    assert.equal(updated.config?.warModeConfig?.homeBaseZoomRadiusU, 2200);
+    assert.equal(updated.config?.warModeConfig?.maxPlayersPerSide, 4);
+    assert.equal(updated.config?.warModeConfig?.outsideBattleMaxZoom, 0.16);
+    assert.equal(updated.config?.warModeConfig?.titanusActiveMaxZoom, 0.85);
+    assert.equal(updated.config?.warModeConfig?.leaderWithdrawCostBlocks, 750);
+    assert.equal(updated.config?.warModeConfig?.allyWithdrawCostBlocks, 300);
+    const pubWarCfg = getPublicActiveBlockchainConfig(tmpDir).warModeConfig;
+    assert.equal(pubWarCfg.enabled, true);
+    assert.equal(pubWarCfg.attackerSpawnDistanceU, 8500);
+    assert.equal(pubWarCfg.allySpawnDistanceU, 900);
+    assert.equal(pubWarCfg.arenaNavigationMarginU, 2800);
+    assert.equal(pubWarCfg.outsideBattleShipPerimeterRadiusU, 2400);
+    assert.equal(pubWarCfg.battleAtomicPlasmaMaxRadiusU, 4500);
+    assert.equal(pubWarCfg.titanusActiveMaxZoom, 0.85);
+    assert.equal(pubWarCfg.leaderWithdrawCostBlocks, 750);
+    assert.equal(pubWarCfg.allyWithdrawCostBlocks, 300);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     setGlobalAdminWarModeConfig(createDefaultAdminWarModeConfig());
