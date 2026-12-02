@@ -194,7 +194,7 @@ export const SHIP_CATALOG: Record<ShipTypeId, ShipCatalogItem> = {
     baseAccuracy: 0.82,
     weaponName: 'Cañones Láser de Pulso Dual',
     weaponType: 'pulse_laser',
-    attackRange: 230,
+    attackRange: 288,
     size: 17,
     primaryColor: '#2563eb',
     secondaryColor: '#93c5fd',
@@ -218,7 +218,7 @@ export const SHIP_CATALOG: Record<ShipTypeId, ShipCatalogItem> = {
     baseAccuracy: 0.92,
     weaponName: 'Lanzas de Plasma Solar',
     weaponType: 'solar_lance',
-    attackRange: 270,
+    attackRange: 338,
     size: 20,
     primaryColor: '#f59e0b',
     secondaryColor: '#fef08a',
@@ -242,7 +242,7 @@ export const SHIP_CATALOG: Record<ShipTypeId, ShipCatalogItem> = {
     baseAccuracy: 0.86,
     weaponName: 'Disruptores Iónicos Esmeralda',
     weaponType: 'emerald_disruptor',
-    attackRange: 300,
+    attackRange: 375,
     size: 25,
     primaryColor: '#10b981',
     secondaryColor: '#a7f3d0',
@@ -266,7 +266,7 @@ export const SHIP_CATALOG: Record<ShipTypeId, ShipCatalogItem> = {
     baseAccuracy: 0.89,
     weaponName: 'Torpedos Fotónicos de Largo Alcance',
     weaponType: 'photon_torpedo',
-    attackRange: 370,
+    attackRange: 463,
     size: 29,
     primaryColor: '#9333ea',
     secondaryColor: '#e9d5ff',
@@ -290,7 +290,7 @@ export const SHIP_CATALOG: Record<ShipTypeId, ShipCatalogItem> = {
     baseAccuracy: 0.94,
     weaponName: 'Baterías Pesadas de Antimateria & Misiles',
     weaponType: 'heavy_cruiser_battery',
-    attackRange: 420,
+    attackRange: 525,
     size: 38,
     primaryColor: '#dc2626',
     secondaryColor: '#fde047',
@@ -324,8 +324,8 @@ export const DEFENSE_CATALOG: Record<DefenseTypeId, DefenseCatalogItem> = {
     buildCrystals: 125,
     buildTimeSec: DEFENSE_BUILD_TIME_SEC,
     upgradeTimeSec: 60,
-    maxEnergy: 450,
-    power: 42,
+    maxEnergy: 135,
+    power: 25.2,
     range: 520,
     fireRateSec: 1.8,
     color: '#38bdf8',
@@ -339,8 +339,8 @@ export const DEFENSE_CATALOG: Record<DefenseTypeId, DefenseCatalogItem> = {
     buildCrystals: 94,
     buildTimeSec: DEFENSE_BUILD_TIME_SEC,
     upgradeTimeSec: 30,
-    maxEnergy: 350,
-    power: 24,
+    maxEnergy: 105,
+    power: 14.4,
     range: 360,
     fireRateSec: 0.9,
     color: '#fbbf24',
@@ -354,8 +354,8 @@ export const DEFENSE_CATALOG: Record<DefenseTypeId, DefenseCatalogItem> = {
     buildCrystals: 225,
     buildTimeSec: DEFENSE_BUILD_TIME_SEC,
     upgradeTimeSec: 90,
-    maxEnergy: 620,
-    power: 64,
+    maxEnergy: 186,
+    power: 38.4,
     range: 460,
     fireRateSec: 1.5,
     color: '#a855f7',
@@ -369,8 +369,8 @@ export const DEFENSE_CATALOG: Record<DefenseTypeId, DefenseCatalogItem> = {
     buildCrystals: 275,
     buildTimeSec: DEFENSE_BUILD_TIME_SEC,
     upgradeTimeSec: 120,
-    maxEnergy: 780,
-    power: 75,
+    maxEnergy: 234,
+    power: 45,
     range: 560,
     fireRateSec: 1.6,
     color: '#10b981',
@@ -1918,8 +1918,8 @@ export function getFleetSquadronFormationOffset(
   const col = cleanIdx % cols;
   const colsInThisRow = Math.min(cols, cleanTotal - row * cols);
 
-  const lateralStep = 54 + getShipSpacingRadius(shipTypeId) * 0.95;
-  const forwardStep = 52 + getShipSpacingRadius(shipTypeId) * 0.9;
+  const lateralStep = 56 + getShipSpacingRadius(shipTypeId) * 1.05;
+  const forwardStep = 56 + getShipSpacingRadius(shipTypeId) * 1.05;
 
   // Centrar lateralmente cada fila y centrar longitudinalmente alrededor del punto objetivo
   const lateralSlotsFromCenter = col - (colsInThisRow - 1) / 2;
@@ -6426,6 +6426,7 @@ export interface AdminBlockchainDashboardConfig {
   specialShipsSchedule?: AdminSpecialShipsScheduleConfig; // Configuración editable en Admin de veces que aparecen, cada qué tiempo y tiempo de duración de Titanus, Naves Piratas, Nave Bless y Nave Bless 2
   zoneActivationOverrides?: Record<number, boolean | null>; // Control manual del Admin para activar (true) o desactivar (false) zonas aunque esté llena o no la anterior
   gameplayPricing?: AdminGameplayPricingConfig; // Precios y tiempos de actualización de la base + precios y consumos de las super armas + clanes + límites de naves editables por el Admin
+  unitStatsConfig?: AdminUnitStatsConfig; // Sección en Admin para editar poder, velocidad, vida, radio, cadencia, movimiento en batalla (-65%) y distancia de frenado de defensas y naves de guerra
   updatedAt: number;
 }
 
@@ -6653,6 +6654,7 @@ export function createDefaultAdminBlockchainConfig(): AdminBlockchainDashboardCo
     specialShipsSchedule: createDefaultAdminSpecialShipsScheduleConfig(),
     zoneActivationOverrides: {},
     gameplayPricing: createDefaultAdminGameplayPricingConfig(),
+    unitStatsConfig: createDefaultAdminUnitStatsConfig(),
     updatedAt: Date.now(),
   };
 }
@@ -6911,6 +6913,7 @@ export function normalizeAdminBlockchainConfig(
     specialShipsSchedule: normalizeAdminSpecialShipsScheduleConfig(base.specialShipsSchedule),
     zoneActivationOverrides: normalizeAdminZoneActivationOverrides(base.zoneActivationOverrides),
     gameplayPricing: normalizeAdminGameplayPricingConfig(base.gameplayPricing),
+    unitStatsConfig: normalizeAdminUnitStatsConfig(base.unitStatsConfig),
   };
 }
 
@@ -14409,7 +14412,7 @@ export function ingestServerShipStateIntoBuffer(
       optTy !== null &&
       sTx !== null &&
       sTy !== null &&
-      Math.hypot(sTx - optTx, sTy - optTy) <= 650 &&
+      Math.hypot(sTx - optTx, sTy - optTy) <= 140 &&
       Math.hypot(svx, svy) > 2;
 
     if (serverConfirmedOrder) {
@@ -14446,17 +14449,18 @@ function lerpAngleShortest(a: number, b: number, t: number): number {
 /**
  * Avanza la posición visual de una nave en cada `requestAnimationFrame` de forma 100%
  * independiente de la llegada de paquetes WebSocket:
- * 1. Integra continuamente la velocidad a lo largo de la trayectoria cacheada en cada fotograma (`dtSec`),
+ * 1. Integra continuamente la velocidad a lo largo de la trayectoria en cada fotograma (`dtSec`),
  *    eliminando el límite antiguo de 60ms que congelaba las naves ante variaciones de red.
  * 2. Proyecta el estado del buffer del servidor y aplica corrección suave adaptativa según el jitter de latencia.
- * 3. Impide retrocesos o pausas a mitad de trayecto modulando suavemente la velocidad de avance
- *    para mantener movimiento monótono hacia adelante mientras la nave se desplaza hacia su objetivo.
+ * 3. Cuando la nave llega a su punto de destino o está estacionada atacando en batalla (`serverVelMag <= 1.5`),
+ *    NUNCA inventa velocidad residual hacia destinos antiguos ni deriva hacia los lados, evitando
+ *    que salga de control o dé tirones bruscos ("snap-back") a su sitio.
  */
 export function stepBufferedShipKinematics(
   entry: ShipMovementStateBufferEntry,
   dtSec: number,
   nowMs = Date.now(),
-  combatSpeedMultiplier = 1
+  _combatSpeedMultiplier = 1
 ): void {
   const clampedDt = Math.min(0.085, Math.max(0.001, dtSec));
   const isOptimisticActive = nowMs < entry.optimisticLockUntilMs;
@@ -14468,40 +14472,22 @@ export function stepBufferedShipKinematics(
   updateCachedTrajectoryVector(entry, entry.x, entry.y, activeTargetX, activeTargetY, false);
 
   const serverVelMag = Math.hypot(entry.serverVx, entry.serverVy);
-  const optVelMag = isOptimisticActive ? Math.hypot(entry.optimisticVx, entry.optimisticVy) : 0;
-  const nominalSpeed = Math.max(
-    serverVelMag,
-    optVelMag,
-    (entry.speed || 0) * Math.max(0.5, combatSpeedMultiplier)
-  );
 
-  // Determinar si la nave tiene movimiento activo por velocidad o por distancia restante al destino
-  const hasDestinationMove =
-    activeTargetX !== null &&
-    activeTargetY !== null &&
-    (activeOrder === 'move' || activeOrder === 'attack_move' || activeOrder === 'patrol') &&
-    entry.cachedDistToTarget > 12 &&
-    nominalSpeed > 2;
+  // Usar exclusivamente la velocidad optimista (durante ventana de clic local) o la velocidad real autoritativa del servidor.
+  // NUNCA inventar velocidad nominal cuando el servidor reporta la nave detenida o en posición de disparo,
+  // ya que eso provocaba que naves agrupadas al llegar o en batalla salieran disparadas y luego volvieran de golpe a su sitio.
+  const desiredVx = isOptimisticActive ? entry.optimisticVx : entry.serverVx;
+  const desiredVy = isOptimisticActive ? entry.optimisticVy : entry.serverVy;
 
-  const desiredVx = isOptimisticActive
-    ? entry.optimisticVx
-    : serverVelMag > 1.5
-    ? entry.serverVx
-    : hasDestinationMove
-    ? entry.cachedDirX * nominalSpeed
-    : 0;
-  const desiredVy = isOptimisticActive
-    ? entry.optimisticVy
-    : serverVelMag > 1.5
-    ? entry.serverVy
-    : hasDestinationMove
-    ? entry.cachedDirY * nominalSpeed
-    : 0;
-
-  // Suavizar transición de velocidad para absorción de variaciones de latencia
-  const velBlend = 1 - Math.exp(-18 * clampedDt);
+  // Suavizar transición de velocidad (frenado más rápido cuando el servidor ya detuvo la nave al llegar o atacar)
+  const velBlendRate = !isOptimisticActive && serverVelMag <= 1.5 ? 28 : 18;
+  const velBlend = 1 - Math.exp(-velBlendRate * clampedDt);
   entry.vx += (desiredVx - entry.vx) * velBlend;
   entry.vy += (desiredVy - entry.vy) * velBlend;
+  if (!isOptimisticActive && serverVelMag <= 0.5 && Math.hypot(entry.vx, entry.vy) < 1.2) {
+    entry.vx = 0;
+    entry.vy = 0;
+  }
 
   const currentVelMag = Math.hypot(entry.vx, entry.vy);
 
@@ -14512,11 +14498,13 @@ export function stepBufferedShipKinematics(
   );
 
   // Posición esperada del servidor extrapolada continuamente hasta el instante actual `nowMs`
-  let expectedServerX = entry.serverX + entry.serverVx * timeSincePacketSec;
-  let expectedServerY = entry.serverY + entry.serverVy * timeSincePacketSec;
+  let expectedServerX =
+    serverVelMag > 1.0 ? entry.serverX + entry.serverVx * timeSincePacketSec : entry.serverX;
+  let expectedServerY =
+    serverVelMag > 1.0 ? entry.serverY + entry.serverVy * timeSincePacketSec : entry.serverY;
 
   // Evitar que la extrapolación del servidor sobrepase el punto de destino
-  if (activeTargetX !== null && activeTargetY !== null && serverVelMag > 1.5) {
+  if (activeTargetX !== null && activeTargetY !== null && serverVelMag > 1.0) {
     const sToTargX = activeTargetX - entry.serverX;
     const sToTargY = activeTargetY - entry.serverY;
     const sDistToTarg = Math.hypot(sToTargX, sToTargY);
@@ -14532,6 +14520,8 @@ export function stepBufferedShipKinematics(
     // Salto cuántico / teletransporte ("Salto G" o cambio de zona): sincronizar al instante
     entry.x = expectedServerX;
     entry.y = expectedServerY;
+    entry.vx = desiredVx;
+    entry.vy = desiredVy;
     entry.angle = isOptimisticActive ? entry.optimisticAngle : entry.serverAngle;
     entry.trail = [{ x: entry.x, y: entry.y, angle: entry.angle }];
     return;
@@ -14541,17 +14531,22 @@ export function stepBufferedShipKinematics(
   let stepX = entry.vx * clampedDt;
   let stepY = entry.vy * clampedDt;
 
-  // 2. Corrección suave ante variaciones de latencia (sin tirones hacia atrás ni pausas)
+  // 2. Corrección suave ante variaciones de latencia (sin tirones hacia atrás ni deriva fuera de control)
   if (!isOptimisticActive) {
     const errX = expectedServerX - (entry.x + stepX);
     const errY = expectedServerY - (entry.y + stepY);
-    // Frecuencia de convergencia adaptativa según el jitter medido:
-    // mayor jitter -> corrección más suave para que el movimiento nunca tironee
+    const errMag = Math.hypot(errX, errY);
     const jitterFactor = Math.min(1, entry.jitterEwmaMs / 45);
-    const correctionHz = 12.5 - jitterFactor * 5.5;
+    const correctionHz = 13.5 - jitterFactor * 4.5;
     const corrAlpha = 1 - Math.exp(-correctionHz * clampedDt);
 
-    if (currentVelMag > 2.5) {
+    const velocityAligned =
+      currentVelMag > 15 &&
+      serverVelMag > 15 &&
+      entry.vx * entry.serverVx + entry.vy * entry.serverVy >
+        0.65 * currentVelMag * serverVelMag;
+
+    if (velocityAligned && errMag < 48) {
       const moveDirX = entry.vx / currentVelMag;
       const moveDirY = entry.vy / currentVelMag;
       // Descomponer el error en componente longitudinal (a lo largo de la trayectoria) y lateral
@@ -14563,9 +14558,7 @@ export function stepBufferedShipKinematics(
       stepX += latErrX * corrAlpha;
       stepY += latErrY * corrAlpha;
 
-      // Para el error longitudinal, modular la velocidad de avance sin retroceder nunca:
-      // Si el cliente va ligeramente adelantado (alongErr < 0), desacelera como máximo al 72%
-      // de su paso normal en este frame pero NUNCA se detiene ni retrocede.
+      // Para el error longitudinal en crucero activo, modular la velocidad de avance sin retroceder
       const stepMag = Math.hypot(stepX, stepY);
       const maxBackwardDamp = -stepMag * 0.28;
       const clampedAlongAdjust =
@@ -14575,6 +14568,7 @@ export function stepBufferedShipKinematics(
       stepX += moveDirX * clampedAlongAdjust;
       stepY += moveDirY * clampedAlongAdjust;
     } else {
+      // Al llegar a destino, frenar, girar o combatir en grupo: convergencia isotrópica directa sin deriva
       stepX += errX * corrAlpha;
       stepY += errY * corrAlpha;
     }
@@ -14591,9 +14585,9 @@ export function stepBufferedShipKinematics(
     const remDist = Math.hypot(remDx, remDy);
     const stepDist = Math.hypot(stepX, stepY);
     if (remDist <= 4 && serverVelMag < 2) {
-      stepX = remDx * (1 - Math.exp(-14 * clampedDt));
-      stepY = remDy * (1 - Math.exp(-14 * clampedDt));
-    } else if (stepDist > remDist && remDist > 0.5) {
+      stepX = remDx * (1 - Math.exp(-16 * clampedDt));
+      stepY = remDy * (1 - Math.exp(-16 * clampedDt));
+    } else if (stepDist > remDist && remDist > 0.5 && serverVelMag >= 2) {
       stepX = (remDx / remDist) * remDist;
       stepY = (remDy / remDist) * remDist;
     }
@@ -14602,11 +14596,7 @@ export function stepBufferedShipKinematics(
   entry.x += stepX;
   entry.y += stepY;
 
-  const targetAngle = isOptimisticActive
-    ? entry.optimisticAngle
-    : currentVelMag > 4 && (activeOrder === 'move' || activeOrder === 'patrol')
-    ? entry.cachedHeadingRad
-    : entry.serverAngle;
+  const targetAngle = isOptimisticActive ? entry.optimisticAngle : entry.serverAngle;
 
   const prevAngle = entry.angle;
   const rotAlpha = 1 - Math.exp(-15 * clampedDt);
@@ -17589,11 +17579,26 @@ export interface WarModePendingWithdrawRequest {
   requestedAt: number;
 }
 
+export const WAR_MODE_VICTORY_COUNTDOWN_DURATION_MS = 10_000;
+
+export interface WarModeBattleConclusionState {
+  winningSide: WarModeBattleSide;
+  losingSide: WarModeBattleSide;
+  startedAt: number;
+  concludesAt: number;
+  destroyedBaseId?: string | null;
+  destroyedBaseName?: string | null;
+  destroyedBaseOwnerName?: string | null;
+  destroyedBaseX?: number;
+  destroyedBaseY?: number;
+  blocksEarnedByPlayerId: Record<string, number>;
+}
+
 export interface WarModeBattleRoom {
   id: string;
   zoneId: number;
   createdAt: number;
-  status?: 'active' | 'concluded';
+  status?: 'active' | 'concluding' | 'concluded';
   attackerLeaderId: string;
   attackerLeaderName?: string;
   attackerLeaderUsername?: string;
@@ -17611,6 +17616,8 @@ export interface WarModeBattleRoom {
   arenaBounds: WarModeBattleArenaBounds;
   participants: WarModeBattleParticipant[];
   pendingWithdrawRequest?: WarModePendingWithdrawRequest | null;
+  blocksEarnedByPlayerId?: Record<string, number>;
+  conclusionState?: WarModeBattleConclusionState | null;
 }
 
 /**
@@ -18198,8 +18205,813 @@ export function getEffectivePlayerMinZoom(params: {
   return Math.max(0.045, Math.min(0.22, Number(computedMin.toFixed(4))));
 }
 
+// ============================================================================
+// CONFIGURACIÓN EDITABLE POR EL ADMIN DE ESTADÍSTICAS DE NAVES DE GUERRA,
+// DEFENSAS, MOVIMIENTO EN BATALLA (-65%) Y DISTANCIA DE FRENADO EN RADIO
+// ============================================================================
 
+export type WarshipTypeId = Exclude<ShipTypeId, 'recolector'>;
 
+export const ADMIN_WARSHIP_TYPE_KEYS: readonly WarshipTypeId[] = [
+  'interceptor',
+  'solar_fighter',
+  'emerald_frigate',
+  'nebula_destroyer',
+  'cruser',
+] as const;
 
+export const ADMIN_DEFENSE_TYPE_KEYS: readonly DefenseTypeId[] = [
+  'missile_launcher',
+  'kinetic_turret',
+  'plasma_cannon',
+  'ion_shield_tower',
+] as const;
 
+export const DEFAULT_BATTLE_SHIP_MOVEMENT_REDUCTION_PERCENT = 65; // 65% menos movimiento de las naves en batalla para que no se disturben los disparos
+export const DEFAULT_SHIP_ATTACK_RANGE_BONUS_PERCENT = 25; // +25% más de radio en las naves de guerra
+export const DEFAULT_SHIP_STANDOFF_RANGE_PERCENT = 85; // 85% del radio de ataque donde las naves dejan de acercarse a su objetivo
+
+export interface AdminWarshipUnitStatEntry {
+  baseEnergy: number; // Vida en Nivel 1
+  basePower: number; // Poder en Nivel 1
+  baseSpeed: number; // Velocidad en Nivel 1
+  attackRange: number; // Radio de ataque (+25% ampliado por defecto)
+  baseEvasion: number; // Evasión en Nivel 1 (0.01..0.68)
+  baseAccuracy: number; // Puntería en Nivel 1 (0.50..0.99)
+  upgradeTimeSec: number; // Tiempo de mejora en segundos
+}
+
+export interface AdminDefenseUnitStatEntry {
+  maxEnergy: number; // Vida en Nivel 1 (-70% por defecto respecto al valor legado)
+  power: number; // Poder en Nivel 1 (-40% por defecto respecto al valor legado)
+  range: number; // Radio de alcance en Nivel 1
+  fireRateSec: number; // Cadencia de disparo en segundos
+  upgradeTimeSec: number; // Tiempo de mejora en segundos
+}
+
+export interface AdminUnitStatsConfig {
+  battleMovementReductionPercent: number; // % de reducción de movimiento de las naves en batalla (por defecto 65%)
+  shipAttackRangeBonusPercent: number; // % de ampliación del radio de ataque de las naves (por defecto 25%)
+  shipStandoffRangePercent: number; // % del radio de la nave dentro del cual no se acerca más al objetivo (por defecto 85%)
+  warships: Record<WarshipTypeId, AdminWarshipUnitStatEntry>;
+  defenses: Record<DefenseTypeId, AdminDefenseUnitStatEntry>;
+  updatedAt: number;
+}
+
+export const CANONICAL_DEFAULT_WARSHIP_STATS: Record<WarshipTypeId, AdminWarshipUnitStatEntry> = {
+  interceptor: {
+    baseEnergy: 280,
+    basePower: 26,
+    baseSpeed: 115,
+    attackRange: 288, // 230 + 25% = 287.5 -> 288
+    baseEvasion: 0.30,
+    baseAccuracy: 0.82,
+    upgradeTimeSec: 48,
+  },
+  solar_fighter: {
+    baseEnergy: 360,
+    basePower: 38,
+    baseSpeed: 110,
+    attackRange: 338, // 270 + 25% = 337.5 -> 338
+    baseEvasion: 0.22,
+    baseAccuracy: 0.92,
+    upgradeTimeSec: 66,
+  },
+  emerald_frigate: {
+    baseEnergy: 540,
+    basePower: 52,
+    baseSpeed: 105,
+    attackRange: 375, // 300 + 25% = 375
+    baseEvasion: 0.16,
+    baseAccuracy: 0.86,
+    upgradeTimeSec: 84,
+  },
+  nebula_destroyer: {
+    baseEnergy: 680,
+    basePower: 74,
+    baseSpeed: 100,
+    attackRange: 463, // 370 + 25% = 462.5 -> 463
+    baseEvasion: 0.20,
+    baseAccuracy: 0.89,
+    upgradeTimeSec: 102,
+  },
+  cruser: {
+    baseEnergy: 1150,
+    basePower: 115,
+    baseSpeed: 93,
+    attackRange: 525, // 420 + 25% = 525
+    baseEvasion: 0.14,
+    baseAccuracy: 0.94,
+    upgradeTimeSec: 120,
+  },
+};
+
+export const CANONICAL_DEFAULT_DEFENSE_STATS: Record<DefenseTypeId, AdminDefenseUnitStatEntry> = {
+  missile_launcher: {
+    maxEnergy: 135, // 450 - 70% = 135
+    power: 25.2, // 42 - 40% = 25.2
+    range: 520,
+    fireRateSec: 1.8,
+    upgradeTimeSec: 60,
+  },
+  kinetic_turret: {
+    maxEnergy: 105, // 350 - 70% = 105
+    power: 14.4, // 24 - 40% = 14.4
+    range: 360,
+    fireRateSec: 0.9,
+    upgradeTimeSec: 30,
+  },
+  plasma_cannon: {
+    maxEnergy: 186, // 620 - 70% = 186
+    power: 38.4, // 64 - 40% = 38.4
+    range: 460,
+    fireRateSec: 1.5,
+    upgradeTimeSec: 90,
+  },
+  ion_shield_tower: {
+    maxEnergy: 234, // 780 - 70% = 234
+    power: 45, // 75 - 40% = 45
+    range: 560,
+    fireRateSec: 1.6,
+    upgradeTimeSec: 120,
+  },
+};
+
+export function createDefaultAdminUnitStatsConfig(nowMs: number = 0): AdminUnitStatsConfig {
+  return {
+    battleMovementReductionPercent: DEFAULT_BATTLE_SHIP_MOVEMENT_REDUCTION_PERCENT,
+    shipAttackRangeBonusPercent: DEFAULT_SHIP_ATTACK_RANGE_BONUS_PERCENT,
+    shipStandoffRangePercent: DEFAULT_SHIP_STANDOFF_RANGE_PERCENT,
+    warships: {
+      interceptor: { ...CANONICAL_DEFAULT_WARSHIP_STATS.interceptor },
+      solar_fighter: { ...CANONICAL_DEFAULT_WARSHIP_STATS.solar_fighter },
+      emerald_frigate: { ...CANONICAL_DEFAULT_WARSHIP_STATS.emerald_frigate },
+      nebula_destroyer: { ...CANONICAL_DEFAULT_WARSHIP_STATS.nebula_destroyer },
+      cruser: { ...CANONICAL_DEFAULT_WARSHIP_STATS.cruser },
+    },
+    defenses: {
+      missile_launcher: { ...CANONICAL_DEFAULT_DEFENSE_STATS.missile_launcher },
+      kinetic_turret: { ...CANONICAL_DEFAULT_DEFENSE_STATS.kinetic_turret },
+      plasma_cannon: { ...CANONICAL_DEFAULT_DEFENSE_STATS.plasma_cannon },
+      ion_shield_tower: { ...CANONICAL_DEFAULT_DEFENSE_STATS.ion_shield_tower },
+    },
+    updatedAt:
+      typeof nowMs === 'number' && Number.isFinite(nowMs) && nowMs >= 0 ? Math.floor(nowMs) : 0,
+  };
+}
+
+export function normalizeAdminUnitStatsConfig(
+  raw?: Partial<AdminUnitStatsConfig> | null
+): AdminUnitStatsConfig {
+  const defaults = createDefaultAdminUnitStatsConfig();
+  if (!raw || typeof raw !== 'object') {
+    return defaults;
+  }
+  const battleMovementReductionPercent =
+    typeof raw.battleMovementReductionPercent === 'number' &&
+    Number.isFinite(raw.battleMovementReductionPercent)
+      ? Math.max(0, Math.min(95, Math.round(raw.battleMovementReductionPercent)))
+      : defaults.battleMovementReductionPercent;
+  const shipAttackRangeBonusPercent =
+    typeof raw.shipAttackRangeBonusPercent === 'number' &&
+    Number.isFinite(raw.shipAttackRangeBonusPercent)
+      ? Math.max(0, Math.min(300, Math.round(raw.shipAttackRangeBonusPercent)))
+      : defaults.shipAttackRangeBonusPercent;
+  const shipStandoffRangePercent =
+    typeof raw.shipStandoffRangePercent === 'number' &&
+    Number.isFinite(raw.shipStandoffRangePercent)
+      ? Math.max(35, Math.min(100, Math.round(raw.shipStandoffRangePercent)))
+      : defaults.shipStandoffRangePercent;
+
+  const rawWarships = (raw.warships && typeof raw.warships === 'object' ? raw.warships : {}) as Partial<
+    Record<WarshipTypeId, Partial<AdminWarshipUnitStatEntry>>
+  >;
+  const warships = {} as Record<WarshipTypeId, AdminWarshipUnitStatEntry>;
+  for (const wId of ADMIN_WARSHIP_TYPE_KEYS) {
+    const defW = defaults.warships[wId];
+    const rw = rawWarships[wId];
+    warships[wId] = {
+      baseEnergy:
+        typeof rw?.baseEnergy === 'number' && Number.isFinite(rw.baseEnergy) && rw.baseEnergy >= 10
+          ? Math.max(10, Math.min(500_000, Math.round(rw.baseEnergy)))
+          : defW.baseEnergy,
+      basePower:
+        typeof rw?.basePower === 'number' && Number.isFinite(rw.basePower) && rw.basePower >= 1
+          ? Number(Math.max(1, Math.min(100_000, rw.basePower)).toFixed(2))
+          : defW.basePower,
+      baseSpeed:
+        typeof rw?.baseSpeed === 'number' && Number.isFinite(rw.baseSpeed) && rw.baseSpeed >= 10
+          ? Number(Math.max(10, Math.min(2000, rw.baseSpeed)).toFixed(2))
+          : defW.baseSpeed,
+      attackRange:
+        typeof rw?.attackRange === 'number' && Number.isFinite(rw.attackRange) && rw.attackRange >= 50
+          ? Math.max(50, Math.min(5000, Math.round(rw.attackRange)))
+          : defW.attackRange,
+      baseEvasion:
+        typeof rw?.baseEvasion === 'number' && Number.isFinite(rw.baseEvasion)
+          ? Number(Math.max(0.01, Math.min(0.68, rw.baseEvasion)).toFixed(3))
+          : defW.baseEvasion,
+      baseAccuracy:
+        typeof rw?.baseAccuracy === 'number' && Number.isFinite(rw.baseAccuracy)
+          ? Number(Math.max(0.2, Math.min(0.99, rw.baseAccuracy)).toFixed(3))
+          : defW.baseAccuracy,
+      upgradeTimeSec:
+        typeof rw?.upgradeTimeSec === 'number' &&
+        Number.isFinite(rw.upgradeTimeSec) &&
+        rw.upgradeTimeSec >= 5
+          ? Math.max(5, Math.min(36_000, Math.round(rw.upgradeTimeSec)))
+          : defW.upgradeTimeSec,
+    };
+  }
+
+  const rawDefenses = (raw.defenses && typeof raw.defenses === 'object' ? raw.defenses : {}) as Partial<
+    Record<DefenseTypeId, Partial<AdminDefenseUnitStatEntry>>
+  >;
+  const defenses = {} as Record<DefenseTypeId, AdminDefenseUnitStatEntry>;
+  for (const dId of ADMIN_DEFENSE_TYPE_KEYS) {
+    const defD = defaults.defenses[dId];
+    const rd = rawDefenses[dId];
+    defenses[dId] = {
+      maxEnergy:
+        typeof rd?.maxEnergy === 'number' && Number.isFinite(rd.maxEnergy) && rd.maxEnergy >= 10
+          ? Number(Math.max(10, Math.min(500_000, rd.maxEnergy)).toFixed(2))
+          : defD.maxEnergy,
+      power:
+        typeof rd?.power === 'number' && Number.isFinite(rd.power) && rd.power >= 1
+          ? Number(Math.max(1, Math.min(100_000, rd.power)).toFixed(2))
+          : defD.power,
+      range:
+        typeof rd?.range === 'number' && Number.isFinite(rd.range) && rd.range >= 50
+          ? Math.max(50, Math.min(5000, Math.round(rd.range)))
+          : defD.range,
+      fireRateSec:
+        typeof rd?.fireRateSec === 'number' && Number.isFinite(rd.fireRateSec) && rd.fireRateSec >= 0.15
+          ? Number(Math.max(0.15, Math.min(30, rd.fireRateSec)).toFixed(2))
+          : defD.fireRateSec,
+      upgradeTimeSec:
+        typeof rd?.upgradeTimeSec === 'number' &&
+        Number.isFinite(rd.upgradeTimeSec) &&
+        rd.upgradeTimeSec >= 5
+          ? Math.max(5, Math.min(36_000, Math.round(rd.upgradeTimeSec)))
+          : defD.upgradeTimeSec,
+    };
+  }
+
+  return {
+    battleMovementReductionPercent,
+    shipAttackRangeBonusPercent,
+    shipStandoffRangePercent,
+    warships,
+    defenses,
+    updatedAt:
+      typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) && raw.updatedAt >= 0
+        ? Math.floor(raw.updatedAt)
+        : defaults.updatedAt,
+  };
+}
+
+let globalAdminUnitStatsConfig: AdminUnitStatsConfig = createDefaultAdminUnitStatsConfig();
+
+/**
+ * Sincroniza `SHIP_CATALOG` y `DEFENSE_CATALOG` en memoria con la configuración guardada por el Admin
+ * para que todas las naves de guerra y defensas apliquen inmediatamente el poder, velocidad, vida,
+ * radio de ataque y cadencia configurados.
+ */
+export function setGlobalAdminUnitStatsConfig(
+  raw?: Partial<AdminUnitStatsConfig> | null
+): AdminUnitStatsConfig {
+  const normalized = normalizeAdminUnitStatsConfig(raw);
+  globalAdminUnitStatsConfig = normalized;
+
+  for (const wId of ADMIN_WARSHIP_TYPE_KEYS) {
+    const wCfg = normalized.warships[wId];
+    const shipSpec = SHIP_CATALOG[wId];
+    if (shipSpec && wCfg) {
+      shipSpec.baseEnergy = wCfg.baseEnergy;
+      shipSpec.basePower = wCfg.basePower;
+      shipSpec.baseSpeed = wCfg.baseSpeed;
+      shipSpec.attackRange = wCfg.attackRange;
+      shipSpec.baseEvasion = wCfg.baseEvasion;
+      shipSpec.baseAccuracy = wCfg.baseAccuracy;
+      shipSpec.upgradeTimeSec = wCfg.upgradeTimeSec;
+    }
+  }
+
+  for (const dId of ADMIN_DEFENSE_TYPE_KEYS) {
+    const dCfg = normalized.defenses[dId];
+    const defSpec = DEFENSE_CATALOG[dId];
+    if (defSpec && dCfg) {
+      defSpec.maxEnergy = dCfg.maxEnergy;
+      defSpec.power = dCfg.power;
+      defSpec.range = dCfg.range;
+      defSpec.fireRateSec = dCfg.fireRateSec;
+      defSpec.upgradeTimeSec = dCfg.upgradeTimeSec;
+    }
+  }
+
+  return normalizeAdminUnitStatsConfig(globalAdminUnitStatsConfig);
+}
+
+export function getGlobalAdminUnitStatsConfig(): AdminUnitStatsConfig {
+  return normalizeAdminUnitStatsConfig(globalAdminUnitStatsConfig);
+}
+
+/**
+ * Calcula los parámetros de movimiento táctico de una nave durante una batalla:
+ * - Reduce el movimiento de las naves en batalla en `battleMovementReductionPercent` (por defecto 65% menos movimiento -> multiplicador 0.35)
+ *   para que no se disturben los disparos.
+ * - Calcula la distancia de frenado (`standoffDistanceU`) dentro de su radio (`attackRange * (shipStandoffRangePercent / 100)`)
+ *   para que las naves NO se acerquen tanto a sus objetivos cuando los van a destruir siempre y cuando ya estén dentro de su radio.
+ */
+export function computeShipBattleMovementProfile(params: {
+  shipTypeId: ShipTypeId;
+  attackRange?: number;
+  distFromTarget: number;
+  minPhysicalStandoffU?: number;
+  unitStatsConfig?: Partial<AdminUnitStatsConfig> | null;
+}): {
+  battleMovementMultiplier: number;
+  effectiveAttackRange: number;
+  standoffDistanceU: number;
+  isWithinAttackRadius: boolean;
+  shouldAdvanceTowardTarget: boolean;
+  radialFactor: number;
+} {
+  const cfg = params.unitStatsConfig
+    ? normalizeAdminUnitStatsConfig(params.unitStatsConfig)
+    : globalAdminUnitStatsConfig;
+  const specRange =
+    typeof params.attackRange === 'number' && Number.isFinite(params.attackRange) && params.attackRange > 0
+      ? params.attackRange
+      : SHIP_CATALOG[params.shipTypeId]?.attackRange || 288;
+  const battleMovementMultiplier = Number(
+    Math.max(0.05, Math.min(1, (100 - cfg.battleMovementReductionPercent) / 100)).toFixed(3)
+  );
+  const standoffRatio = Math.max(0.35, Math.min(1, cfg.shipStandoffRangePercent / 100));
+  const minPhysical =
+    typeof params.minPhysicalStandoffU === 'number' && Number.isFinite(params.minPhysicalStandoffU)
+      ? params.minPhysicalStandoffU
+      : 120;
+  const standoffDistanceU = Math.round(Math.max(minPhysical, specRange * standoffRatio));
+  const isWithinAttackRadius = params.distFromTarget <= specRange;
+  // Si la nave ya está dentro de su radio de ataque (<= specRange * 0.94 o <= standoffDistanceU),
+  // mantiene su posición de disparo y NUNCA retrocede de espalda (radialFactor <= 0 siempre).
+  const engagementRadiusThreshold = Math.min(specRange * 0.94, Math.max(standoffDistanceU, specRange * 0.82));
+  const shouldAdvanceTowardTarget = params.distFromTarget > engagementRadiusThreshold;
+  const radialFactor =
+    params.distFromTarget > specRange * 0.94
+      ? -Math.min(0.92, Math.max(0.42, (params.distFromTarget - standoffDistanceU) / 140))
+      : 0;
+
+  return {
+    battleMovementMultiplier,
+    effectiveAttackRange: specRange,
+    standoffDistanceU,
+    isWithinAttackRadius,
+    shouldAdvanceTowardTarget,
+    radialFactor,
+  };
+}
+
+/**
+ * Regla física espacial 2.5D:
+ * Una nave que pase por encima o por debajo de otra nave NUNCA debe actuar como obstáculo físico
+ * que desvíe, empuje, frene o altere el destino de ninguna de las dos naves.
+ */
+export function shouldShipActAsObstacleToOtherShip(): boolean {
+  return false;
+}
+
+/**
+ * Regla de Modo Guerra:
+ * Si el Modo Guerra está activo y un usuario NO está en una batalla (o el objetivo no está en la misma Sala de Batalla),
+ * ningún usuario puede atacar a otro usuario fuera del escenario de batalla.
+ * (Los ataques contra objetivos PvE como Piratas o Titanus sí están permitidos fuera de batalla).
+ */
+export function canEngagePvpTargetInWarMode(params: {
+  warModeConfig?: Partial<AdminWarModeConfig> | null;
+  attackerBattleRoomId?: string | null;
+  targetBattleRoomId?: string | null;
+  isBattleRoomConcluding?: boolean;
+  isTargetPvE?: boolean;
+}): boolean {
+  if (params.isTargetPvE) {
+    return !params.attackerBattleRoomId;
+  }
+  const cfg = normalizeAdminWarModeConfig(params.warModeConfig);
+  if (!cfg.enabled) {
+    return true;
+  }
+  if (!params.attackerBattleRoomId || !params.targetBattleRoomId) {
+    return false;
+  }
+  if (params.attackerBattleRoomId !== params.targetBattleRoomId) {
+    return false;
+  }
+  if (params.isBattleRoomConcluding) {
+    return false;
+  }
+  return true;
+}
+
+// ============================================================================
+// ATAJOS DE TECLADO PARA COMPRAR NAVES Y DEFENSAS (SOLO CON HANGAR DE FLOTA ABIERTO)
+// ============================================================================
+
+export const HANGAR_SHIP_PURCHASE_SHORTCUTS: Record<
+  Exclude<ShipTypeId, 'recolector'>,
+  { keyCode: string; keyLabel: string; altLabel: string; numpadCode: string; shiftDigitCode: string }
+> = {
+  interceptor: {
+    keyCode: 'KeyZ',
+    keyLabel: 'Z',
+    altLabel: 'Numpad 1 / Shift+1',
+    numpadCode: 'Numpad1',
+    shiftDigitCode: 'Digit1',
+  },
+  solar_fighter: {
+    keyCode: 'KeyC',
+    keyLabel: 'C',
+    altLabel: 'Numpad 2 / Shift+2',
+    numpadCode: 'Numpad2',
+    shiftDigitCode: 'Digit2',
+  },
+  emerald_frigate: {
+    keyCode: 'KeyB',
+    keyLabel: 'B',
+    altLabel: 'Numpad 3 / Shift+3',
+    numpadCode: 'Numpad3',
+    shiftDigitCode: 'Digit3',
+  },
+  nebula_destroyer: {
+    keyCode: 'KeyN',
+    keyLabel: 'N',
+    altLabel: 'Numpad 4 / Shift+4',
+    numpadCode: 'Numpad4',
+    shiftDigitCode: 'Digit4',
+  },
+  cruser: {
+    keyCode: 'KeyR',
+    keyLabel: 'R',
+    altLabel: 'Numpad 5 / Shift+5',
+    numpadCode: 'Numpad5',
+    shiftDigitCode: 'Digit5',
+  },
+};
+
+export const HANGAR_DEFENSE_PURCHASE_SHORTCUTS: Record<
+  DefenseTypeId,
+  { keyCode: string; keyLabel: string; altLabel: string; numpadCode: string; shiftDigitCode: string }
+> = {
+  missile_launcher: {
+    keyCode: 'KeyT',
+    keyLabel: 'T',
+    altLabel: 'Numpad 6 / Shift+6',
+    numpadCode: 'Numpad6',
+    shiftDigitCode: 'Digit6',
+  },
+  kinetic_turret: {
+    keyCode: 'KeyY',
+    keyLabel: 'Y',
+    altLabel: 'Numpad 7 / Shift+7',
+    numpadCode: 'Numpad7',
+    shiftDigitCode: 'Digit7',
+  },
+  plasma_cannon: {
+    keyCode: 'KeyO',
+    keyLabel: 'O',
+    altLabel: 'Numpad 8 / Shift+8',
+    numpadCode: 'Numpad8',
+    shiftDigitCode: 'Digit8',
+  },
+  ion_shield_tower: {
+    keyCode: 'KeyP',
+    keyLabel: 'P',
+    altLabel: 'Numpad 9 / Shift+9',
+    numpadCode: 'Numpad9',
+    shiftDigitCode: 'Digit9',
+  },
+};
+
+export type HangarPurchaseShortcutAction =
+  | {
+      kind: 'buy_ship';
+      typeId: Exclude<ShipTypeId, 'recolector'>;
+      keyLabel: string;
+    }
+  | {
+      kind: 'buy_defense';
+      typeId: DefenseTypeId;
+      keyLabel: string;
+    };
+
+/**
+ * Resuelve si una pulsación de teclado corresponde a un atajo de compra de nave o defensa.
+ * Regla estricta: SOLO se activa cuando el Hangar de Flota está abierto (`activeTab === 'hangar'`).
+ */
+export function resolveHangarPurchaseKeyboardShortcut(params: {
+  activeTab: string | null | undefined;
+  code: string;
+  shiftKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  metaKey?: boolean;
+  isEditableTarget?: boolean;
+}): HangarPurchaseShortcutAction | null {
+  if (params.activeTab !== 'hangar') return null;
+  if (params.isEditableTarget) return null;
+  if (params.ctrlKey || params.altKey || params.metaKey) return null;
+
+  const code = String(params.code || '');
+  const isShift = Boolean(params.shiftKey);
+
+  for (const [shipId, cfg] of Object.entries(HANGAR_SHIP_PURCHASE_SHORTCUTS) as Array<
+    [
+      Exclude<ShipTypeId, 'recolector'>,
+      (typeof HANGAR_SHIP_PURCHASE_SHORTCUTS)['interceptor']
+    ]
+  >) {
+    if (
+      code === cfg.keyCode ||
+      code === cfg.numpadCode ||
+      (isShift && code === cfg.shiftDigitCode)
+    ) {
+      return {
+        kind: 'buy_ship',
+        typeId: shipId,
+        keyLabel: cfg.keyLabel,
+      };
+    }
+  }
+
+  for (const [defId, cfg] of Object.entries(HANGAR_DEFENSE_PURCHASE_SHORTCUTS) as Array<
+    [DefenseTypeId, (typeof HANGAR_DEFENSE_PURCHASE_SHORTCUTS)['missile_launcher']]
+  >) {
+    if (
+      code === cfg.keyCode ||
+      code === cfg.numpadCode ||
+      (isShift && code === cfg.shiftDigitCode)
+    ) {
+      return {
+        kind: 'buy_defense',
+        typeId: defId,
+        keyLabel: cfg.keyLabel,
+      };
+    }
+  }
+
+  return null;
+}
+
+// ============================================================================
+// AISLAMIENTO ESTRICTO DE CANALES EN MODO GUERRA (WAR MODE CHANNELS)
+// - Cada Sala de Batalla activa opera como un canal independiente (`battle:<roomId>`):
+//   sus participantes solo cargan, simulan e interactúan con las entidades y disparos
+//   de su propia sala (sin sobrecarga del mapa abierto ni de otras batallas paralelas).
+// - Los jugadores fuera de batalla en el mapa abierto operan en el canal `map:z<zoneId>`:
+//   no cargan ni perciben las entidades, naves ni disparos de las salas de batalla activas.
+// - Cuando el Modo Guerra está desactivado, todo funciona en el canal estándar (`standard:z<zoneId>`).
+// ============================================================================
+
+export type WarModeClientChannelMode = 'standard' | 'battle_room' | 'open_map';
+
+export interface WarModeClientChannelResolution {
+  channelId: string;
+  mode: WarModeClientChannelMode;
+  zoneId: number;
+  battleRoom: WarModeBattleRoom | null;
+  roomPlayerIds: Set<string>;
+  roomBaseIds: Set<string>;
+  allInBattlePlayerIds: Set<string>;
+  allInBattleBaseIds: Set<string>;
+  activeBattleRoomIds: Set<string>;
+}
+
+/**
+ * Resuelve el canal lógico de red/renderizado al que pertenece un cliente en Modo Guerra.
+ */
+export function resolveWarModeClientChannel(params: {
+  warModeConfig?: Partial<AdminWarModeConfig> | null;
+  playerId?: string | null;
+  zoneId: number;
+  activeBattleRooms?: ReadonlyArray<WarModeBattleRoom> | null;
+}): WarModeClientChannelResolution {
+  const zoneId = Number.isFinite(params.zoneId) ? Math.max(1, Math.floor(params.zoneId)) : 1;
+  const roomPlayerIds = new Set<string>();
+  const roomBaseIds = new Set<string>();
+  const allInBattlePlayerIds = new Set<string>();
+  const allInBattleBaseIds = new Set<string>();
+  const activeBattleRoomIds = new Set<string>();
+
+  if (!params.warModeConfig?.enabled) {
+    return {
+      channelId: `standard:z${zoneId}`,
+      mode: 'standard',
+      zoneId,
+      battleRoom: null,
+      roomPlayerIds,
+      roomBaseIds,
+      allInBattlePlayerIds,
+      allInBattleBaseIds,
+      activeBattleRoomIds,
+    };
+  }
+
+  const rooms = Array.isArray(params.activeBattleRooms) ? params.activeBattleRooms : [];
+  const activeZoneRooms: WarModeBattleRoom[] = [];
+  for (let i = 0; i < rooms.length; i++) {
+    const room = rooms[i];
+    if (!room || room.status === 'concluded') continue;
+    const rZone = Number.isFinite(room.zoneId) ? Math.max(1, Math.floor(room.zoneId)) : 1;
+    if (rZone !== zoneId) continue;
+    activeZoneRooms.push(room);
+    activeBattleRoomIds.add(room.id);
+    for (let j = 0; j < room.participants.length; j++) {
+      const part = room.participants[j];
+      if (!part || part.withdrawn) continue;
+      if (part.playerId) allInBattlePlayerIds.add(part.playerId);
+      if (part.baseId) allInBattleBaseIds.add(part.baseId);
+    }
+  }
+
+  const viewerRoom = params.playerId
+    ? findPlayerActiveWarModeBattleRoom(params.playerId, activeZoneRooms)
+    : null;
+
+  if (viewerRoom) {
+    for (let j = 0; j < viewerRoom.participants.length; j++) {
+      const part = viewerRoom.participants[j];
+      if (!part || part.withdrawn) continue;
+      if (part.playerId) roomPlayerIds.add(part.playerId);
+      if (part.baseId) roomBaseIds.add(part.baseId);
+    }
+    return {
+      channelId: `battle:${viewerRoom.id}`,
+      mode: 'battle_room',
+      zoneId,
+      battleRoom: viewerRoom,
+      roomPlayerIds,
+      roomBaseIds,
+      allInBattlePlayerIds,
+      allInBattleBaseIds,
+      activeBattleRoomIds,
+    };
+  }
+
+  return {
+    channelId: `map:z${zoneId}`,
+    mode: 'open_map',
+    zoneId,
+    battleRoom: null,
+    roomPlayerIds,
+    roomBaseIds,
+    allInBattlePlayerIds,
+    allInBattleBaseIds,
+    activeBattleRoomIds,
+  };
+}
+
+/**
+ * Verifica si dos entidades pueden interactuar entre sí bajo el aislamiento de canales en Modo Guerra.
+ * - Modo Guerra desactivado: siempre pueden interactuar.
+ * - Modo Guerra activo: solo si ambas están en el mismo canal (ambas en el mapa abierto `null`
+ *   o ambas en la misma Sala de Batalla con id idéntico).
+ */
+export function canEntitiesInteractInWarModeChannels(params: {
+  warModeConfig?: Partial<AdminWarModeConfig> | null;
+  entityARoomId?: string | null;
+  entityBRoomId?: string | null;
+}): boolean {
+  if (!params.warModeConfig?.enabled) return true;
+  const a = params.entityARoomId || null;
+  const b = params.entityBRoomId || null;
+  return a === b;
+}
+
+/**
+ * Determina si un evento visual de combate (disparo, explosión, super arma) pertenece al canal resuelto.
+ */
+export function doesCombatFxBelongToWarModeChannel(params: {
+  fx: {
+    battleRoomId?: string | null;
+    targetBaseId?: string;
+    fromX: number;
+    fromY: number;
+  };
+  channel: WarModeClientChannelResolution;
+}): boolean {
+  const { fx, channel } = params;
+  if (channel.mode === 'standard') return true;
+  if (channel.mode === 'battle_room') {
+    const targetRoomId = channel.battleRoom?.id ?? null;
+    if (!targetRoomId) return false;
+    if (fx.battleRoomId !== undefined) {
+      return fx.battleRoomId === targetRoomId;
+    }
+    return Boolean(fx.targetBaseId && channel.roomBaseIds.has(fx.targetBaseId));
+  }
+  // mode === 'open_map': excluir estrictamente cualquier efecto que pertenezca a una sala de batalla
+  if (fx.battleRoomId) return false;
+  if (fx.targetBaseId && channel.allInBattleBaseIds.has(fx.targetBaseId)) return false;
+  return true;
+}
+
+/**
+ * Filtra bases, naves y efectos de combate estrictamente para el canal asignado al cliente:
+ * - `battle_room`: SOLO bases, naves y disparos de su sala de batalla (cero entidades externas ni especiales).
+ * - `open_map`: SOLO entidades del mapa abierto (excluye bases, naves y disparos de todas las salas activas).
+ * - `standard`: sin filtrado.
+ */
+export function filterWorldEntitiesForWarModeChannel<
+  TBase extends { id: string; ownerId?: string | null },
+  TShip extends {
+    id: string;
+    ownerId?: string | null;
+    baseId?: string | null;
+    isTitanus?: boolean;
+    isPirate?: boolean;
+    isBlessCarrier?: boolean;
+    isBless2Carrier?: boolean;
+    blessProtectedTransit?: boolean;
+  },
+  TFx extends {
+    id: string;
+    battleRoomId?: string | null;
+    targetBaseId?: string;
+    fromX: number;
+    fromY: number;
+  }
+>(params: {
+  channel: WarModeClientChannelResolution;
+  bases: ReadonlyArray<TBase>;
+  ships: ReadonlyArray<TShip>;
+  recentCombatFX: ReadonlyArray<TFx>;
+}): {
+  bases: TBase[];
+  ships: TShip[];
+  recentCombatFX: TFx[];
+} {
+  const { channel, bases, ships, recentCombatFX } = params;
+  if (channel.mode === 'standard') {
+    return {
+      bases: [...bases],
+      ships: [...ships],
+      recentCombatFX: [...recentCombatFX],
+    };
+  }
+
+  if (channel.mode === 'battle_room') {
+    const filteredBases = bases.filter(
+      (b) =>
+        channel.roomBaseIds.has(b.id) ||
+        Boolean(b.ownerId && channel.roomPlayerIds.has(b.ownerId))
+    );
+    const filteredShips = ships.filter(
+      (s) =>
+        !s.isTitanus &&
+        !s.isPirate &&
+        !s.isBlessCarrier &&
+        !s.isBless2Carrier &&
+        !s.blessProtectedTransit &&
+        Boolean(s.ownerId && channel.roomPlayerIds.has(s.ownerId))
+    );
+    const filteredFx = recentCombatFX.filter((fx) =>
+      doesCombatFxBelongToWarModeChannel({ fx, channel })
+    );
+    return {
+      bases: filteredBases,
+      ships: filteredShips,
+      recentCombatFX: filteredFx,
+    };
+  }
+
+  // mode === 'open_map': ocultar y no cargar entidades/disparos que están en canales de batalla activos
+  const filteredBases = bases.filter(
+    (b) =>
+      !channel.allInBattleBaseIds.has(b.id) &&
+      !(b.ownerId && channel.allInBattlePlayerIds.has(b.ownerId))
+  );
+  const filteredShips = ships.filter((s) => {
+    if (
+      s.isTitanus ||
+      s.isPirate ||
+      s.isBlessCarrier ||
+      s.isBless2Carrier ||
+      s.blessProtectedTransit
+    ) {
+      return true;
+    }
+    if (s.ownerId && channel.allInBattlePlayerIds.has(s.ownerId)) return false;
+    if (s.baseId && channel.allInBattleBaseIds.has(s.baseId)) return false;
+    return true;
+  });
+  const filteredFx = recentCombatFX.filter((fx) =>
+    doesCombatFxBelongToWarModeChannel({ fx, channel })
+  );
+  return {
+    bases: filteredBases,
+    ships: filteredShips,
+    recentCombatFX: filteredFx,
+  };
+}
 

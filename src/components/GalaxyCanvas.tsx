@@ -454,6 +454,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
     const rafagasSeenFxTimestamps = new Map<string, number>();
     const baseLastImpactClientMs = new Map<string, number>();
     const visualShipState = activeMovementBufferRef.current;
+    let lastRenderedChannelId = '';
     const shipThrusterAudioState = new Map<
       string,
       { prevSpeed: number; lastTurbineAt: number }
@@ -1477,6 +1478,28 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
 
       const world = worldRef.current;
       if (world) {
+        const currentChannelId =
+          world.activeChannelId ||
+          (myActiveBattleRoomFrame
+            ? `battle:${myActiveBattleRoomFrame.id}`
+            : `map:z${activeZoneId}`);
+        if (lastRenderedChannelId && lastRenderedChannelId !== currentChannelId) {
+          // Cambio de canal (entrar/salir de una Sala de Batalla): purgar todos los cachés visuales
+          // para que ningún disparo, partícula o nave del canal anterior se perciba en el nuevo escenario.
+          visualShipState.clear();
+          rafagasActiveFxPool.clear();
+          rafagasSeenFxTimestamps.clear();
+          fxClientStartMap.clear();
+          seenFxIds.clear();
+          fxImpactSpawnedIds.clear();
+          baseLastImpactClientMs.clear();
+          visualSuperRayState.clear();
+          for (let pi = 0; pi < particles.length; pi++) {
+            particles[pi].active = false;
+          }
+        }
+        lastRenderedChannelId = currentChannelId;
+
         const alliances: Record<string, string[]> = {};
         const wars: Record<string, string[]> = {};
         for (const [pid, p] of Object.entries(world.players)) {
@@ -1937,15 +1960,8 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
           void distU;
         }
 
-        // En Modo Guerra: dibujar el límite navegable de 2,000 u alrededor del escenario de la batalla entre las bases
-        // (visible tanto para los combatientes dentro de su Sala de Batalla como para los espectadores que observan desde arriba a <= 0.14x)
-        const roomsToDrawBounds = myActiveBattleRoomFrame
-          ? [myActiveBattleRoomFrame]
-          : warModeActive
-          ? (world.activeBattleRooms || []).filter(
-              (r) => r.status === 'active' && r.zoneId === activeZoneId
-            )
-          : [];
+        // En Modo Guerra con canales aislados: cada Sala de Batalla solo se carga y dibuja para sus participantes.
+        const roomsToDrawBounds = myActiveBattleRoomFrame ? [myActiveBattleRoomFrame] : [];
         if (roomsToDrawBounds.length > 0) {
           for (const bRoom of roomsToDrawBounds) {
             const ab = bRoom.arenaBounds;
@@ -2177,6 +2193,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
           }
 
           if (
+            !myActiveBattleRoomFrame &&
             world.titanusState?.phase === 'sphere_warning' &&
             typeof world.titanusState.sphereX === 'number' &&
             typeof world.titanusState.sphereY === 'number'
@@ -2424,6 +2441,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         } else {
           // Si la Esfera de Poder Lumínico de Titanus está activa (2 minutos antes de emerger), dibujarla en el lugar de aparición
           if (
+            !myActiveBattleRoomFrame &&
             world.titanusState?.phase === 'sphere_warning' &&
             typeof world.titanusState.sphereX === 'number' &&
             typeof world.titanusState.sphereY === 'number' &&
@@ -3284,8 +3302,12 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
           }
         }
 
-        // Renderizar los Super Rayos de Plasma Azul y Blanco del Cañón Grande de Titanus con interpolación suave a 60fps (sin temblor)
-        if (world.titanusState?.superRays && world.titanusState.superRays.length > 0) {
+        // Renderizar los Super Rayos de Plasma Azul y Blanco del Cañón Grande de Titanus con interpolación suave a 60fps (solo en el canal del mapa abierto)
+        if (
+          !myActiveBattleRoomFrame &&
+          world.titanusState?.superRays &&
+          world.titanusState.superRays.length > 0
+        ) {
           const activeRayIds = new Set<string>();
           for (const sRay of world.titanusState.superRays) {
             activeRayIds.add(sRay.id);
@@ -3394,18 +3416,6 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
             }
             const elapsedOnClient = Math.max(0, nowMs - entry.clientStartMs);
             draw25DCombatFX(ctx, fx, fx.timestamp + elapsedOnClient);
-            if (renderZoom < 0.55) {
-              const distMetrics = computeDistanceScaledShotVisualMetrics(renderZoom, fx.type);
-              if (distMetrics.midRangeOverlayBlend > 0.02) {
-                drawDistanceScaledCombatFX(
-                  ctx,
-                  fx,
-                  fx.timestamp + elapsedOnClient,
-                  renderZoom,
-                  distMetrics.midRangeOverlayBlend
-                );
-              }
-            }
           }
         } else {
           for (const fx of world.recentCombatFX) {
@@ -3415,18 +3425,6 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
               continue;
             }
             draw25DCombatFX(ctx, fx, fx.timestamp + elapsedOnClient);
-            if (renderZoom < 0.55) {
-              const distMetrics = computeDistanceScaledShotVisualMetrics(renderZoom, fx.type);
-              if (distMetrics.midRangeOverlayBlend > 0.02) {
-                drawDistanceScaledCombatFX(
-                  ctx,
-                  fx,
-                  fx.timestamp + elapsedOnClient,
-                  renderZoom,
-                  distMetrics.midRangeOverlayBlend
-                );
-              }
-            }
           }
         }
 

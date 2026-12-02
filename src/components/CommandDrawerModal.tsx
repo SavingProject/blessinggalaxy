@@ -98,6 +98,9 @@ import {
   syncPlayerDailyAwayModeQuota,
   getAwayModeNoCombatStatus,
   calculateAwayModePaidCostAndDistribution,
+  HANGAR_SHIP_PURCHASE_SHORTCUTS,
+  HANGAR_DEFENSE_PURCHASE_SHORTCUTS,
+  resolveHangarPurchaseKeyboardShortcut,
   PlayerMenuPreferences,
   ALLOWED_GRAPHICS_QUALITY_LEVELS,
   canRebuildCrystalBridge,
@@ -406,11 +409,67 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
     menuSectionFontSizes,
   ]);
 
+  const onActionRef = useRef(onAction);
+  useEffect(() => {
+    onActionRef.current = onAction;
+  }, [onAction]);
+
+  const myBaseForHangarShortcuts: StarBaseInstance | undefined = world.bases.find(
+    (b) => b.id === currentPlayer?.baseId
+  );
+
+  useEffect(() => {
+    if (activeTab !== 'hangar') return;
+
+    const handleHangarKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      const isEditableTarget =
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        Boolean(target?.isContentEditable);
+
+      const action = resolveHangarPurchaseKeyboardShortcut({
+        activeTab,
+        code: e.code,
+        shiftKey: e.shiftKey,
+        ctrlKey: e.ctrlKey,
+        altKey: e.altKey,
+        metaKey: e.metaKey,
+        isEditableTarget,
+      });
+      if (!action) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (action.kind === 'buy_ship') {
+        onActionRef.current('buy_ship', { typeId: action.typeId });
+      } else if (action.kind === 'buy_defense') {
+        if (!myBaseForHangarShortcuts) return;
+        const dSpec = DEFENSE_CATALOG[action.typeId];
+        if (!dSpec) return;
+        const maxRad = getBaseCapacities(myBaseForHangarShortcuts.level).maxDefenseRadius;
+        const distToUse =
+          dSpec.placement === 'attached'
+            ? 88
+            : Math.min(maxRad, Math.max(MIN_DEFENSE_PLACEMENT_RADIUS, defensePlacementDist));
+        onActionRef.current('buy_defense', {
+          typeId: action.typeId,
+          distance: distToUse,
+        });
+      }
+    };
+
+    window.addEventListener('keydown', handleHangarKeyDown);
+    return () => window.removeEventListener('keydown', handleHangarKeyDown);
+  }, [activeTab, defensePlacementDist, myBaseForHangarShortcuts]);
+
   if (!activeTab) return null;
 
-  const myBase: StarBaseInstance | undefined = world.bases.find(
-    (b) => b.id === currentPlayer.baseId
-  );
+  const myBase: StarBaseInstance | undefined = myBaseForHangarShortcuts;
   const effectiveZoneId = normalizeZoneId(
     activeZoneId ?? myBase?.zoneId ?? world.activeZoneId ?? currentPlayer.zoneId,
     1
@@ -2189,14 +2248,20 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
 
               {/* 5 Warship Species Catalog with Ship 2.5D Preview & Weapon Illustration */}
               <div className="space-y-2">
-                <h3 className="text-xs font-bold uppercase tracking-wider text-sky-400">
-                  Astillero Espacial: 5 Especies de Naves de Guerra y sus Sistemas de Armas (Incluyendo Cruser)
-                </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-sky-400">
+                    Astillero Espacial: 5 Especies de Naves de Guerra y sus Sistemas de Armas (Incluyendo Cruser)
+                  </h3>
+                  <div className="text-[11px] font-mono-num px-2.5 py-1 rounded bg-sky-950/90 border border-sky-500/40 text-sky-200">
+                    Atajos Hangar Naves: <strong className="text-white">[Z]</strong> Interceptor · <strong className="text-white">[C]</strong> Caza Solar · <strong className="text-white">[B]</strong> Fragata · <strong className="text-white">[N]</strong> Destructor · <strong className="text-white">[R]</strong> Cruser <span className="text-sky-400/90">(o Numpad 1-5 / Shift+1-5)</span>
+                  </div>
+                </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
                   {(Object.keys(SHIP_CATALOG) as ShipTypeId[])
                     .filter((typeId) => !SHIP_CATALOG[typeId].isHarvester)
                     .map((typeId) => {
                     const spec = SHIP_CATALOG[typeId];
+                    const shipShortcut = HANGAR_SHIP_PURCHASE_SHORTCUTS[typeId as Exclude<ShipTypeId, 'recolector'>];
                     return (
                       <div
                         key={typeId}
@@ -2205,12 +2270,22 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                       >
                         <div className="space-y-2">
                           <div className="flex items-center justify-between">
-                            <span
-                              className="font-bold text-sm"
-                              style={{ color: spec.secondaryColor }}
-                            >
-                              {spec.name}
-                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className="font-bold text-sm"
+                                style={{ color: spec.secondaryColor }}
+                              >
+                                {spec.name}
+                              </span>
+                              {shipShortcut && (
+                                <span
+                                  title={`Atajo de teclado en Hangar: Tecla ${shipShortcut.keyLabel} (o ${shipShortcut.altLabel})`}
+                                  className="text-[10px] font-mono-num font-bold px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/60 text-amber-300"
+                                >
+                                  Tecla [{shipShortcut.keyLabel}]
+                                </span>
+                              )}
+                            </div>
                             <div className="flex items-center gap-1.5">
                               <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-sky-950/80 border border-sky-500/40 text-sky-300">
                                 ⏱ {spec.buildTimeSec}s
@@ -2273,7 +2348,7 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                           onClick={() => onAction('buy_ship', { typeId })}
                           className="w-full py-2 px-3 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition-colors whitespace-nowrap"
                         >
-                          Construir ({spec.buildTimeSec}s · {spec.costBlocks} Block + {spec.buildCrystals} Cristal)
+                          Construir {shipShortcut ? `[${shipShortcut.keyLabel}] ` : ''}({spec.buildTimeSec}s · {spec.costBlocks} Block + {spec.buildCrystals} Cristal)
                         </button>
                       </div>
                     );
@@ -2293,6 +2368,9 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                         Cada aumento de nivel de la Base o de la defensa incrementa sus estadísticas en +10% Poder, +10% Vida y +1% Alcance. Apuntan automáticamente hacia donde disparan.
                       </p>
                     </div>
+                    <div className="text-[11px] font-mono-num px-2.5 py-1 rounded bg-emerald-950/90 border border-emerald-500/40 text-emerald-200">
+                      Atajos Hangar Defensas: <strong className="text-white">[T]</strong> Lanzamisiles · <strong className="text-white">[Y]</strong> Torreta Cinética · <strong className="text-white">[O]</strong> Cañón Plasma · <strong className="text-white">[P]</strong> Escudo Iónico <span className="text-emerald-400/90">(o Numpad 6-9 / Shift+6-9)</span>
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
                     {(Object.keys(DEFENSE_CATALOG) as DefenseTypeId[]).map((defId) => {
@@ -2303,15 +2381,27 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                         dSpec.placement === 'attached'
                           ? 88
                           : Math.min(maxRad, Math.max(MIN_DEFENSE_PLACEMENT_RADIUS, defensePlacementDist));
+                      const defShortcut = HANGAR_DEFENSE_PURCHASE_SHORTCUTS[defId];
                       return (
                         <div
                           key={defId}
+                          data-testid={`hangar-defense-card-${defId}`}
                           className="p-3 rounded bg-slate-950 border border-slate-800 flex flex-col justify-between gap-2"
                         >
                           <div className="space-y-1.5">
                             <DefenseWeaponIllustration defenseId={defId} />
                             <div className="flex items-center justify-between gap-1">
-                              <div className="text-xs font-bold text-white">{dSpec.name}</div>
+                              <div className="flex items-center gap-1.5">
+                                <div className="text-xs font-bold text-white">{dSpec.name}</div>
+                                {defShortcut && (
+                                  <span
+                                    title={`Atajo de teclado en Hangar: Tecla ${defShortcut.keyLabel} (o ${defShortcut.altLabel})`}
+                                    className="text-[10px] font-mono-num font-bold px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/60 text-amber-300"
+                                  >
+                                    Tecla [{defShortcut.keyLabel}]
+                                  </span>
+                                )}
+                              </div>
                               <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-500/40 text-emerald-300">
                                 ⏱ {dSpec.buildTimeSec}s · Upg {dSpec.upgradeTimeSec}s
                               </span>
@@ -2341,7 +2431,7 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                               }
                               className="w-full py-1.5 px-2.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold whitespace-nowrap"
                             >
-                              Instalar ({dSpec.buildTimeSec}s · {dSpec.costBlocks}B + {dSpec.buildCrystals}C)
+                              Instalar {defShortcut ? `[${defShortcut.keyLabel}] ` : ''}({dSpec.buildTimeSec}s · {dSpec.costBlocks}B + {dSpec.buildCrystals}C)
                             </button>
                           </div>
                         </div>

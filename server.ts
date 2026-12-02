@@ -467,6 +467,17 @@ import {
   getEffectiveAtomicPlasmaMaxDomeRadius,
   shouldEnforceWarModeOutsideBattleShipPerimeter,
   calculateWarModeWithdrawBlockDistribution,
+  WAR_MODE_VICTORY_COUNTDOWN_DURATION_MS,
+  WarModeBattleConclusionState,
+  AdminUnitStatsConfig,
+  normalizeAdminUnitStatsConfig,
+  setGlobalAdminUnitStatsConfig,
+  computeShipBattleMovementProfile,
+  canEngagePvpTargetInWarMode,
+  resolveWarModeClientChannel,
+  canEntitiesInteractInWarModeChannels,
+  doesCombatFxBelongToWarModeChannel,
+  filterWorldEntitiesForWarModeChannel,
 } from './src/game/rules';
 import {
   ActiveBaseSuperWeaponInstance,
@@ -1554,6 +1565,9 @@ function migrateAndNormalizeWorld(parsed: GalaxyWorldState): GalaxyWorldState {
   setGlobalAdminHttpsNginxConfig(parsed.httpsConfig);
   parsed.warModeConfig = normalizeAdminWarModeConfig(activeAdminCfg.warModeConfig);
   setGlobalAdminWarModeConfig(parsed.warModeConfig);
+  parsed.unitStatsConfig = normalizeAdminUnitStatsConfig(activeAdminCfg.unitStatsConfig);
+  setGlobalAdminUnitStatsConfig(parsed.unitStatsConfig);
+  applyAdminUnitStatsToWorld(parsed);
   if (!Array.isArray(parsed.activeBattleRooms)) {
     parsed.activeBattleRooms = [];
   }
@@ -1578,21 +1592,14 @@ function loadOrCreateWorld(): GalaxyWorldState {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
-    const candidates = [
-      tryReadWorldFile(STATE_FILE),
-      tryReadWorldFile(BACKUP_STATE_FILE),
-      tryReadWorldFile(MIRROR_STATE_FILE),
-      tryReadWorldFile(TMP_MIRROR_STATE_FILE),
-    ].filter((w): w is GalaxyWorldState => Boolean(w));
+    const primaryCandidate =
+      tryReadWorldFile(STATE_FILE) ||
+      tryReadWorldFile(BACKUP_STATE_FILE) ||
+      tryReadWorldFile(MIRROR_STATE_FILE) ||
+      tryReadWorldFile(TMP_MIRROR_STATE_FILE);
 
-    if (candidates.length > 0) {
-      // Escoger el respaldo válido más reciente y con mayor progreso
-      candidates.sort((a, b) => {
-        const scoreA = (a.lastSavedAt || 0) + (a.ships?.length || 0) * 1000;
-        const scoreB = (b.lastSavedAt || 0) + (b.ships?.length || 0) * 1000;
-        return scoreB - scoreA;
-      });
-      const normalized = migrateAndNormalizeWorld(candidates[0]);
+    if (primaryCandidate) {
+      const normalized = migrateAndNormalizeWorld(primaryCandidate);
       restoreAllPlayersFromIndividualFiles(normalized, DATA_DIR);
       enforceCanonicalEightZoneBasePositions(normalized);
       const activeCfg = getPublicActiveBlockchainConfig(DATA_DIR);
@@ -1657,6 +1664,9 @@ function loadOrCreateWorld(): GalaxyWorldState {
       setGlobalAdminHttpsNginxConfig(normalized.httpsConfig);
       normalized.warModeConfig = normalizeAdminWarModeConfig(activeCfg.warModeConfig);
       setGlobalAdminWarModeConfig(normalized.warModeConfig);
+      normalized.unitStatsConfig = normalizeAdminUnitStatsConfig(activeCfg.unitStatsConfig);
+      setGlobalAdminUnitStatsConfig(normalized.unitStatsConfig);
+      applyAdminUnitStatsToWorld(normalized);
       if (!Array.isArray(normalized.activeBattleRooms)) {
         normalized.activeBattleRooms = [];
       }
@@ -1672,7 +1682,7 @@ function loadOrCreateWorld(): GalaxyWorldState {
         activeCfg.testModeBotDifficulty,
         Date.now()
       );
-      saveWorldToDiskSync(normalized);
+      worldDirty = true;
       return normalized;
     }
   } catch (err) {
@@ -1741,6 +1751,9 @@ function loadOrCreateWorld(): GalaxyWorldState {
   setGlobalAdminHttpsNginxConfig(fresh.httpsConfig);
   fresh.warModeConfig = normalizeAdminWarModeConfig(activeCfg.warModeConfig);
   setGlobalAdminWarModeConfig(fresh.warModeConfig);
+  fresh.unitStatsConfig = normalizeAdminUnitStatsConfig(activeCfg.unitStatsConfig);
+  setGlobalAdminUnitStatsConfig(fresh.unitStatsConfig);
+  applyAdminUnitStatsToWorld(fresh);
   fresh.activeBattleRooms = [];
   setGlobalAdminShipCapacityLimits(fresh.gameplayPricing?.shipCapacityLimits);
   fresh.clans = reconcileClansAndSyncAlliances({
@@ -1754,7 +1767,7 @@ function loadOrCreateWorld(): GalaxyWorldState {
     activeCfg.testModeBotDifficulty,
     Date.now()
   );
-  saveWorldToDiskSync(fresh);
+  worldDirty = true;
   return fresh;
 }
 
@@ -2920,6 +2933,162 @@ function clearWarDeclarationsBetweenPlayers(playerAId: string, playerBId: string
   }
 }
 
+function applyAdminUnitStatsToWorld(
+  targetWorld: GalaxyWorldState,
+  configOverride?: Partial<AdminUnitStatsConfig> | null
+): void {
+  setGlobalAdminUnitStatsConfig(configOverride ?? targetWorld.unitStatsConfig);
+  if (Array.isArray(targetWorld.ships)) {
+    for (const s of targetWorld.ships) {
+      if (
+        !s ||
+        s.isPirate ||
+        s.isTitanus ||
+        s.isBlessCarrier ||
+        s.isBless2Carrier ||
+        !SHIP_CATALOG[s.typeId]
+      ) {
+        continue;
+      }
+      const nextStats = getShipStatsForLevel(s.typeId, s.level || 1);
+      const prevMax = Math.max(1, s.maxEnergy || nextStats.maxEnergy);
+      const hpRatio = s.energy > 0 ? Math.max(0.05, Math.min(1, s.energy / prevMax)) : 0;
+      s.maxEnergy = nextStats.maxEnergy;
+      s.energy = s.energy > 0 ? Math.max(1, Number((nextStats.maxEnergy * hpRatio).toFixed(2))) : 0;
+      s.power = nextStats.power;
+      s.speed = nextStats.speed;
+      s.evasion = nextStats.evasion;
+      s.accuracy = nextStats.accuracy;
+      s.cargoCapacity = nextStats.cargoCapacity;
+    }
+  }
+  if (Array.isArray(targetWorld.bases)) {
+    for (const b of targetWorld.bases) {
+      if (!b || !Array.isArray(b.defenses)) continue;
+      for (const def of b.defenses) {
+        if (!def || !DEFENSE_CATALOG[def.typeId]) continue;
+        const dStats = getDefenseStatsForBaseLevel(def.typeId, b.level || 1, def.level || 1);
+        const prevMax = Math.max(1, def.maxEnergy || dStats.maxEnergy);
+        const hpRatio = def.energy > 0 ? Math.max(0.05, Math.min(1, def.energy / prevMax)) : 0;
+        def.maxEnergy = dStats.maxEnergy;
+        def.energy =
+          def.energy > 0 ? Math.max(1, Number((dStats.maxEnergy * hpRatio).toFixed(2))) : 0;
+      }
+    }
+  }
+}
+
+function recordWarModeBattleBlocksEarned(
+  room: WarModeBattleRoom | null | undefined,
+  playerId: string | null | undefined,
+  amountBlocks: number
+): void {
+  if (!room || !playerId || !Number.isFinite(amountBlocks) || amountBlocks <= 0) return;
+  if (!room.blocksEarnedByPlayerId) {
+    room.blocksEarnedByPlayerId = {};
+  }
+  room.blocksEarnedByPlayerId[playerId] = Math.round(
+    (room.blocksEarnedByPlayerId[playerId] || 0) + amountBlocks
+  );
+  if (room.conclusionState) {
+    room.conclusionState.blocksEarnedByPlayerId[playerId] = room.blocksEarnedByPlayerId[playerId];
+  }
+}
+
+/**
+ * Inicia la fase de conclusión de 10 segundos cuando se destruye una base en Modo Guerra:
+ * - Mantiene la base destruida y las naves dentro del escenario de batalla durante 10 segundos para que se vea la explosión.
+ * - Activa `room.conclusionState` para mostrar el diálogo automático ("¡VICTORIA!" / "PERDISTE" + salida en 10s).
+ * - Envía un mensaje a la bandeja de entrada del ganador o los ganadores informando la cantidad de BLOCK que obtuvo en esa batalla.
+ */
+function triggerWarModeBattleRoomConclusion(params: {
+  room: WarModeBattleRoom;
+  winningSide?: WarModeBattleSide;
+  destroyedBase?: StarBaseInstance | null;
+  destroyedPart?: WarModeBattleParticipant | null;
+  nowMs?: number;
+}): void {
+  const { room, destroyedBase } = params;
+  if (room.conclusionState) return;
+  const nowMs = params.nowMs ?? Date.now();
+  const destroyedPart =
+    params.destroyedPart ??
+    (destroyedBase
+      ? room.participants.find((p) => p.baseId === destroyedBase.id) ?? null
+      : null);
+  const winningSide: WarModeBattleSide =
+    params.winningSide ??
+    (destroyedPart?.side === 'attackers' ? 'defenders' : 'attackers');
+  const losingSide: WarModeBattleSide = winningSide === 'attackers' ? 'defenders' : 'attackers';
+  if (!room.blocksEarnedByPlayerId) {
+    room.blocksEarnedByPlayerId = {};
+  }
+
+  const conclusionState: WarModeBattleConclusionState = {
+    winningSide,
+    losingSide,
+    startedAt: nowMs,
+    concludesAt: nowMs + WAR_MODE_VICTORY_COUNTDOWN_DURATION_MS,
+    destroyedBaseId: destroyedBase?.id ?? destroyedPart?.baseId ?? null,
+    destroyedBaseName: destroyedBase?.name ?? null,
+    destroyedBaseOwnerName:
+      destroyedBase?.ownerName ?? destroyedPart?.username ?? destroyedPart?.playerName ?? null,
+    destroyedBaseX: destroyedBase?.x ?? destroyedPart?.battleX ?? room.defenderAnchorX ?? 0,
+    destroyedBaseY: destroyedBase?.y ?? destroyedPart?.battleY ?? room.defenderAnchorY ?? 0,
+    blocksEarnedByPlayerId: { ...room.blocksEarnedByPlayerId },
+  };
+
+  room.status = 'concluding';
+  room.pendingWithdrawRequest = null;
+  room.conclusionState = conclusionState;
+
+  // Detener las órdenes de ataque de las naves dentro de la sala mientras transcurren los 10s de explosión y diálogo
+  const participantIds = new Set(room.participants.map((p) => p.playerId));
+  for (const s of world.ships) {
+    if (!participantIds.has(s.ownerId) || s.energy <= 0) continue;
+    if (SHIP_CATALOG[s.typeId]?.isHarvester) continue;
+    s.order = 'move';
+    s.targetBaseId = null;
+    s.isDisengagingMove = false;
+    s.targetX = s.x;
+    s.targetY = s.y;
+    s.vx = 0;
+    s.vy = 0;
+  }
+
+  // Enviar mensaje a cada ganador informando la victoria y la cantidad de BLOCK que obtuvo en esa batalla
+  const winners = room.participants.filter((p) => p.side === winningSide && !p.withdrawn);
+  const losers = room.participants.filter((p) => p.side === losingSide);
+  const loserNames =
+    losers.map((l) => l.username || l.playerName || 'Adversario').join(', ') || 'Adversario';
+  const targetLabel = destroyedBase?.name
+    ? `${destroyedBase.name} (${destroyedBase.ownerName || loserNames})`
+    : loserNames;
+
+  for (const winPart of winners) {
+    const winPlayer = world.players[winPart.playerId];
+    if (!winPlayer || winPlayer.id.startsWith('faction-')) continue;
+    const earnedBlocks = Math.max(0, Math.round(room.blocksEarnedByPlayerId[winPart.playerId] || 0));
+    pushGalaxyMessage({
+      recipientId: winPlayer.id,
+      senderId: 'system-war-mode',
+      senderName: 'Comando de Guerra Galáctico',
+      subject: `¡VICTORIA EN BATALLA! — Obtuviste +${earnedBlocks.toLocaleString()} BLOCK`,
+      body: `¡VICTORIA! Tu bando derrotó a ${targetLabel} en la Sala de Batalla del Modo Guerra. Cantidad total de BLOCK obtenida en esta batalla: +${earnedBlocks.toLocaleString()} BLOCK. Saliendo automáticamente del Modo Batalla tras los 10 segundos de conclusión.`,
+      category: 'system',
+      urgent: true,
+      read: false,
+      alertDismissed: false,
+      relatedBaseId: winPart.baseId,
+      relatedBaseName: destroyedBase?.name || winPlayer.username,
+      relatedBaseX: winPart.savedHomeX,
+      relatedBaseY: winPart.savedHomeY,
+    });
+  }
+
+  worldDirty = true;
+}
+
 function concludeWarModeBattleRoom(room: WarModeBattleRoom): void {
   const attackers = room.participants.filter((p) => p.side === 'attackers');
   const defenders = room.participants.filter((p) => p.side === 'defenders');
@@ -2962,6 +3131,7 @@ function reconcileWarModeBattleRooms(): void {
     return;
   }
 
+  const nowMs = Date.now();
   if (world.activeBattleRooms.length > 0) {
     const roomsSnapshot = [...world.activeBattleRooms];
     for (const room of roomsSnapshot) {
@@ -2969,16 +3139,45 @@ function reconcileWarModeBattleRooms(): void {
         room.participants,
         warCfg.arenaNavigationMarginU
       );
+
+      // Si la sala ya está en su cuenta regresiva de 10 segundos tras la destrucción de una base:
+      // mantener a los participantes viendo la explosión y el diálogo hasta cumplir los 10 segundos
+      if (room.conclusionState) {
+        if (nowMs >= room.conclusionState.concludesAt) {
+          concludeWarModeBattleRoom(room);
+        }
+        continue;
+      }
+
+      // Verificar si alguna base de los participantes acaba de ser destruida en esta sala
+      let newlyDestroyedPart: WarModeBattleParticipant | null = null;
+      let newlyDestroyedBase: StarBaseInstance | null = null;
+      for (const part of room.participants) {
+        const base = world.bases.find((b) => b.id === part.baseId) || null;
+        if (base && (base.isDestroyed || base.energy <= 0)) {
+          newlyDestroyedPart = part;
+          newlyDestroyedBase = base;
+          break;
+        }
+      }
+
+      if (newlyDestroyedPart) {
+        const winningSide: WarModeBattleSide =
+          newlyDestroyedPart.side === 'attackers' ? 'defenders' : 'attackers';
+        triggerWarModeBattleRoomConclusion({
+          room,
+          winningSide,
+          destroyedBase: newlyDestroyedBase,
+          destroyedPart: newlyDestroyedPart,
+          nowMs,
+        });
+        continue;
+      }
+
       const removedParticipants: WarModeBattleParticipant[] = [];
       const survivingParticipants: WarModeBattleParticipant[] = [];
 
       for (const part of room.participants) {
-        const base = world.bases.find((b) => b.id === part.baseId) || null;
-        // Si una base es destruida en la guerra o batalla, aparece destruida en su lugar original
-        if (base && (base.isDestroyed || base.energy <= 0)) {
-          restoreBattleParticipantBaseOnlyToHome(part);
-        }
-
         // Acotar las naves de los participantes al límite alrededor del escenario de batalla
         for (const s of world.ships) {
           if (s.ownerId !== part.playerId || s.energy <= 0 || s.blessProtectedTransit) continue;
@@ -3016,6 +3215,25 @@ function reconcileWarModeBattleRooms(): void {
       }
 
       if (removedParticipants.length > 0) {
+        const survivingAttackers = survivingParticipants.filter((p) => p.side === 'attackers');
+        const survivingDefenders = survivingParticipants.filter((p) => p.side === 'defenders');
+        if (survivingAttackers.length === 0 || survivingDefenders.length === 0) {
+          const winningSide: WarModeBattleSide =
+            survivingAttackers.length > 0 ? 'attackers' : 'defenders';
+          const deadPart = removedParticipants[0];
+          const deadBase = deadPart
+            ? world.bases.find((b) => b.id === deadPart.baseId) || null
+            : null;
+          triggerWarModeBattleRoomConclusion({
+            room,
+            winningSide,
+            destroyedBase: deadBase,
+            destroyedPart: deadPart,
+            nowMs,
+          });
+          continue;
+        }
+
         for (const deadPart of removedParticipants) {
           restoreBattleParticipantToHomeLocation(deadPart);
           for (const other of room.participants) {
@@ -3142,7 +3360,9 @@ function simulateWorldTick(dtSec: number): void {
   const battleRoomByBaseId = new Map<string, WarModeBattleRoom>();
   if (warModeActive && Array.isArray(world.activeBattleRooms)) {
     for (const room of world.activeBattleRooms) {
+      if (room.status === 'concluded') continue;
       for (const part of room.participants) {
+        if (part.withdrawn) continue;
         battleRoomByPlayerId.set(part.playerId, room);
         if (part.baseId) battleRoomByBaseId.set(part.baseId, room);
       }
@@ -3659,6 +3879,10 @@ function simulateWorldTick(dtSec: number): void {
       }
     }
     const deadSpec = SHIP_CATALOG[dead.typeId];
+    const deadBattleRoomId =
+      dead.isTitanus || dead.isPirate || dead.isBlessCarrier || dead.isBless2Carrier
+        ? null
+        : battleRoomByPlayerId.get(dead.ownerId)?.id ?? null;
     pushCombatFX({
       type: dead.isTitanus ? 'base_destruction' : 'explosion',
       fromX: dead.x,
@@ -3667,6 +3891,8 @@ function simulateWorldTick(dtSec: number): void {
       toY: dead.y,
       shipTypeId: dead.typeId,
       shooterAngle: dead.angle,
+      battleRoomId: deadBattleRoomId,
+      zoneId: deadZoneId,
       shooterSize: dead.isTitanus
         ? TITANUS_VISUAL_RADIUS
         : dead.isPirate
@@ -3837,6 +4063,7 @@ function simulateWorldTick(dtSec: number): void {
         if (!ray.firstBaseImpactAt) {
           for (const b of zoneBases) {
             if (b.isDestroyed || b.energy <= 0) continue;
+            if (warModeActive && battleRoomByBaseId.has(b.id)) continue;
             if (Math.hypot(b.x - ray.x, b.y - ray.y) <= rayRadius + STAR_BASE_OUTER_RADIUS * 0.65) {
               ray.firstBaseImpactAt = now;
               break;
@@ -3867,9 +4094,10 @@ function simulateWorldTick(dtSec: number): void {
           continue;
         }
 
-        // Impacta naves de ESTA ZONA a su paso
+        // Impacta naves de ESTA ZONA a su paso (excluye canales aislados de Sala de Batalla en Modo Guerra)
         for (const s of world.ships) {
           if (s.isTitanus || s.energy <= 0 || getShipZoneId(s) !== z) continue;
+          if (warModeActive && battleRoomByPlayerId.has(s.ownerId)) continue;
           if (isOwnerUnderAwayMode(s.ownerId, now)) continue;
           const distToRayCore = Math.hypot(s.x - ray.x, s.y - ray.y);
           if (s.isBlessCarrier || s.isBless2Carrier) {
@@ -3907,9 +4135,10 @@ function simulateWorldTick(dtSec: number): void {
           }
         }
 
-        // Impacta bases y defensas de ESTA ZONA a su paso
+        // Impacta bases y defensas de ESTA ZONA a su paso (excluye canales aislados de Sala de Batalla en Modo Guerra)
         for (const b of zoneBases) {
           if (b.isDestroyed || b.energy <= 0) continue;
+          if (warModeActive && battleRoomByBaseId.has(b.id)) continue;
           if (isOwnerUnderAwayMode(b.ownerId, now)) continue;
           const distBaseToCore = Math.hypot(b.x - ray.x, b.y - ray.y);
           if (distBaseToCore <= rayRadius + STAR_BASE_OUTER_RADIUS * 0.65) {
@@ -6868,8 +7097,14 @@ function simulateWorldTick(dtSec: number): void {
       ship.targetBaseId = null;
     }
 
+    const warModeStrictlyActive = Boolean(world.warModeConfig?.enabled);
     const shipBattleRoom = battleRoomByPlayerId.get(ship.ownerId) || null;
-    for (let ci = 0; ci < (isShipOwnerInAwayMode ? 0 : candidateTargetShips.length); ci++) {
+    const isBattleRoomConcluding = Boolean(shipBattleRoom?.conclusionState);
+    for (
+      let ci = 0;
+      ci < (isShipOwnerInAwayMode || isBattleRoomConcluding ? 0 : candidateTargetShips.length);
+      ci++
+    ) {
       const other = candidateTargetShips[ci];
       if (
         other.id === ship.id ||
@@ -6885,6 +7120,9 @@ function simulateWorldTick(dtSec: number): void {
         if (other.isPirate || other.isTitanus) continue;
         if (battleRoomByPlayerId.get(other.ownerId)?.id !== shipBattleRoom.id) continue;
       } else if (battleRoomByPlayerId.has(other.ownerId)) {
+        continue;
+      } else if (warModeStrictlyActive && !other.isPirate && !other.isTitanus) {
+        // En Modo Guerra activo, si no está en batalla ningún usuario puede atacar a otro fuera del escenario de batalla
         continue;
       }
       if (isTitanusActiveInShipZone && !shipBattleRoom) {
@@ -6972,8 +7210,14 @@ function simulateWorldTick(dtSec: number): void {
       return { x: minX, y: minY, dist: minDist };
     };
 
-    // Mientras Titanus está activa en esta zona (fuera de sala de batalla) o el dueño de la nave está en Modo Ausente, no ataca bases
-    if ((!isTitanusActiveInShipZone || Boolean(shipBattleRoom)) && !isShipOwnerInAwayMode) {
+    // Mientras Titanus está activa en esta zona (fuera de sala de batalla), el dueño está en Modo Ausente,
+    // la sala de batalla ya concluyó (10s de explosión), o el Modo Guerra está activo y no está en batalla, no ataca bases
+    const canAttackEnemyBasesNow =
+      (!isTitanusActiveInShipZone || Boolean(shipBattleRoom)) &&
+      !isShipOwnerInAwayMode &&
+      !isBattleRoomConcluding &&
+      (!warModeStrictlyActive || Boolean(shipBattleRoom));
+    if (canAttackEnemyBasesNow) {
       if (ship.order === 'attack_base' && ship.targetBaseId) {
         const tb = baseById.get(ship.targetBaseId);
         const tbInSameRoom = shipBattleRoom
@@ -7136,8 +7380,13 @@ function simulateWorldTick(dtSec: number): void {
       arrivalThreshold = 12;
     } else if (ship.order === 'attack_base' && ship.targetBaseId) {
       const targetBase = baseById.get(ship.targetBaseId);
+      const targetInSameBattleRoom = shipBattleRoom
+        ? battleRoomByBaseId.get(targetBase?.id || '')?.id === shipBattleRoom.id
+        : !warModeStrictlyActive && !battleRoomByBaseId.has(targetBase?.id || '');
       if (
-        !isTitanusActiveInShipZone &&
+        (!isTitanusActiveInShipZone || Boolean(shipBattleRoom)) &&
+        !isBattleRoomConcluding &&
+        targetInSameBattleRoom &&
         targetBase &&
         getBaseZoneId(targetBase) === shipZoneId &&
         !targetBase.isDestroyed &&
@@ -7145,10 +7394,25 @@ function simulateWorldTick(dtSec: number): void {
         !areOwnersAllied(ship.ownerId, targetBase.ownerId, alliances) &&
         areOwnersAtWar(ship.ownerId, targetBase.ownerId, warsMap)
       ) {
-        const siegeRadius = Math.max(255 + shipRadius * 0.85, spec.attackRange * 0.82);
-        const orbitShift = now * 0.00038 + slotAngle;
-        destX = targetBase.x + Math.cos(orbitShift) * siegeRadius;
-        destY = targetBase.y + Math.sin(orbitShift) * siegeRadius;
+        const siegeProfile = computeShipBattleMovementProfile({
+          shipTypeId: ship.typeId,
+          attackRange: spec.attackRange,
+          distFromTarget: Math.hypot(targetBase.x - ship.x, targetBase.y - ship.y),
+          minPhysicalStandoffU: 255 + shipRadius * 0.85,
+          unitStatsConfig: world.unitStatsConfig,
+        });
+        const siegeRadius = Math.max(255 + shipRadius * 0.85, siegeProfile.standoffDistanceU);
+        if (ship.targetX !== null && ship.targetY !== null) {
+          destX = ship.targetX;
+          destY = ship.targetY;
+        } else {
+          const approachAng = Math.atan2(ship.y - targetBase.y, ship.x - targetBase.x);
+          const maxArc = Math.min(Math.PI * 0.65, (cohortCount - 1) * 0.12);
+          const arcOffset =
+            cohortCount <= 1 ? 0 : (slotIdx / Math.max(1, cohortCount - 1) - 0.5) * maxArc;
+          destX = Math.round(targetBase.x + Math.cos(approachAng + arcOffset) * siegeRadius);
+          destY = Math.round(targetBase.y + Math.sin(approachAng + arcOffset) * siegeRadius);
+        }
         arrivalThreshold = 18;
       } else {
         ship.order = 'move';
@@ -7239,9 +7503,6 @@ function simulateWorldTick(dtSec: number): void {
     const isDirectOrderOverridingCombat =
       ship.order === 'orbit_base' || isExecutingDirectMove;
 
-    const isAttackMoveHaltedForCombat =
-      ship.order === 'attack_move' && combatFocus !== null;
-
     let executedCombatManeuver = false;
 
     if (combatFocus && !handledOrbitDirectly && !isDirectOrderOverridingCombat) {
@@ -7272,133 +7533,83 @@ function simulateWorldTick(dtSec: number): void {
         const tx = -ry * orbitDir;
         const ty = rx * orbitDir;
 
-        const isLightFighter =
-          ship.typeId === 'interceptor' || ship.typeId === 'solar_fighter';
         const isMediumWarship =
           ship.typeId === 'emerald_frigate' || ship.typeId === 'nebula_destroyer';
-        const hpRatio = ship.energy / Math.max(1, ship.maxEnergy);
-        const justHit = now - (ship.lastUnderFireAt || 0) < 1600;
 
-        const optimalRangeRatio =
-          ship.typeId === 'interceptor'
-            ? 0.62
-            : ship.typeId === 'solar_fighter'
-            ? 0.70
-            : ship.typeId === 'emerald_frigate'
-            ? hpRatio < 0.38
-              ? 0.86
-              : 0.72
-            : ship.typeId === 'nebula_destroyer'
-            ? 0.86
-            : 0.78; // cruser
-        const minStandOff =
-          bestTargetBase && !isFocusTurret
-            ? 244 + shipRadius * 0.8
-            : 74 + shipRadius * 1.15;
-        const optimalDist = Math.max(minStandOff, spec.attackRange * optimalRangeRatio);
+        const moveProfile = computeShipBattleMovementProfile({
+          shipTypeId: ship.typeId,
+          attackRange: spec.attackRange,
+          distFromTarget: distFromFocus,
+          minPhysicalStandoffU:
+            bestTargetBase && !isFocusTurret
+              ? 244 + shipRadius * 0.8
+              : 74 + shipRadius * 1.15,
+          unitStatsConfig: world.unitStatsConfig,
+        });
+        const battleMoveMult = moveProfile.battleMovementMultiplier;
 
-        const weaveFreq =
-          ship.typeId === 'interceptor'
-            ? 0.0026
-            : ship.typeId === 'solar_fighter'
-            ? 0.0021
-            : isMediumWarship
-            ? 0.0014
-            : 0.00085;
-        const primaryWave = Math.sin(now * weaveFreq + shipPhase);
-        const secondaryWave = Math.cos(now * weaveFreq * 1.85 + shipPhase);
+        // radialFactor es SIEMPRE <= 0:
+        // - Cuando está fuera de su radio de ataque (> attackRange * 0.94), avanza de frente hacia el objetivo (radialFactor < 0).
+        // - Cuando ya entró en su radio de ataque (<= attackRange * 0.94), radialFactor = 0 para que NUNCA se mueva de espalda
+        //   ni derive involuntariamente hacia los lados cuando las naves atacan agrupadas.
+        const radialFactor = moveProfile.radialFactor;
 
-        const baseStrafeFactor =
-          ship.typeId === 'interceptor'
-            ? 0.44
-            : ship.typeId === 'solar_fighter'
-            ? 0.38
-            : ship.typeId === 'emerald_frigate'
-            ? 0.30
-            : ship.typeId === 'nebula_destroyer'
-            ? 0.25
-            : 0.18;
-        const evasionBoost = 0.88 + Math.min(0.68, ship.evasion) * 0.95;
-        const reactiveJink =
-          justHit && isLightFighter ? 1.28 * Math.sign(secondaryWave || 1) : 1.0;
-
-        const lateralSpeed =
-          effectiveSpeed *
-          baseStrafeFactor *
-          evasionBoost *
-          (ship.typeId === 'interceptor' || ship.typeId === 'emerald_frigate'
-            ? 0.65 + 0.35 * primaryWave
-            : primaryWave) *
-          reactiveJink;
-
-        const radialDiff = optimalDist - distFromFocus;
-        let radialFactor: number;
-        if (distFromFocus > spec.attackRange * 0.88) {
-          radialFactor = -Math.min(0.92, Math.max(0.45, (distFromFocus - optimalDist) / 140));
-        } else if (
-          ship.typeId === 'nebula_destroyer' &&
-          distFromFocus < spec.attackRange * 0.58
-        ) {
-          radialFactor = 0.42;
-        } else if (ship.typeId === 'solar_fighter') {
-          radialFactor =
-            Math.max(-0.34, Math.min(0.34, radialDiff / 150)) + secondaryWave * 0.16;
+        if (radialFactor < 0) {
+          const radialSpeed = effectiveSpeed * radialFactor;
+          const weaveFreq = isMediumWarship ? 0.0014 : 0.002;
+          const primaryWave = Math.sin(now * weaveFreq + shipPhase);
+          const approachLateralSpeed =
+            effectiveSpeed * 0.08 * primaryWave * battleMoveMult;
+          const manVx = tx * approachLateralSpeed + rx * radialSpeed;
+          const manVy = ty * approachLateralSpeed + ry * radialSpeed;
+          const inertiaBlend = spec.isCruiser ? 0.22 : isMediumWarship ? 0.3 : 0.38;
+          ship.vx += (manVx - ship.vx) * inertiaBlend;
+          ship.vy += (manVy - ship.vy) * inertiaBlend;
         } else {
-          radialFactor = Math.max(-0.32, Math.min(0.32, radialDiff / 155));
-        }
-
-        const radialSpeed = effectiveSpeed * radialFactor;
-
-        let manVx = tx * lateralSpeed + rx * radialSpeed;
-        let manVy = ty * lateralSpeed + ry * radialSpeed;
-
-        if (
-          isAttackMoveHaltedForCombat &&
-          distFromFocus <= spec.attackRange * 0.88 &&
-          ship.targetX !== null &&
-          ship.targetY !== null
-        ) {
-          const wpDx = ship.targetX - ship.x;
-          const wpDy = ship.targetY - ship.y;
-          const wpDist = Math.hypot(wpDx, wpDy);
-          const focusToWpDist = Math.hypot(ship.targetX - focusX, ship.targetY - focusY);
-          if (wpDist > 1 && focusToWpDist > spec.attackRange * 0.75) {
-            const wpUx = wpDx / wpDist;
-            const wpUy = wpDy / wpDist;
-            const forwardDot = manVx * wpUx + manVy * wpUy;
-            if (forwardDot > 0) {
-              manVx -= wpUx * forwardDot;
-              manVy -= wpUy * forwardDot;
-            }
+          // Ya se encuentra dentro de su radio de disparo: frena suavemente y mantiene su posición firme sin derivar ni retroceder de espalda
+          ship.vx *= 0.38;
+          ship.vy *= 0.38;
+          if (Math.hypot(ship.vx, ship.vy) < 1.8) {
+            ship.vx = 0;
+            ship.vy = 0;
           }
         }
 
-        const inertiaBlend = spec.isCruiser ? 0.18 : isMediumWarship ? 0.26 : 0.36;
-        ship.vx += (manVx - ship.vx) * inertiaBlend;
-        ship.vy += (manVy - ship.vy) * inertiaBlend;
-        const clampedCombatPos = clampPointToZoneBounds(
-          ship.x + ship.vx * dtSec,
-          ship.y + ship.vy * dtSec,
-          shipZoneId,
-          200
-        );
-        if (shipBattleRoom) {
-          const clampedArenaCombat = clampPointToWarModeBattleArena(
-            clampedCombatPos.x,
-            clampedCombatPos.y,
-            shipBattleRoom.arenaBounds,
-            40
+        if (ship.vx !== 0 || ship.vy !== 0) {
+          const clampedCombatPos = clampPointToZoneBounds(
+            ship.x + ship.vx * dtSec,
+            ship.y + ship.vy * dtSec,
+            shipZoneId,
+            200
           );
-          ship.x = clampedArenaCombat.x;
-          ship.y = clampedArenaCombat.y;
-        } else {
-          ship.x = clampedCombatPos.x;
-          ship.y = clampedCombatPos.y;
+          if (shipBattleRoom) {
+            const clampedArenaCombat = clampPointToWarModeBattleArena(
+              clampedCombatPos.x,
+              clampedCombatPos.y,
+              shipBattleRoom.arenaBounds,
+              40
+            );
+            ship.x = clampedArenaCombat.x;
+            ship.y = clampedArenaCombat.y;
+          } else {
+            ship.x = clampedCombatPos.x;
+            ship.y = clampedCombatPos.y;
+          }
         }
 
         if (ship.order === 'move' || ship.order === 'defend') {
           ship.order = 'move';
           ship.isDisengagingMove = false;
+          ship.targetX = ship.x;
+          ship.targetY = ship.y;
+        } else if (
+          ship.order === 'attack_move' &&
+          radialFactor === 0 &&
+          ship.targetX !== null &&
+          ship.targetY !== null &&
+          Math.hypot(ship.targetX - ship.x, ship.targetY - ship.y) <=
+            Math.max(160, spec.attackRange * 0.75)
+        ) {
           ship.targetX = ship.x;
           ship.targetY = ship.y;
         }
@@ -7410,13 +7621,8 @@ function simulateWorldTick(dtSec: number): void {
           focusY + targetVy * leadTime - ship.y,
           focusX + targetVx * leadTime - ship.x
         );
-        const bankLead = isLightFighter
-          ? primaryWave * 0.14
-          : isMediumWarship
-          ? primaryWave * 0.08
-          : 0;
-        const turnRate = (spec.isCruiser ? 0.26 : isMediumWarship ? 0.36 : 0.48) * cryoSpeedMult;
-        ship.angle = lerpAngle(ship.angle, aimAngle + bankLead, turnRate);
+        const turnRate = (spec.isCruiser ? 0.28 : isMediumWarship ? 0.38 : 0.5) * cryoSpeedMult;
+        ship.angle = lerpAngle(ship.angle, aimAngle, turnRate);
       }
     }
 
@@ -7443,9 +7649,16 @@ function simulateWorldTick(dtSec: number): void {
             : 1;
         ship.vx = (dx / distToDest) * effectiveSpeed * approachFactor;
         ship.vy = (dy / distToDest) * effectiveSpeed * approachFactor;
+        const stepDist = Math.hypot(ship.vx * dtSec, ship.vy * dtSec);
+        const reachedThisStep =
+          stepDist >= distToDest &&
+          ship.order !== 'patrol' &&
+          ship.order !== 'orbit_base';
+        const nextRawX = reachedThisStep ? destX : ship.x + ship.vx * dtSec;
+        const nextRawY = reachedThisStep ? destY : ship.y + ship.vy * dtSec;
         const clampedMovePos = clampPointToZoneBounds(
-          ship.x + ship.vx * dtSec,
-          ship.y + ship.vy * dtSec,
+          nextRawX,
+          nextRawY,
           shipZoneId,
           200
         );
@@ -7462,18 +7675,23 @@ function simulateWorldTick(dtSec: number): void {
           ship.x = clampedMovePos.x;
           ship.y = clampedMovePos.y;
         }
+        if (reachedThisStep) {
+          ship.vx = 0;
+          ship.vy = 0;
+          if (ship.order === 'move' || ship.order === 'attack_move') {
+            ship.isDisengagingMove = false;
+            ship.targetX = ship.x;
+            ship.targetY = ship.y;
+          }
+        }
       } else {
-        if (ship.order === 'move') {
+        if (ship.order === 'move' || ship.order === 'attack_move') {
           ship.isDisengagingMove = false;
           ship.targetX = ship.x;
           ship.targetY = ship.y;
         }
-        ship.vx *= 0.35;
-        ship.vy *= 0.35;
-        if (Math.hypot(ship.vx, ship.vy) < 2.5) {
-          ship.vx = 0;
-          ship.vy = 0;
-        }
+        ship.vx = 0;
+        ship.vy = 0;
         if (ship.order === 'defend') {
           ship.angle = lerpAngle(ship.angle, slotAngle + Math.PI / 2, 0.22 * cryoSpeedMult);
         }
@@ -7631,7 +7849,11 @@ function simulateWorldTick(dtSec: number): void {
                 attacker.kills,
                 (attacker.destroyedUnitsCount || 0) + 1
               );
-              attacker.blocks += bestTargetShip.isTitanus ? 120 : 15;
+              const shipKillBlocks = bestTargetShip.isTitanus ? 120 : 15;
+              attacker.blocks += shipKillBlocks;
+              if (shipBattleRoom && !bestTargetShip.isTitanus && !bestTargetShip.isPirate) {
+                recordWarModeBattleBlocksEarned(shipBattleRoom, attacker.id, shipKillBlocks);
+              }
               if (bestTargetShip.isPirate && bestTargetShip.cargoCrystals > 0) {
                 const crystalReward = calculatePirateDestructionCrystalReward(
                   bestTargetShip.cargoCrystals
@@ -7684,6 +7906,8 @@ function simulateWorldTick(dtSec: number): void {
           color: spec.primaryColor,
           damage: dmg,
           evaded,
+          zoneId: shipZoneId,
+          battleRoomId: shipBattleRoom?.id ?? null,
         });
       } else if (canFireAtBase && bestTargetBase) {
         const targetBase = bestTargetBase;
@@ -7813,6 +8037,8 @@ function simulateWorldTick(dtSec: number): void {
               secondaryColor: '#e0f2fe',
               damage: bridgeDmg,
               evaded: false,
+              zoneId: shipZoneId,
+              battleRoomId: shipBattleRoom?.id ?? null,
             });
             const attacker = world.players[ship.ownerId];
             if (attacker) {
@@ -7850,6 +8076,8 @@ function simulateWorldTick(dtSec: number): void {
               secondaryColor: '#e2e8f0',
               damage: defNetDmg,
               evaded: false,
+              zoneId: shipZoneId,
+              battleRoomId: shipBattleRoom?.id ?? null,
             });
             targetBase.defenses = targetBase.defenses.filter((d) => d.id !== targetDef!.id);
             const attacker = world.players[ship.ownerId];
@@ -7889,6 +8117,8 @@ function simulateWorldTick(dtSec: number): void {
           color: spec.primaryColor,
           damage: recordedDmg,
           evaded: false,
+          zoneId: shipZoneId,
+          battleRoomId: shipBattleRoom?.id ?? null,
         });
 
         if (targetBase.energy <= 0 && !targetBase.isDestroyed) {
@@ -7931,6 +8161,8 @@ function simulateWorldTick(dtSec: number): void {
               secondaryColor: '#e2e8f0',
               damage: shipHitDamage,
               evaded: false,
+              zoneId: shipZoneId,
+              battleRoomId: shipBattleRoom?.id ?? null,
             });
           }
           targetBase.defenses = [];
@@ -7972,6 +8204,8 @@ function simulateWorldTick(dtSec: number): void {
             }
           }
 
+          const destroyedBaseBattleRoom =
+            battleRoomByBaseId.get(targetBase.id) || shipBattleRoom || null;
           const victimPlayer = targetBase.ownerId ? world.players[targetBase.ownerId] : null;
           if (victimPlayer) {
             const lootResult = calculateBaseDestructionLootDistribution({
@@ -7990,6 +8224,13 @@ function simulateWorldTick(dtSec: number): void {
                 pAttacker.blocks += share.blocks;
                 pAttacker.crystals += share.crystals;
                 pAttacker.basesConquered += 1;
+                if (destroyedBaseBattleRoom) {
+                  recordWarModeBattleBlocksEarned(
+                    destroyedBaseBattleRoom,
+                    attackerId,
+                    share.blocks
+                  );
+                }
               }
             }
           } else {
@@ -7998,6 +8239,9 @@ function simulateWorldTick(dtSec: number): void {
               attacker.blocks += 65;
               attacker.crystals += 300;
               attacker.basesConquered += 1;
+              if (destroyedBaseBattleRoom) {
+                recordWarModeBattleBlocksEarned(destroyedBaseBattleRoom, attacker.id, 65);
+              }
             }
           }
           targetBase.attackerPoints = {};
@@ -8009,10 +8253,21 @@ function simulateWorldTick(dtSec: number): void {
             fromY: targetBase.y,
             toX: targetBase.x,
             toY: targetBase.y,
+            targetBaseId: targetBase.id,
             color: '#f97316',
             damage: shipHitDamage * 3,
             evaded: false,
+            zoneId: shipZoneId,
+            battleRoomId: destroyedBaseBattleRoom?.id ?? null,
           });
+
+          if (world.warModeConfig?.enabled && destroyedBaseBattleRoom) {
+            triggerWarModeBattleRoomConclusion({
+              room: destroyedBaseBattleRoom,
+              destroyedBase: targetBase,
+              nowMs: now,
+            });
+          }
 
           for (const otherShip of world.ships) {
             if (otherShip.targetBaseId === targetBase.id) {
@@ -8251,6 +8506,8 @@ function simulateWorldTick(dtSec: number): void {
     const baseBattleRoom =
       battleRoomByBaseId.get(base.id) ||
       (base.ownerId ? battleRoomByPlayerId.get(base.ownerId) || null : null);
+    if (baseBattleRoom?.conclusionState) continue;
+    const warModeStrictlyActiveForDef = Boolean(world.warModeConfig?.enabled);
     for (let si = 0; si < candidateBaseShips.length; si++) {
       const s = candidateBaseShips[si];
       if (
@@ -8267,6 +8524,8 @@ function simulateWorldTick(dtSec: number): void {
         if (s.isPirate || s.isTitanus) continue;
         if (battleRoomByPlayerId.get(s.ownerId)?.id !== baseBattleRoom.id) continue;
       } else if (battleRoomByPlayerId.has(s.ownerId)) {
+        continue;
+      } else if (warModeStrictlyActiveForDef && !s.isPirate && !s.isTitanus) {
         continue;
       }
       if (isTitanusActiveInBaseZone && !baseBattleRoom) {
@@ -8393,7 +8652,11 @@ function simulateWorldTick(dtSec: number): void {
                   baseOwner.kills,
                   (baseOwner.destroyedUnitsCount || 0) + 1
                 );
-                baseOwner.blocks += targetShip.isTitanus ? 120 : 15;
+                const defKillBlocks = targetShip.isTitanus ? 120 : 15;
+                baseOwner.blocks += defKillBlocks;
+                if (baseBattleRoom && !targetShip.isTitanus && !targetShip.isPirate) {
+                  recordWarModeBattleBlocksEarned(baseBattleRoom, baseOwner.id, defKillBlocks);
+                }
                 if (targetShip.isPirate && targetShip.cargoCrystals > 0) {
                   const crystalReward = calculatePirateDestructionCrystalReward(
                     targetShip.cargoCrystals
@@ -8443,6 +8706,8 @@ function simulateWorldTick(dtSec: number): void {
             color: defSpec.color,
             damage: dmg,
             evaded,
+            zoneId: baseZoneId,
+            battleRoomId: baseBattleRoom?.id ?? null,
           });
         }
       }
@@ -8485,11 +8750,25 @@ function simulateWorldTick(dtSec: number): void {
       const autoThreshold = getSuperWeaponRangeThresholdForBaseLevel(base.level);
       const gridRad = Math.max(2, Math.ceil(autoThreshold / 1200));
       const candidatesNearBase = getNearbyShipsFromGrid(base.x, base.y, gridRad);
+      const autoSwBattleRoom =
+        battleRoomByBaseId.get(base.id) ||
+        (base.ownerId ? battleRoomByPlayerId.get(base.ownerId) || null : null);
+      const warModeBlocksAutoOutsideRoom =
+        Boolean(world.warModeConfig?.enabled) && !autoSwBattleRoom;
       let hasWarEnemyInThreshold = false;
-      for (let i = 0; i < candidatesNearBase.length; i++) {
+      for (
+        let i = 0;
+        i < (warModeBlocksAutoOutsideRoom || autoSwBattleRoom?.conclusionState ? 0 : candidatesNearBase.length);
+        i++
+      ) {
         const cand = candidatesNearBase[i];
         if (cand.energy <= 0 || getShipZoneId(cand) !== baseZoneId) continue;
         if (isOwnerUnderTruce(cand.ownerId, now) || isOwnerUnderAwayMode(cand.ownerId, now)) continue;
+        if (autoSwBattleRoom) {
+          if (battleRoomByPlayerId.get(cand.ownerId)?.id !== autoSwBattleRoom.id) continue;
+        } else if (battleRoomByPlayerId.has(cand.ownerId)) {
+          continue;
+        }
         const canTarget = canSuperWeaponTargetShip({
           baseOwnerId: base.ownerId,
           targetShipOwnerId: cand.ownerId,
@@ -8634,6 +8913,11 @@ function simulateWorldTick(dtSec: number): void {
       continue;
     }
 
+    const swChannelBattleRoom =
+      battleRoomByBaseId.get(base.id) ||
+      (base.ownerId ? battleRoomByPlayerId.get(base.ownerId) || null : null);
+    const swChannelRoomId = swChannelBattleRoom?.id ?? null;
+
     // Fase 3: Desaparición al terminar los 2 minutos de duración activa (solo para las 4 Super Armas defensivas; Atomic Plasma persiste hasta disparar o desactivarse)
     if (sw.typeId !== 'atomic_plasma' && now >= sw.expiresAt) {
       if (sw.phase !== 'vanishing') {
@@ -8659,6 +8943,8 @@ function simulateWorldTick(dtSec: number): void {
           secondaryColor: swSpec.glowColor,
           damage: 0,
           evaded: false,
+          zoneId: baseZoneId,
+          battleRoomId: swChannelRoomId,
         });
         worldDirty = true;
       }
@@ -8678,12 +8964,20 @@ function simulateWorldTick(dtSec: number): void {
     // Buscar naves enemigas en guerra dentro del umbral de alcance (+10% sobre el alcance de la base).
     // Regla estricta: NO atacan a Titanus ni a naves piratas; solo a naves de comandantes en guerra (y nunca durante tregua global de Titanus).
     const warEnemyShipsInRange: ShipInstance[] = [];
-    if (!isTitanusActiveInBaseZone && base.ownerId && !isOwnerUnderAwayMode(base.ownerId, now)) {
+    const swBattleRoom =
+      battleRoomByBaseId.get(base.id) ||
+      (base.ownerId ? battleRoomByPlayerId.get(base.ownerId) || null : null);
+    const canSwEngagePvpNow =
+      !swBattleRoom?.conclusionState &&
+      (!world.warModeConfig?.enabled || Boolean(swBattleRoom));
+    if (
+      canSwEngagePvpNow &&
+      (!isTitanusActiveInBaseZone || Boolean(swBattleRoom)) &&
+      base.ownerId &&
+      !isOwnerUnderAwayMode(base.ownerId, now)
+    ) {
       const gridRadius = Math.max(2, Math.ceil(rangeThreshold / 1200));
       const nearbyCandidates = getNearbyShipsFromGrid(base.x, base.y, gridRadius);
-      const swBattleRoom =
-        battleRoomByBaseId.get(base.id) ||
-        (base.ownerId ? battleRoomByPlayerId.get(base.ownerId) || null : null);
       for (let i = 0; i < nearbyCandidates.length; i++) {
         const candidate = nearbyCandidates[i];
         if (candidate.energy <= 0 || getShipZoneId(candidate) !== baseZoneId) continue;
@@ -8760,6 +9054,9 @@ function simulateWorldTick(dtSec: number): void {
                   (baseOwner.destroyedUnitsCount || 0) + 1
                 );
                 baseOwner.blocks += 15;
+                if (swBattleRoom) {
+                  recordWarModeBattleBlocksEarned(swBattleRoom, baseOwner.id, 15);
+                }
               }
             }
           }
@@ -8779,6 +9076,8 @@ function simulateWorldTick(dtSec: number): void {
             secondaryColor: swSpec.glowColor,
             damage: dmg,
             evaded,
+            zoneId: baseZoneId,
+            battleRoomId: swChannelRoomId,
           });
           worldDirty = true;
         }
@@ -8818,6 +9117,9 @@ function simulateWorldTick(dtSec: number): void {
                 (baseOwner.destroyedUnitsCount || 0) + 1
               );
               baseOwner.blocks += 15;
+              if (swBattleRoom) {
+                recordWarModeBattleBlocksEarned(swBattleRoom, baseOwner.id, 15);
+              }
             }
           }
           pushCombatFX({
@@ -8832,6 +9134,8 @@ function simulateWorldTick(dtSec: number): void {
             secondaryColor: '#e0f2fe',
             damage: netDmg,
             evaded: false,
+            zoneId: baseZoneId,
+            battleRoomId: swChannelRoomId,
           });
         }
         worldDirty = true;
@@ -8860,6 +9164,8 @@ function simulateWorldTick(dtSec: number): void {
           secondaryColor: '#a7f3d0',
           damage: 0,
           evaded: false,
+          zoneId: baseZoneId,
+          battleRoomId: swChannelRoomId,
         });
       }
 
@@ -8950,6 +9256,8 @@ function simulateWorldTick(dtSec: number): void {
             secondaryColor: '#a7f3d0',
             damage: 0,
             evaded: false,
+            zoneId: baseZoneId,
+            battleRoomId: swChannelRoomId,
           });
           worldDirty = true;
         }
@@ -8996,6 +9304,8 @@ function simulateWorldTick(dtSec: number): void {
               secondaryColor: '#fde047',
               damage: 0,
               evaded: false,
+              zoneId: baseZoneId,
+              battleRoomId: swChannelRoomId,
             });
             worldDirty = true;
           }
@@ -9073,6 +9383,9 @@ function simulateWorldTick(dtSec: number): void {
                     (baseOwner.destroyedUnitsCount || 0) + 1
                   );
                   baseOwner.blocks += 15;
+                  if (swBattleRoom) {
+                    recordWarModeBattleBlocksEarned(swBattleRoom, baseOwner.id, 15);
+                  }
                 }
               }
 
@@ -9088,6 +9401,8 @@ function simulateWorldTick(dtSec: number): void {
                 secondaryColor: '#fde047',
                 damage: netDmg,
                 evaded: false,
+                zoneId: baseZoneId,
+                battleRoomId: swChannelRoomId,
               });
             }
           }
@@ -9106,6 +9421,10 @@ function simulateWorldTick(dtSec: number): void {
         if (!base.ownerId) return;
         const shooterOwnerId = base.ownerId;
         const shooterPlayer = world.players[shooterOwnerId];
+        const atomicBattleRoom =
+          battleRoomByBaseId.get(base.id) || battleRoomByPlayerId.get(shooterOwnerId) || null;
+        if (atomicBattleRoom?.conclusionState) return;
+        if (world.warModeConfig?.enabled && !atomicBattleRoom) return;
         if (!sw.atomicPlasmaLastDamageTickByTargetId) {
           sw.atomicPlasmaLastDamageTickByTargetId = {};
         }
@@ -9115,6 +9434,11 @@ function simulateWorldTick(dtSec: number): void {
         for (const ship of world.ships) {
           if (ship.energy <= 0 || getShipZoneId(ship) !== baseZoneId) continue;
           if (isOwnerUnderAwayMode(ship.ownerId, now)) continue;
+          if (atomicBattleRoom) {
+            if (battleRoomByPlayerId.get(ship.ownerId)?.id !== atomicBattleRoom.id) continue;
+          } else if (battleRoomByPlayerId.has(ship.ownerId)) {
+            continue;
+          }
           if (
             !canSuperWeaponTargetShip({
               baseOwnerId: shooterOwnerId,
@@ -9157,6 +9481,9 @@ function simulateWorldTick(dtSec: number): void {
               (shooterPlayer.destroyedUnitsCount || 0) + 1
             );
             shooterPlayer.blocks += 15;
+            if (atomicBattleRoom) {
+              recordWarModeBattleBlocksEarned(atomicBattleRoom, shooterPlayer.id, 15);
+            }
             pushCombatFX({
               type: 'explosion',
               fromX: ship.x,
@@ -9170,6 +9497,7 @@ function simulateWorldTick(dtSec: number): void {
               damage: dmg,
               evaded: false,
               zoneId: baseZoneId,
+              battleRoomId: atomicBattleRoom?.id ?? null,
             });
           }
         }
@@ -9179,6 +9507,11 @@ function simulateWorldTick(dtSec: number): void {
         for (const otherBase of atomicZoneBases) {
           if (!otherBase.ownerId || otherBase.ownerId === shooterOwnerId) continue;
           if (otherBase.isDestroyed || otherBase.energy <= 0) continue;
+          if (atomicBattleRoom) {
+            if (battleRoomByBaseId.get(otherBase.id)?.id !== atomicBattleRoom.id) continue;
+          } else if (battleRoomByBaseId.has(otherBase.id)) {
+            continue;
+          }
           if (areOwnersAllied(shooterOwnerId, otherBase.ownerId, alliances)) continue;
           if (!areOwnersAtWar(shooterOwnerId, otherBase.ownerId, warsMap)) continue;
           if (otherBase.truceUntil && now < otherBase.truceUntil) continue;
@@ -9223,6 +9556,8 @@ function simulateWorldTick(dtSec: number): void {
                   secondaryColor: '#ffffff',
                   damage: dmg,
                   evaded: false,
+                  zoneId: baseZoneId,
+                  battleRoomId: atomicBattleRoom?.id ?? null,
                 });
               }
             }
@@ -9265,13 +9600,43 @@ function simulateWorldTick(dtSec: number): void {
               worldDirty = true;
 
               if (otherBase.energy <= 0 && !otherBase.isDestroyed) {
+                otherBase.energy = 0;
                 otherBase.isDestroyed = true;
                 otherBase.destroyedAt = now;
                 otherBase.activeSuperWeapon = null;
                 otherBase.activeAntiAtomicShield = null;
-                if (shooterPlayer) {
+                const victimPlayer = otherBase.ownerId ? world.players[otherBase.ownerId] : null;
+                if (victimPlayer) {
+                  const lootResult = calculateBaseDestructionLootDistribution({
+                    victimBlocks: victimPlayer.blocks,
+                    victimCrystals: victimPlayer.crystals,
+                    attackerPoints: otherBase.attackerPoints || {},
+                    fallbackKillerId: shooterOwnerId,
+                    victimId: victimPlayer.id,
+                  });
+                  victimPlayer.blocks = lootResult.remainingVictimBlocks;
+                  victimPlayer.crystals = lootResult.remainingVictimCrystals;
+                  for (const [attackerId, share] of Object.entries(lootResult.payouts)) {
+                    const pAttacker = world.players[attackerId];
+                    if (pAttacker) {
+                      pAttacker.blocks += share.blocks;
+                      pAttacker.crystals += share.crystals;
+                      pAttacker.basesConquered = (pAttacker.basesConquered || 0) + 1;
+                      if (atomicBattleRoom) {
+                        recordWarModeBattleBlocksEarned(atomicBattleRoom, attackerId, share.blocks);
+                      }
+                    }
+                  }
+                } else if (shooterPlayer) {
+                  shooterPlayer.blocks += 65;
+                  shooterPlayer.crystals += 300;
                   shooterPlayer.basesConquered = (shooterPlayer.basesConquered || 0) + 1;
+                  if (atomicBattleRoom) {
+                    recordWarModeBattleBlocksEarned(atomicBattleRoom, shooterPlayer.id, 65);
+                  }
                 }
+                otherBase.attackerPoints = {};
+                otherBase.lastAttackedAt = null;
                 pushCombatFX({
                   type: 'base_destruction',
                   fromX: otherBase.x,
@@ -9285,7 +9650,16 @@ function simulateWorldTick(dtSec: number): void {
                   secondaryColor: '#ffffff',
                   damage: dmg,
                   evaded: false,
+                  zoneId: baseZoneId,
+                  battleRoomId: atomicBattleRoom?.id ?? null,
                 });
+                if (world.warModeConfig?.enabled && atomicBattleRoom) {
+                  triggerWarModeBattleRoomConclusion({
+                    room: atomicBattleRoom,
+                    destroyedBase: otherBase,
+                    nowMs: now,
+                  });
+                }
               }
             }
           }
@@ -9339,6 +9713,8 @@ function simulateWorldTick(dtSec: number): void {
             secondaryColor: '#ffffff',
             damage: 0,
             evaded: false,
+            zoneId: baseZoneId,
+            battleRoomId: swChannelRoomId,
           });
           worldDirty = true;
         }
@@ -9381,6 +9757,8 @@ function simulateWorldTick(dtSec: number): void {
               isFadingOut: false,
             }),
             evaded: false,
+            zoneId: baseZoneId,
+            battleRoomId: swChannelRoomId,
           });
           applyAtomicPlasmaDomeDamageTick(ATOMIC_PLASMA_PROJECTILE_CORE_RADIUS, false);
         } else {
@@ -9446,6 +9824,8 @@ function simulateWorldTick(dtSec: number): void {
             secondaryColor: '#ffffff',
             damage: 0,
             evaded: false,
+            zoneId: baseZoneId,
+            battleRoomId: swChannelRoomId,
           });
           if (Array.isArray(base.superWeapons)) {
             base.superWeapons = base.superWeapons.filter((w) => w.id !== sw.id);
@@ -9612,12 +9992,16 @@ async function startServer() {
     {
       playerId: string | null;
       zoneId: number;
+      channelId?: string;
       isAlive: boolean;
       needsFullSync?: boolean;
       flow: ClientRealtimeSyncFlowState;
     }
   >();
-  const sseClients = new Map<express.Response, { playerId: string | null; zoneId: number }>();
+  const sseClients = new Map<
+    express.Response,
+    { playerId: string | null; zoneId: number; channelId?: string }
+  >();
 
   let cachedZoneSummariesAt = 0;
   let cachedZoneSummaries: GalaxyZoneSummary[] = [];
@@ -9719,6 +10103,36 @@ async function startServer() {
     const zoneCombatFX = (world.recentCombatFX || []).filter((fx) =>
       typeof fx.zoneId === 'number' ? fx.zoneId === z : getZoneIdForPoint(fx.fromX, fx.fromY) === z
     );
+    const zoneActiveBattleRooms = (world.activeBattleRooms || []).filter(
+      (r) => normalizeZoneId(r.zoneId, 1) === z
+    );
+    const viewerChannel = resolveWarModeClientChannel({
+      warModeConfig: world.warModeConfig,
+      playerId: viewerPlayerId,
+      zoneId: z,
+      activeBattleRooms: zoneActiveBattleRooms,
+    });
+    const channelEntities = filterWorldEntitiesForWarModeChannel({
+      channel: viewerChannel,
+      bases: zoneBases,
+      ships: zoneShips,
+      recentCombatFX: zoneCombatFX,
+    });
+    const isBattleChannel = viewerChannel.mode === 'battle_room';
+    const zTitanusRaw = getZoneTitanusState(z);
+    const zBlessRaw = getZoneBlessState(z);
+    const zBless2Raw = getZoneBless2State(z);
+    const channelTitanusState = isBattleChannel
+      ? { ...zTitanusRaw, phase: 'cooldown' as const, activeShipId: null, superRays: [] }
+      : zTitanusRaw;
+    const channelBlessState = isBattleChannel ? { ...zBlessRaw, couriers: [] } : zBlessRaw;
+    const channelBless2State = isBattleChannel ? { ...zBless2Raw, couriers: [] } : zBless2Raw;
+    const channelActiveBattleRooms = isBattleChannel
+      ? viewerChannel.battleRoom
+        ? [viewerChannel.battleRoom]
+        : []
+      : zoneActiveBattleRooms;
+
     const zoneMessages = (world.messages || []).filter((m) => zonePlayerIds.has(m.recipientId));
     const zoneAttackHistory = (world.attackHistory || []).filter(
       (h) => zonePlayerIds.has(h.attackerId) || zonePlayerIds.has(h.defenderId)
@@ -9744,6 +10158,7 @@ async function startServer() {
     return {
       ...baseWorldFields,
       activeZoneId: z,
+      activeChannelId: viewerChannel.channelId,
       renderFps: normalizeAdminRenderFps(world.renderFps),
       wsShipDeltaOnlyEnabled: Boolean(world.wsShipDeltaOnlyEnabled),
       externalWalletEnabled:
@@ -9783,9 +10198,7 @@ async function startServer() {
       rafagasDisparos: normalizeAdminRafagasDisparosConfig(world.rafagasDisparos),
       httpsConfig: normalizeAdminHttpsNginxConfig(world.httpsConfig),
       warModeConfig: normalizeAdminWarModeConfig(world.warModeConfig),
-      activeBattleRooms: (world.activeBattleRooms || []).filter(
-        (r) => normalizeZoneId(r.zoneId, 1) === z
-      ),
+      activeBattleRooms: channelActiveBattleRooms,
       accessCountdown: normalizeAdminAccessCountdownConfig(world.accessCountdown, nowMs),
       graphicOptimizationEnabled:
         typeof world.graphicOptimizationEnabled === 'boolean'
@@ -9799,26 +10212,28 @@ async function startServer() {
         nowMs
       ),
       specialShipsSchedule: normalizeAdminSpecialShipsScheduleConfig(world.specialShipsSchedule),
+      unitStatsConfig: normalizeAdminUnitStatsConfig(world.unitStatsConfig),
       clans: (world.clans || []).filter((c) => normalizeZoneId(c.zoneId, 1) === z),
       zoneSummaries: getCachedZoneSummaries(nowMs, false),
       universalRankings: getCachedUniversalRankings(nowMs, false),
-      bases: zoneBases,
-      ships: zoneShips,
+      bases: channelEntities.bases,
+      ships: channelEntities.ships,
       players: sanitizedPlayers,
-      recentCombatFX: zoneCombatFX,
+      recentCombatFX: channelEntities.recentCombatFX,
       messages: zoneMessages,
       attackHistory: zoneAttackHistory,
       chatMessages: zoneChatMessages,
       marketOrders: zoneMarketOrders,
       marketHistory: zoneMarketHistory,
-      pirateSchedule: getZonePirateSchedule(z),
-      titanusState: getZoneTitanusState(z),
-      blessState: getZoneBlessState(z),
-      bless2State: getZoneBless2State(z),
+      pirateSchedule: isBattleChannel ? [] : getZonePirateSchedule(z),
+      titanusState: channelTitanusState,
+      blessState: channelBlessState,
+      bless2State: channelBless2State,
     };
   }
 
   const lastBroadcastShipCountByZone = new Map<number, number>();
+  const lastBroadcastBaseIdsKeyByZone = new Map<number, string>();
   const lastBroadcastShipSnap = new Map<string, CompactShipBroadcastSnapshot>();
   const lastBroadcastBaseSig = new Map<string, string>();
   const lastBroadcastPlayerSig = new Map<string, string>();
@@ -9985,9 +10400,41 @@ async function startServer() {
   function buildDeltaObject(zoneId = 1, commitDeduplication = false, forceImmediateMeta = false) {
     const nowMs = Date.now();
     const z = normalizeZoneId(zoneId, 1);
-    const zoneBases = world.bases.filter((b) => getBaseZoneId(b) === z);
-    const zoneBaseIds = new Set(zoneBases.map((b) => b.id));
-    const zoneShips = world.ships.filter((s) => getShipZoneId(s) === z);
+    const zoneBasesAll = world.bases.filter((b) => getBaseZoneId(b) === z);
+    const zoneBaseIds = new Set(zoneBasesAll.map((b) => b.id));
+    const zoneShipsAll = world.ships.filter((s) => getShipZoneId(s) === z);
+    const zoneActiveBattleRooms = (world.activeBattleRooms || []).filter(
+      (r) => normalizeZoneId(r.zoneId, 1) === z
+    );
+    const zoneCombatFXAll = (world.recentCombatFX || []).filter((fx) =>
+      typeof fx.zoneId === 'number' ? fx.zoneId === z : getZoneIdForPoint(fx.fromX, fx.fromY) === z
+    );
+
+    // En Modo Guerra, este delta de zona alimenta únicamente al canal de mapa abierto (`map:z<z>`):
+    // excluye bases, naves y disparos de cualquier Sala de Batalla activa para no sobrecargar a quienes no batallan.
+    const openMapChannel = resolveWarModeClientChannel({
+      warModeConfig: world.warModeConfig,
+      playerId: null,
+      zoneId: z,
+      activeBattleRooms: zoneActiveBattleRooms,
+    });
+    const openMapEntities = filterWorldEntitiesForWarModeChannel({
+      channel: openMapChannel,
+      bases: zoneBasesAll,
+      ships: zoneShipsAll,
+      recentCombatFX: zoneCombatFXAll,
+    });
+    const zoneBases = openMapEntities.bases;
+    const zoneShips = openMapEntities.ships;
+    const zoneCombatFX = openMapEntities.recentCombatFX;
+
+    const currentBaseIdsKey = zoneBases.map((b) => b.id).join(',');
+    const prevBaseIdsKey = lastBroadcastBaseIdsKeyByZone.get(z);
+    const openMapBaseMembershipChanged =
+      prevBaseIdsKey !== undefined && prevBaseIdsKey !== currentBaseIdsKey;
+    if (commitDeduplication) {
+      lastBroadcastBaseIdsKeyByZone.set(z, currentBaseIdsKey);
+    }
 
     const activePlayers: Record<string, PlayerAccount> = {};
     const zonePlayerIds = new Set<string>();
@@ -10117,14 +10564,13 @@ async function startServer() {
     const currentShipCount = zoneShips.length;
     const prevZoneShipCount = lastBroadcastShipCountByZone.get(z) ?? -1;
     const shouldIncludeAliveShipIds =
-      currentShipCount !== prevZoneShipCount || world.tickCount % 30 === 0;
+      openMapBaseMembershipChanged ||
+      currentShipCount !== prevZoneShipCount ||
+      world.tickCount % 30 === 0;
     if (commitDeduplication) {
       lastBroadcastShipCountByZone.set(z, currentShipCount);
     }
 
-    const zoneCombatFX = (world.recentCombatFX || []).filter((fx) =>
-      typeof fx.zoneId === 'number' ? fx.zoneId === z : getZoneIdForPoint(fx.fromX, fx.fromY) === z
-    );
     let deltaCombatFX = zoneCombatFX;
     if (commitDeduplication) {
       deltaCombatFX = [];
@@ -10253,14 +10699,17 @@ async function startServer() {
       lastSavedAt: world.lastSavedAt,
       tickCount: world.tickCount,
       activeZoneId: z,
+      activeChannelId: openMapChannel.channelId,
       ...(includeRenderFps ? { renderFps: curRenderFps } : {}),
       crystalYieldMultiplier: world.crystalYieldMultiplier,
       combatSpeedMultiplier: world.combatSpeedMultiplier,
       warModeConfig: normalizeAdminWarModeConfig(world.warModeConfig),
-      activeBattleRooms: (world.activeBattleRooms || []).filter(
-        (r) => normalizeZoneId(r.zoneId, 1) === z
-      ),
+      activeBattleRooms: zoneActiveBattleRooms,
       players: activePlayers,
+      ...(openMapBaseMembershipChanged ? { bases: zoneBases } : {}),
+      ...(openMapChannel.mode === 'open_map' && (openMapBaseMembershipChanged || world.tickCount % 30 === 0)
+        ? { aliveBaseIds: zoneBases.map((b) => b.id) }
+        : {}),
       changedBases,
       changedShips,
       ...(shouldIncludeAliveShipIds ? { aliveShipIds: zoneShips.map((s) => s.id) } : {}),
@@ -10333,6 +10782,7 @@ async function startServer() {
               world.zoneActivationOverrides
             ),
             gameplayPricing: normalizeAdminGameplayPricingConfig(world.gameplayPricing),
+            unitStatsConfig: normalizeAdminUnitStatsConfig(world.unitStatsConfig),
             clans: (world.clans || []).filter((c) => normalizeZoneId(c.zoneId, 1) === z),
           }
         : {}),
@@ -10348,11 +10798,18 @@ async function startServer() {
    * de la zona (naves, bases, jugadores activos, FX frescos <= 1.4s y jefes especiales), sin rankings globales,
    * historiales ni catálogos pesados. Es 10-20x más pequeño que buildFullWorldObject y evita colapsos por congestión.
    */
-  function buildLiveCatchupDeltaObject(zoneId = 1, nowMs = Date.now()) {
+  function buildLiveCatchupDeltaObject(
+    zoneId = 1,
+    nowMs = Date.now(),
+    viewerPlayerId?: string | null
+  ) {
     const z = normalizeZoneId(zoneId, 1);
-    const zoneBases = world.bases.filter((b) => getBaseZoneId(b) === z);
-    const zoneBaseIds = new Set(zoneBases.map((b) => b.id));
-    const zoneShips = world.ships.filter((s) => getShipZoneId(s) === z);
+    const zoneBasesAll = world.bases.filter((b) => getBaseZoneId(b) === z);
+    const zoneBaseIds = new Set(zoneBasesAll.map((b) => b.id));
+    const zoneShipsAll = world.ships.filter((s) => getShipZoneId(s) === z);
+    const zoneActiveBattleRooms = (world.activeBattleRooms || []).filter(
+      (r) => normalizeZoneId(r.zoneId, 1) === z
+    );
     const activePlayers: Record<string, PlayerAccount> = {};
     for (const [k, p] of Object.entries(world.players)) {
       const pZone = p.baseId
@@ -10378,29 +10835,52 @@ async function startServer() {
         };
       }
     }
-    const freshZoneFx = (world.recentCombatFX || []).filter(
+    const freshZoneFxAll = (world.recentCombatFX || []).filter(
       (fx) =>
         nowMs - fx.timestamp <= 1400 &&
         (typeof fx.zoneId === 'number' ? fx.zoneId === z : getZoneIdForPoint(fx.fromX, fx.fromY) === z)
     );
+    const channel = resolveWarModeClientChannel({
+      warModeConfig: world.warModeConfig,
+      playerId: viewerPlayerId,
+      zoneId: z,
+      activeBattleRooms: zoneActiveBattleRooms,
+    });
+    const channelEntities = filterWorldEntitiesForWarModeChannel({
+      channel,
+      bases: zoneBasesAll,
+      ships: zoneShipsAll,
+      recentCombatFX: freshZoneFxAll,
+    });
+    const isBattleChannel = channel.mode === 'battle_room';
+    const zTitanusRaw = getZoneTitanusState(z);
+    const zBlessRaw = getZoneBlessState(z);
+    const zBless2Raw = getZoneBless2State(z);
+    const filteredFx = channelEntities.recentCombatFX;
     return {
       version: world.version,
       lastSavedAt: world.lastSavedAt,
       tickCount: world.tickCount,
       activeZoneId: z,
+      activeChannelId: channel.channelId,
       crystalYieldMultiplier: world.crystalYieldMultiplier,
       combatSpeedMultiplier: world.combatSpeedMultiplier,
       warModeConfig: normalizeAdminWarModeConfig(world.warModeConfig),
-      activeBattleRooms: (world.activeBattleRooms || []).filter(
-        (r) => normalizeZoneId(r.zoneId, 1) === z
-      ),
+      activeBattleRooms: isBattleChannel
+        ? channel.battleRoom
+          ? [channel.battleRoom]
+          : []
+        : zoneActiveBattleRooms,
       players: activePlayers,
-      changedBases: zoneBases,
-      ships: zoneShips,
-      recentCombatFX: freshZoneFx.length > 360 ? freshZoneFx.slice(freshZoneFx.length - 360) : freshZoneFx,
-      titanusState: getZoneTitanusState(z),
-      blessState: getZoneBlessState(z),
-      bless2State: getZoneBless2State(z),
+      bases: channelEntities.bases,
+      changedBases: channelEntities.bases,
+      ships: channelEntities.ships,
+      recentCombatFX: filteredFx.length > 360 ? filteredFx.slice(filteredFx.length - 360) : filteredFx,
+      titanusState: isBattleChannel
+        ? { ...zTitanusRaw, phase: 'cooldown' as const, activeShipId: null, superRays: [] }
+        : zTitanusRaw,
+      blessState: isBattleChannel ? { ...zBlessRaw, couriers: [] } : zBlessRaw,
+      bless2State: isBattleChannel ? { ...zBless2Raw, couriers: [] } : zBless2Raw,
     };
   }
 
@@ -10470,8 +10950,10 @@ async function startServer() {
       return;
     }
 
-    // Recolectar únicamente las zonas con clientes conectados para evitar serialización innecesaria
+    // Recolectar únicamente las zonas y canales de Sala de Batalla con clientes conectados para evitar serialización innecesaria
     const activeZones = new Set<number>();
+    const activeBattleRoomIdsWithClients = new Set<string>();
+    const warModeEnabledNow = Boolean(world.warModeConfig?.enabled);
     for (const [ws, info] of clients.entries()) {
       const resolvedZ = resolveClientZoneId(info.playerId, info.zoneId);
       if (resolvedZ !== info.zoneId) {
@@ -10479,6 +10961,10 @@ async function startServer() {
         clients.set(ws, info);
       }
       activeZones.add(resolvedZ);
+      if (warModeEnabledNow && info.playerId) {
+        const room = findPlayerActiveWarModeBattleRoom(info.playerId, world.activeBattleRooms);
+        if (room) activeBattleRoomIdsWithClients.add(room.id);
+      }
     }
     for (const [res, info] of sseClients.entries()) {
       const resolvedZ = resolveClientZoneId(info.playerId, info.zoneId);
@@ -10487,6 +10973,10 @@ async function startServer() {
         sseClients.set(res, info);
       }
       activeZones.add(resolvedZ);
+      if (warModeEnabledNow && info.playerId) {
+        const room = findPlayerActiveWarModeBattleRoom(info.playerId, world.activeBattleRooms);
+        if (room) activeBattleRoomIdsWithClients.add(room.id);
+      }
     }
 
     const httpsTuning = computeHttpsNginxRuntimeTuning(world.httpsConfig);
@@ -10508,17 +10998,23 @@ async function startServer() {
 
     const payloadByZone = new Map<number, string>();
     const payloadBytesByZone = new Map<number, number>();
-    const catchupPayloadByZone = new Map<number, string>();
-    const getLiveCatchupDeltaPayload = (z: number): string => {
-      let cached = catchupPayloadByZone.get(z);
+    const catchupPayloadByChannelKey = new Map<string, string>();
+    const getLiveCatchupDeltaPayload = (z: number, viewerPlayerId?: string | null): string => {
+      const ch = resolveWarModeClientChannel({
+        warModeConfig: world.warModeConfig,
+        playerId: viewerPlayerId,
+        zoneId: z,
+        activeBattleRooms: world.activeBattleRooms,
+      });
+      let cached = catchupPayloadByChannelKey.get(ch.channelId);
       if (!cached) {
         cached = JSON.stringify({
           type: 'world:delta',
           serverTime: now,
           immediateUiSync: false,
-          delta: buildLiveCatchupDeltaObject(z, now),
+          delta: buildLiveCatchupDeltaObject(z, now, viewerPlayerId),
         });
-        catchupPayloadByZone.set(z, cached);
+        catchupPayloadByChannelKey.set(ch.channelId, cached);
       }
       return cached;
     };
@@ -10529,7 +11025,7 @@ async function startServer() {
         const fullStr = JSON.stringify({
           type: 'world:tick',
           serverTime: now,
-          world: buildFullWorldObject(z),
+          world: buildFullWorldObject(z, null),
         });
         payloadByZone.set(z, fullStr);
         // No penalizar la ventana de deltas con el tamaño del snapshot periódico de calma
@@ -10548,39 +11044,103 @@ async function startServer() {
       }
     }
 
-    // Si el Modo Guerra está activo y hay Salas de Batalla abiertas, preparar deltas aislados por Sala de Batalla
-    // para que los jugadores dentro de una guerra reciban únicamente las naves, bases y disparos de su sala (1v1..3v3)
+    // Canales independientes por cada Sala de Batalla activa en Modo Guerra (`battle:<roomId>`):
+    // cada sala serializa y entrega EXCLUSIVAMENTE las bases, naves y disparos de esa sala (cero fugas
+    // desde el mapa abierto o desde otras batallas simultáneas).
     const battleRoomPayloadByRoomId = new Map<string, { payload: string; bytes: number }>();
     if (
-      !isPeriodicFull &&
-      world.warModeConfig?.enabled &&
+      warModeEnabledNow &&
+      activeBattleRoomIdsWithClients.size > 0 &&
       Array.isArray(world.activeBattleRooms) &&
       world.activeBattleRooms.length > 0
     ) {
       for (const room of world.activeBattleRooms) {
-        const baseDelta = deltaObjectByZone.get(normalizeZoneId(room.zoneId, 1));
+        if (room.status === 'concluded' || !activeBattleRoomIdsWithClients.has(room.id)) {
+          continue;
+        }
+        const roomZoneId = normalizeZoneId(room.zoneId, 1);
+        const firstActivePart = room.participants.find((p) => !p.withdrawn) || room.participants[0];
+        if (!firstActivePart) continue;
+        if (isPeriodicFull) {
+          const roomFullStr = JSON.stringify({
+            type: 'world:tick',
+            serverTime: now,
+            world: buildFullWorldObject(roomZoneId, firstActivePart.playerId),
+          });
+          battleRoomPayloadByRoomId.set(room.id, {
+            payload: roomFullStr,
+            bytes: 0,
+          });
+          continue;
+        }
+        const baseDelta = deltaObjectByZone.get(roomZoneId);
         if (!baseDelta) continue;
-        const roomPlayerIds = new Set(room.participants.map((p) => p.playerId));
-        const roomBaseIds = new Set(room.participants.map((p) => p.baseId));
-        const roomBounds = room.arenaBounds;
-        const roomShips = world.ships.filter(
-          (s) => s.energy > 0 && roomPlayerIds.has(s.ownerId)
+        const roomChannel = resolveWarModeClientChannel({
+          warModeConfig: world.warModeConfig,
+          playerId: firstActivePart.playerId,
+          zoneId: roomZoneId,
+          activeBattleRooms: [room],
+        });
+        const roomZoneFxRaw = (world.recentCombatFX || []).filter((fx) =>
+          doesCombatFxBelongToWarModeChannel({ fx, channel: roomChannel })
         );
-        const roomBases = world.bases.filter((b) => roomBaseIds.has(b.id));
-        const roomFx = (baseDelta.recentCombatFX || []).filter(
-          (fx) =>
-            (fx.targetBaseId && roomBaseIds.has(fx.targetBaseId)) ||
-            (fx.fromX >= roomBounds.minX - 600 &&
-              fx.fromX <= roomBounds.maxX + 600 &&
-              fx.fromY >= roomBounds.minY - 600 &&
-              fx.fromY <= roomBounds.maxY + 600)
-        );
+        let roomFx: CombatEventFX[] = [];
+        for (let i = 0; i < roomZoneFxRaw.length; i++) {
+          const fx = roomZoneFxRaw[i];
+          if (!broadcastedCombatFxIds.has(fx.id)) {
+            broadcastedCombatFxIds.add(fx.id);
+            roomFx.push(fx);
+          }
+        }
+        if (
+          world.rafagasDisparos?.enabled ||
+          world.rafagasDisparos?.visibleAtAnyDistance ||
+          world.httpsConfig?.enabled
+        ) {
+          if (roomFx.length > 1200) roomFx = roomFx.slice(roomFx.length - 1200);
+        } else if (
+          (world.arregloDisparosEnabled || world.websocket3Enabled) &&
+          roomFx.length > 0
+        ) {
+          roomFx = processArregloDisparosFluidCombatBatch(roomFx, {
+            nowMs: now,
+            maxAgeMs: 1400,
+            maxBatchSize: 360,
+          });
+        } else if (world.websocket2Enabled && roomFx.length > 1) {
+          roomFx = coalesceAndDeduplicateCombatFXBatch(roomFx, {
+            maxShotsPerTick: 96,
+            cellSize: 120,
+            nowMs: now,
+          });
+        }
+        const roomEntities = filterWorldEntitiesForWarModeChannel({
+          channel: roomChannel,
+          bases: world.bases,
+          ships: world.ships.filter((s) => s.energy > 0),
+          recentCombatFX: roomFx,
+        });
+        const zTitanusRaw = getZoneTitanusState(roomZoneId);
+        const zBlessRaw = getZoneBlessState(roomZoneId);
+        const zBless2Raw = getZoneBless2State(roomZoneId);
         const roomDelta = {
           ...baseDelta,
-          changedBases: roomBases,
-          changedShips: roomShips,
-          aliveShipIds: roomShips.map((s) => s.id),
-          recentCombatFX: roomFx,
+          activeChannelId: roomChannel.channelId,
+          activeBattleRooms: [room],
+          bases: roomEntities.bases,
+          changedBases: roomEntities.bases,
+          ships: roomEntities.ships,
+          changedShips: roomEntities.ships,
+          aliveShipIds: roomEntities.ships.map((s) => s.id),
+          recentCombatFX: roomEntities.recentCombatFX,
+          titanusState: {
+            ...zTitanusRaw,
+            phase: 'cooldown' as const,
+            activeShipId: null,
+            superRays: [],
+          },
+          ...(baseDelta.blessState ? { blessState: { ...zBlessRaw, couriers: [] } } : {}),
+          ...(baseDelta.bless2State ? { bless2State: { ...zBless2Raw, couriers: [] } } : {}),
         };
         const roomPayloadStr = JSON.stringify({
           type: 'world:delta',
@@ -10595,6 +11155,25 @@ async function startServer() {
       }
     }
 
+    // Caché por canal de snapshots de cambio de canal (entrar/salir de una Sala de Batalla)
+    const channelSwitchFullPayloadCache = new Map<string, string>();
+    const getChannelSwitchFullPayload = (
+      z: number,
+      viewerPlayerId: string | null,
+      channelId: string
+    ): string => {
+      let cached = channelSwitchFullPayloadCache.get(channelId);
+      if (!cached) {
+        cached = JSON.stringify({
+          type: 'world:tick',
+          serverTime: now,
+          world: buildFullWorldObject(z, viewerPlayerId),
+        });
+        channelSwitchFullPayloadCache.set(channelId, cached);
+      }
+      return cached;
+    };
+
     // Control de flujo extremo-a-extremo (ws:ack + bufferedAmount):
     // Impide que proxies HTTPS/Nginx acumulen frames antiguos en buffer local sin jamás inundar
     // con snapshots completos gigantes; las acciones del jugador tienen prioridad inmediata.
@@ -10606,13 +11185,38 @@ async function startServer() {
       : 128 * 1024;
     for (const [ws, info] of clients.entries()) {
       if (ws.readyState !== WebSocket.OPEN) continue;
-      const clientBattleRoom =
-        world.warModeConfig?.enabled && info.playerId
-          ? findPlayerActiveWarModeBattleRoom(info.playerId, world.activeBattleRooms)
+      const clientChannel = resolveWarModeClientChannel({
+        warModeConfig: world.warModeConfig,
+        playerId: info.playerId,
+        zoneId: info.zoneId,
+        activeBattleRooms: world.activeBattleRooms,
+      });
+      const prevChannelId = info.channelId;
+      if (prevChannelId !== clientChannel.channelId) {
+        info.channelId = clientChannel.channelId;
+        if (prevChannelId !== undefined) {
+          // Cambio de canal (entró a batalla, se unió aliado, se retiró o culminó la batalla):
+          // enviar inmediatamente snapshot limpio y aislado del nuevo canal sin arrastre del anterior.
+          const switchPayload = getChannelSwitchFullPayload(
+            info.zoneId,
+            info.playerId,
+            clientChannel.channelId
+          );
+          info.needsFullSync = false;
+          info.flow.needsLiveResync = false;
+          info.flow.unackedFrames = 1;
+          info.flow.unackedBytes = 0;
+          info.flow.lastSentTick = world.tickCount;
+          info.flow.lastSentAtMs = now;
+          ws.send(switchPayload);
+          serverWsPacketsDispatchedWindow++;
+          continue;
+        }
+      }
+      const roomScopedPacket =
+        clientChannel.mode === 'battle_room' && clientChannel.battleRoom
+          ? battleRoomPayloadByRoomId.get(clientChannel.battleRoom.id)
           : null;
-      const roomScopedPacket = clientBattleRoom
-        ? battleRoomPayloadByRoomId.get(clientBattleRoom.id)
-        : null;
       const zPayload = roomScopedPacket ? roomScopedPacket.payload : payloadByZone.get(info.zoneId);
       if (!zPayload) continue;
       const zBytes = roomScopedPacket
@@ -10640,7 +11244,7 @@ async function startServer() {
       if (dispatch.decision === 'send_full_resync') {
         const catchupPayload = roomScopedPacket
           ? roomScopedPacket.payload
-          : getLiveCatchupDeltaPayload(info.zoneId);
+          : getLiveCatchupDeltaPayload(info.zoneId, info.playerId);
         info.flow.unackedBytes = 0;
         ws.send(catchupPayload);
         serverWsPacketsDispatchedWindow++;
@@ -10662,10 +11266,36 @@ async function startServer() {
 
     if (hasActiveSseClients) {
       for (const [res, info] of sseClients.entries()) {
-        const zPayload = payloadByZone.get(info.zoneId);
-        if (!zPayload) continue;
+        const sseChannel = resolveWarModeClientChannel({
+          warModeConfig: world.warModeConfig,
+          playerId: info.playerId,
+          zoneId: info.zoneId,
+          activeBattleRooms: world.activeBattleRooms,
+        });
+        let ssePayload: string | undefined;
+        if (info.channelId !== sseChannel.channelId) {
+          const hadPrev = info.channelId !== undefined;
+          info.channelId = sseChannel.channelId;
+          if (hadPrev) {
+            ssePayload = getChannelSwitchFullPayload(
+              info.zoneId,
+              info.playerId,
+              sseChannel.channelId
+            );
+          }
+        }
+        if (!ssePayload) {
+          const roomScopedPacket =
+            sseChannel.mode === 'battle_room' && sseChannel.battleRoom
+              ? battleRoomPayloadByRoomId.get(sseChannel.battleRoom.id)
+              : null;
+          ssePayload = roomScopedPacket
+            ? roomScopedPacket.payload
+            : payloadByZone.get(info.zoneId);
+        }
+        if (!ssePayload) continue;
         try {
-          res.write(`data: ${zPayload}\n\n`);
+          res.write(`data: ${ssePayload}\n\n`);
         } catch {
           sseClients.delete(res);
         }
@@ -10843,9 +11473,16 @@ async function startServer() {
     }
     const connNow = Date.now();
     const initialFlow = createClientRealtimeSyncFlowState(connNow);
+    const initialChannel = resolveWarModeClientChannel({
+      warModeConfig: world.warModeConfig,
+      playerId: initialPlayerId,
+      zoneId: initialZoneId,
+      activeBattleRooms: world.activeBattleRooms,
+    });
     clients.set(ws, {
       playerId: initialPlayerId,
       zoneId: initialZoneId,
+      channelId: initialChannel.channelId,
       isAlive: true,
       flow: initialFlow,
     });
@@ -10904,7 +11541,7 @@ async function startServer() {
                 type: 'world:delta',
                 serverTime: ackNow,
                 immediateUiSync: false,
-                delta: buildLiveCatchupDeltaObject(curInfo.zoneId, ackNow),
+                delta: buildLiveCatchupDeltaObject(curInfo.zoneId, ackNow, curInfo.playerId),
               });
               curInfo.flow.needsLiveResync = false;
               curInfo.flow.unackedFrames = 1;
@@ -10966,8 +11603,15 @@ async function startServer() {
           ) {
             return;
           }
+          const syncChannel = resolveWarModeClientChannel({
+            warModeConfig: world.warModeConfig,
+            playerId: curInfo?.playerId ?? null,
+            zoneId: z,
+            activeBattleRooms: world.activeBattleRooms,
+          });
           if (curInfo) {
             curInfo.zoneId = z;
+            curInfo.channelId = syncChannel.channelId;
             curInfo.needsFullSync = false;
             curInfo.flow.needsLiveResync = false;
             curInfo.flow.unackedFrames = 1;
@@ -10984,7 +11628,7 @@ async function startServer() {
                   type: 'world:delta',
                   serverTime: syncNow,
                   immediateUiSync: false,
-                  delta: buildLiveCatchupDeltaObject(z, syncNow),
+                  delta: buildLiveCatchupDeltaObject(z, syncNow, curInfo?.playerId),
                 })
               );
             } else {
@@ -11049,13 +11693,24 @@ async function startServer() {
           const boundPlayerId = typeof msg.playerId === 'string' && msg.playerId ? msg.playerId : null;
           const prevInfo = clients.get(ws);
           const resolvedZone = resolveClientZoneId(boundPlayerId, msg.zoneId ?? prevInfo?.zoneId ?? 1);
-          const zoneChanged = !prevInfo || prevInfo.zoneId !== resolvedZone || prevInfo.playerId !== boundPlayerId;
+          const boundChannel = resolveWarModeClientChannel({
+            warModeConfig: world.warModeConfig,
+            playerId: boundPlayerId,
+            zoneId: resolvedZone,
+            activeBattleRooms: world.activeBattleRooms,
+          });
+          const zoneChanged =
+            !prevInfo ||
+            prevInfo.zoneId !== resolvedZone ||
+            prevInfo.playerId !== boundPlayerId ||
+            prevInfo.channelId !== boundChannel.channelId;
           const nextFlow = zoneChanged
             ? createClientRealtimeSyncFlowState(bindNow)
             : prevInfo.flow;
           clients.set(ws, {
             playerId: boundPlayerId,
             zoneId: resolvedZone,
+            channelId: boundChannel.channelId,
             isAlive: true,
             flow: nextFlow,
           });
@@ -12324,6 +12979,7 @@ async function startServer() {
         zoneActivationOverrides,
         setZoneActivationOverride,
         gameplayPricing,
+        unitStatsConfig,
         upsertNetwork,
         deleteNetworkId,
         toggleNetworkEnabled,
@@ -12417,6 +13073,10 @@ async function startServer() {
             : undefined,
         gameplayPricing:
           gameplayPricing && typeof gameplayPricing === 'object' ? gameplayPricing : undefined,
+        unitStatsConfig:
+          unitStatsConfig && typeof unitStatsConfig === 'object'
+            ? (unitStatsConfig as Partial<AdminUnitStatsConfig>)
+            : undefined,
         upsertNetwork,
         deleteNetworkId,
         toggleNetworkEnabled,
@@ -12600,6 +13260,17 @@ async function startServer() {
         updated.config?.gameplayPricing
       );
       setGlobalAdminShipCapacityLimits(world.gameplayPricing?.shipCapacityLimits);
+      const nextUnitStatsConfig = normalizeAdminUnitStatsConfig(updated.config?.unitStatsConfig);
+      const unitStatsConfigChanged =
+        JSON.stringify(world.unitStatsConfig || null) !== JSON.stringify(nextUnitStatsConfig);
+      world.unitStatsConfig = nextUnitStatsConfig;
+      setGlobalAdminUnitStatsConfig(nextUnitStatsConfig);
+      if (unitStatsConfigChanged || typeof unitStatsConfig !== 'undefined') {
+        applyAdminUnitStatsToWorld(world, nextUnitStatsConfig);
+        lastBroadcastShipSnap.clear();
+        lastBroadcastShipFullSig.clear();
+        lastBroadcastBaseSig.clear();
+      }
       getCachedZoneSummaries(Date.now(), true);
       // Sincronizar en vivo los bots del Modo Prueba en todas las bases libres
       const botsChanged = syncTestModeBotsOnWorld(
@@ -12628,9 +13299,11 @@ async function startServer() {
         spaceBgReductionChanged ||
         adminBroadcastChanged ||
         specialShipsScheduleChanged ||
+        unitStatsConfigChanged ||
         typeof zoneActivationOverrides !== 'undefined' ||
         typeof setZoneActivationOverride !== 'undefined' ||
-        typeof gameplayPricing !== 'undefined'
+        typeof gameplayPricing !== 'undefined' ||
+        typeof unitStatsConfig !== 'undefined'
       ) {
         saveWorldToDisk(world);
         broadcastStateSnapshot(true);
@@ -15068,8 +15741,11 @@ async function startServer() {
             world.ships.some(
               (s) => s.isTitanus && s.energy > 0 && getShipZoneId(s) === playerZoneId
             );
+          const activePlayerBattleRoomForOrder = world.warModeConfig?.enabled
+            ? findPlayerActiveWarModeBattleRoom(player.id, world.activeBattleRooms)
+            : null;
           if (order === 'attack_base' && targetBaseId) {
-            if (isTitanusCurrentlyActive) {
+            if (isTitanusCurrentlyActive && !activePlayerBattleRoomForOrder) {
               res.status(400).json({
                 error:
                   'Mientras la Super Nave Titanus está en la galaxia, todas las Bases Estelares son amigas y no se atacan entre sí. ¡Solo pueden atacar a Titanus!',
@@ -15080,6 +15756,30 @@ async function startServer() {
             if (!targetBase) {
               res.status(404).json({ error: 'Base objetivo no encontrada.' });
               return;
+            }
+            if (world.warModeConfig?.enabled) {
+              if (!activePlayerBattleRoomForOrder) {
+                res.status(400).json({
+                  error:
+                    'En Modo Guerra activo, ningún usuario puede atacar a otro fuera del escenario de batalla. Selecciona la base y presiona "Atacar (Modo Guerra)" para entrar a la Sala de Batalla.',
+                });
+                return;
+              }
+              if (activePlayerBattleRoomForOrder.conclusionState) {
+                res.status(400).json({
+                  error: 'La batalla ya ha concluido y saldrás automáticamente en unos segundos.',
+                });
+                return;
+              }
+              const targetInSameRoom = activePlayerBattleRoomForOrder.participants.some(
+                (p) => p.baseId === targetBase.id
+              );
+              if (!targetInSameRoom) {
+                res.status(400).json({
+                  error: 'Solo puedes atacar a bases enemigas que estén dentro de tu Sala de Batalla activa.',
+                });
+                return;
+              }
             }
             if (getBaseZoneId(targetBase) !== playerZoneId) {
               res.status(400).json({
@@ -15125,7 +15825,7 @@ async function startServer() {
           }
 
           const orderedShips = world.ships.filter((s) => {
-            if (s.ownerId !== player.id) return false;
+            if (s.ownerId !== player.id || s.energy <= 0) return false;
             if (SHIP_CATALOG[s.typeId].isHarvester) return false; // Recolectores siempre recolectan
             if (shipIds && shipIds.length > 0 && !shipIds.includes(s.id)) return false;
             return true;
@@ -15450,19 +16150,49 @@ async function startServer() {
                 }
               }
             } else if (order === 'attack_base' && targetBaseObj) {
-              const ang = (idx * Math.PI * 2) / Math.max(1, orderedShips.length);
-              const standoff = 240 + getShipSpacingRadius(s.typeId);
-              const tx = Math.round(targetBaseObj.x + Math.cos(ang) * standoff);
-              const ty = Math.round(targetBaseObj.y + Math.sin(ang) * standoff);
-              s.targetX = tx;
-              s.targetY = ty;
-              const dx = tx - s.x;
-              const dy = ty - s.y;
-              const dist = Math.hypot(dx, dy);
-              if (dist > 5) {
-                s.angle = Math.atan2(dy, dx);
-                s.vx = (dx / dist) * s.speed;
-                s.vy = (dy / dist) * s.speed;
+              const shipRad = getShipSpacingRadius(s.typeId);
+              const distToTargetBase = Math.hypot(targetBaseObj.x - s.x, targetBaseObj.y - s.y);
+              const moveProfile = computeShipBattleMovementProfile({
+                shipTypeId: s.typeId,
+                distFromTarget: distToTargetBase,
+                minPhysicalStandoffU: 240 + shipRad,
+                unitStatsConfig: world.unitStatsConfig,
+              });
+              const standoff = Math.max(240 + shipRad, moveProfile.standoffDistanceU);
+              if (distToTargetBase <= moveProfile.effectiveAttackRange * 0.94) {
+                // La nave ya está dentro de su radio de ataque frente a la base: mantiene su posición sin retroceder ni desviarse
+                s.targetX = Math.round(s.x);
+                s.targetY = Math.round(s.y);
+                s.angle = Math.atan2(targetBaseObj.y - s.y, targetBaseObj.x - s.x);
+                s.vx = 0;
+                s.vy = 0;
+              } else {
+                const approachAng = Math.atan2(
+                  fleetCenterY - targetBaseObj.y,
+                  fleetCenterX - targetBaseObj.x
+                );
+                const maxArc = Math.min(Math.PI * 0.65, (orderedShips.length - 1) * 0.12);
+                const arcOffset =
+                  orderedShips.length <= 1
+                    ? 0
+                    : (idx / Math.max(1, orderedShips.length - 1) - 0.5) * maxArc;
+                const rowRingOffset = Math.floor(idx / 7) * (48 + shipRad * 0.6);
+                const tx = Math.round(
+                  targetBaseObj.x + Math.cos(approachAng + arcOffset) * (standoff + rowRingOffset)
+                );
+                const ty = Math.round(
+                  targetBaseObj.y + Math.sin(approachAng + arcOffset) * (standoff + rowRingOffset)
+                );
+                s.targetX = tx;
+                s.targetY = ty;
+                const dx = tx - s.x;
+                const dy = ty - s.y;
+                const dist = Math.hypot(dx, dy);
+                if (dist > 5) {
+                  s.angle = Math.atan2(dy, dx);
+                  s.vx = (dx / dist) * s.speed;
+                  s.vy = (dy / dist) * s.speed;
+                }
               }
             } else {
               s.targetX = null;
@@ -18896,6 +19626,25 @@ async function startServer() {
             });
             return;
           }
+          if (world.warModeConfig?.enabled) {
+            const shooterRoom = findPlayerActiveWarModeBattleRoom(
+              player.id,
+              world.activeBattleRooms
+            );
+            if (!shooterRoom) {
+              res.status(400).json({
+                error:
+                  'En Modo Guerra activo, ningún usuario puede atacar a otro fuera del escenario de batalla.',
+              });
+              return;
+            }
+            if (shooterRoom.conclusionState) {
+              res.status(400).json({
+                error: 'La batalla ya ha concluido y saldrás automáticamente en unos segundos.',
+              });
+              return;
+            }
+          }
 
           const nowTs = Date.now();
           const playerAtomicAvailability = getPlayerAtomicPlasmaAvailability({
@@ -18992,6 +19741,9 @@ async function startServer() {
             base.superWeapons = base.superWeapons.filter((w) => w.id !== sw.id);
           }
 
+          const shooterAtomicRoomId = world.warModeConfig?.enabled
+            ? findPlayerActiveWarModeBattleRoom(player.id, world.activeBattleRooms)?.id ?? null
+            : null;
           pushCombatFX({
             type: 'super_atomic_plasma_charge',
             fromX: swX,
@@ -19005,9 +19757,10 @@ async function startServer() {
             damage: 0,
             evaded: false,
             zoneId: baseZoneId,
+            battleRoomId: shooterAtomicRoomId,
           });
 
-          // Alerta de emergencia 2: cuando es disparado y comienza a cargar (4s) avisa a todo usuario enemigo en la misma zona en el rango de alcance
+          // Alerta de emergencia 2: cuando es disparado y comienza a cargar (4s) avisa a todo usuario enemigo en el mismo canal/zona en el rango de alcance
           const warsMap: Record<string, string[]> = {};
           for (const p of Object.values(world.players)) {
             warsMap[p.id] = p.declaredWarOnIds || [];
@@ -19016,6 +19769,18 @@ async function startServer() {
           for (const otherPlayer of Object.values(world.players)) {
             if (otherPlayer.id === player.id) continue;
             if (getPlayerZoneId(otherPlayer) !== baseZoneId) continue;
+            const otherAtomicRoomId = world.warModeConfig?.enabled
+              ? findPlayerActiveWarModeBattleRoom(otherPlayer.id, world.activeBattleRooms)?.id ?? null
+              : null;
+            if (
+              !canEntitiesInteractInWarModeChannels({
+                warModeConfig: world.warModeConfig,
+                entityARoomId: shooterAtomicRoomId,
+                entityBRoomId: otherAtomicRoomId,
+              })
+            ) {
+              continue;
+            }
             if (!areOwnersAtWar(player.id, otherPlayer.id, warsMap)) continue;
 
             const enemyBase = otherPlayer.baseId
@@ -20768,7 +21533,7 @@ async function startServer() {
     res.json({
       type: 'world:delta',
       serverTime: nowDelta,
-      delta: buildLiveCatchupDeltaObject(resolvedZoneId, nowDelta),
+      delta: buildLiveCatchupDeltaObject(resolvedZoneId, nowDelta, qpPlayerId),
     });
   });
 
@@ -20783,7 +21548,17 @@ async function startServer() {
     const qpPlayerId = typeof req.query?.playerId === 'string' ? req.query.playerId : null;
     const qpZoneId = req.query?.zoneId;
     const resolvedZoneId = resolveClientZoneId(qpPlayerId, qpZoneId);
-    sseClients.set(res, { playerId: qpPlayerId, zoneId: resolvedZoneId });
+    const initialSseChannel = resolveWarModeClientChannel({
+      warModeConfig: world.warModeConfig,
+      playerId: qpPlayerId,
+      zoneId: resolvedZoneId,
+      activeBattleRooms: world.activeBattleRooms,
+    });
+    sseClients.set(res, {
+      playerId: qpPlayerId,
+      zoneId: resolvedZoneId,
+      channelId: initialSseChannel.channelId,
+    });
     res.write(
       `data: ${JSON.stringify({
         type: 'world:tick',
@@ -20849,9 +21624,14 @@ async function startServer() {
     saveWorldToDiskSync(world);
   });
 
+  // Bind port 3000 immediately so dev server readiness checks succeed without waiting on Vite warmup
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`Bless Galaxy MMO Server running on http://localhost:${PORT}`);
+  });
+
   // Mount Vite middleware in development (ignoring runtime data/ persistence files so auto-save never reloads the client)
   if (process.env.NODE_ENV !== 'production') {
-    const vite = await createViteServer({
+    const vitePromise = createViteServer({
       server: {
         middlewareMode: true,
         hmr: process.env.DISABLE_HMR !== 'true',
@@ -20864,7 +21644,14 @@ async function startServer() {
       },
       appType: 'spa',
     });
-    app.use(vite.middlewares);
+    app.use(async (req, res, next) => {
+      try {
+        const vite = await vitePromise;
+        vite.middlewares(req, res, next);
+      } catch (err) {
+        next(err);
+      }
+    });
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distPath));
@@ -20872,10 +21659,6 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
-
-  server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Bless Galaxy MMO Server running on http://localhost:${PORT}`);
-  });
 }
 
 startServer();

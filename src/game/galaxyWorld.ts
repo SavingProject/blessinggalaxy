@@ -4,6 +4,7 @@ import {
   AdminGameplayPricingConfig,
   AdminHttpsNginxConfig,
   AdminWarModeConfig,
+  AdminUnitStatsConfig,
   WarModeBattleRoom,
   AdminRenderFpsOption,
   AdminSpecialShipsScheduleConfig,
@@ -14,6 +15,7 @@ import {
   createDefaultAdminAccessCountdownConfig,
   createDefaultAdminHttpsNginxConfig,
   createDefaultAdminWarModeConfig,
+  createDefaultAdminUnitStatsConfig,
   createDefaultAdminSpecialShipsScheduleConfig,
   DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED,
   DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED,
@@ -587,6 +589,8 @@ export interface CombatEventFX {
   id: string;
   timestamp: number;
   zoneId?: number;
+  /** ID de la Sala de Batalla en Modo Guerra a la que pertenece este efecto (null/undefined = mapa abierto). */
+  battleRoomId?: string | null;
   type:
     | 'laser'
     | 'solar_lance'
@@ -708,8 +712,9 @@ export interface GalaxyWorldState {
   titanusByZone?: Record<number, TitanusWorldState>;
   blessByZone?: Record<number, BlessWorldState>;
   bless2ByZone?: Record<number, Bless2WorldState>;
-  // Metadatos enviados al cliente para su zona activa, selección de zona y ranking universal
+  // Metadatos enviados al cliente para su zona activa, canal activo (mapa abierto vs sala de batalla), selección de zona y ranking universal
   activeZoneId?: number;
+  activeChannelId?: string;
   zoneSummaries?: GalaxyZoneSummary[];
   universalRankings?: GalaxyPlayerRankingsResult;
   recentCombatFX: CombatEventFX[];
@@ -760,6 +765,8 @@ export interface GalaxyWorldState {
   adminBroadcastMessages?: AdminBroadcastMessageItem[];
   // Configuración editable en Admin de veces que aparecen, cada qué tiempo y tiempo de duración de Titanus, Naves Piratas, Nave Bless y Nave Bless 2
   specialShipsSchedule?: AdminSpecialShipsScheduleConfig;
+  // Configuración editable en Admin de estadísticas de defensas y naves de guerra + movimiento en batalla (-65%) y radio (+25%)
+  unitStatsConfig?: AdminUnitStatsConfig;
 }
 
 const BASE_PREFIXES = [
@@ -1682,6 +1689,7 @@ export function createInitialGalaxyWorld(): GalaxyWorldState {
     rafagasDisparos: createDefaultAdminRafagasDisparosConfig(),
     httpsConfig: createDefaultAdminHttpsNginxConfig(),
     warModeConfig: createDefaultAdminWarModeConfig(),
+    unitStatsConfig: createDefaultAdminUnitStatsConfig(),
     activeBattleRooms: [],
   };
 }

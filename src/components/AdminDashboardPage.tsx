@@ -29,6 +29,7 @@ import {
   Calendar,
   Clock,
   RotateCcw,
+  Sliders,
 } from 'lucide-react';
 import {
   ADMIN_BROADCAST_DEFAULT_TITLE,
@@ -124,6 +125,15 @@ import {
   WAR_MODE_MAX_PLAYERS_PER_SIDE,
   WAR_MODE_OUTSIDE_BATTLE_MAX_ZOOM,
   SHIP_CATALOG,
+  DEFENSE_CATALOG,
+  type DefenseTypeId,
+  type WarshipTypeId,
+  type AdminUnitStatsConfig,
+  ADMIN_WARSHIP_TYPE_KEYS,
+  ADMIN_DEFENSE_TYPE_KEYS,
+  createDefaultAdminUnitStatsConfig,
+  normalizeAdminUnitStatsConfig,
+  setGlobalAdminUnitStatsConfig,
 } from '../game/rules';
 import { DynamicAssetIcon } from './DynamicAssetIcon';
 
@@ -354,6 +364,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [warModeConfig, setWarModeConfig] = useState<AdminWarModeConfig>(() =>
     createDefaultAdminWarModeConfig()
   );
+  const [unitStatsConfig, setUnitStatsConfig] = useState<AdminUnitStatsConfig>(() =>
+    createDefaultAdminUnitStatsConfig()
+  );
 
   // Estado para el Gestor Multi-Red / Multi-Token del Exchange y Checklists de usuarios
   const [tokenList, setTokenList] = useState<AdminExchangeTokenItem[]>([]);
@@ -487,6 +500,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     const normalizedWarMode = normalizeAdminWarModeConfig(cfg.warModeConfig);
     setWarModeConfig(normalizedWarMode);
     setGlobalAdminWarModeConfig(normalizedWarMode);
+    const normalizedUnitStats = normalizeAdminUnitStatsConfig(cfg.unitStatsConfig);
+    setUnitStatsConfig(normalizedUnitStats);
+    setGlobalAdminUnitStatsConfig(normalizedUnitStats);
     setTokenList(cfg.tokens);
 
     const netMap: Record<string, boolean> = {};
@@ -1367,6 +1383,49 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         ? 'Modo Guerra del Juego ACTIVADO: ataques abren sala de batalla dedicada a 7,000 u con Poder Luminoso, alertas a defensor y clan, integración de aliados a 700 u (hasta 3 vs 3), botón de retirada inferior y zoom aéreo hasta 0.14x para observadores.'
         : 'Modo Guerra del Juego DESACTIVADO: todas las salas de batalla activas se han cerrado y el juego regresó al modo normal.'
     );
+  };
+
+  const handleSaveUnitStatsConfig = async (
+    nextConfigOverride?: AdminUnitStatsConfig,
+    customFeedback?: string
+  ) => {
+    if (!sessionToken) return;
+    setFeedbackMsg(null);
+    setErrorMsg(null);
+    setSavingBusy(true);
+    try {
+      const normalized = normalizeAdminUnitStatsConfig(nextConfigOverride ?? unitStatsConfig);
+      const res = await fetch('/api/admin/config', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          unitStatsConfig: normalized,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setErrorMsg(
+          data.error ||
+            'No se pudo guardar la configuración de estadísticas de defensas y naves de guerra.'
+        );
+        return;
+      }
+      syncLocalEditorsFromConfig(data.config, adminUsername);
+      setFeedbackMsg(
+        customFeedback ||
+          'Estadísticas de Defensas y Naves de Guerra (Poder, Velocidad, Vida, Radio, Cadencia, Movimiento en Batalla -65% y Distancia Standoff) guardadas y aplicadas en vivo.'
+      );
+    } catch (err) {
+      setErrorMsg(
+        (err as Error)?.message ||
+          'Error al guardar la configuración de estadísticas de defensas y naves de guerra.'
+      );
+    } finally {
+      setSavingBusy(false);
+    }
   };
 
   // Suscripción en vivo a las métricas de diagnóstico cuando el admin está autenticado
@@ -2595,6 +2654,15 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               title="Ir a la sección Modo Guerra del Juego (Salas de batalla aisladas 1v1..3v3 a 7,000 u con Poder Luminoso, aliados de clan a 700 u, límite 2,000 u y vista superior 0.14x · Desactivado por defecto)"
             >
               Modo Guerra {warModeConfig.enabled ? '(ON)' : '(OFF)'}
+            </button>
+            <button
+              type="button"
+              data-testid="admin-nav-unit-stats-btn"
+              onClick={() => scrollToAdminSection('admin-section-unit-stats')}
+              className="rounded-lg border border-amber-500/45 bg-amber-950/55 hover:bg-amber-900/60 text-amber-200 px-3 py-1.5 text-xs font-extrabold transition cursor-pointer inline-flex items-center gap-1.5"
+              title="Ir a la sección Estadísticas de Defensas y Naves de Guerra (Poder, Velocidad, Vida, Radio, Cadencia y Movimiento en Batalla)"
+            >
+              Defensas y Naves (Stats)
             </button>
             <button
               type="button"
@@ -4428,6 +4496,458 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               <p className="text-slate-300 leading-relaxed">
                 Fuera de batalla (sin Titanus) las naves respetan el perímetro de <strong>{warModeConfig.outsideBattleShipPerimeterRadiusU.toLocaleString()} u</strong> y ven a <strong>Bless y Bless 2</strong> tal y como son. Quienes estén en batalla no las ven en el mapa pero sí reciben beneficios, pueden interactuar con Bless y cerrar la ventanita derecha.
               </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Sección Estadísticas de Defensas y Naves de Guerra: Poder, Velocidad, Vida, Radio, Cadencia, Movimiento en Batalla (-65%) y Distancia Standoff */}
+        <div
+          id="admin-section-unit-stats"
+          data-testid="admin-unit-stats-section"
+          className="scroll-mt-16 rounded-2xl border border-amber-500/45 bg-slate-900/95 p-5 shadow-xl space-y-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="p-2.5 rounded-xl border bg-amber-500/15 border-amber-400/50 text-amber-300 shrink-0">
+                <Sliders className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-base font-extrabold text-white tracking-wide">
+                    Estadísticas de Defensas y Naves de Guerra (Poder, Velocidad, Vida, Radio y Movimiento en Batalla)
+                  </h2>
+                  <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full border bg-amber-500/20 text-amber-200 border-amber-400/60">
+                    GUARDADO Y APLICACIÓN EN VIVO
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300 mt-1 max-w-4xl leading-relaxed">
+                  Edita y guarda el <strong className="text-amber-200">Poder, Velocidad, Vida, Radio de Ataque, Evasión, Puntería y Cadencia</strong> de todas las <strong className="text-sky-200">Naves de Guerra</strong> y <strong className="text-emerald-200">Defensas</strong> (con la vida de las defensas Nivel 1 reducida un 70% y su poder un 40%, y el radio de las naves ampliado un +25% por defecto), así como la reducción del <strong className="text-cyan-200">movimiento de las naves en batalla (-65%)</strong> y la <strong className="text-cyan-200">distancia mínima al objetivo dentro de su radio ({unitStatsConfig.shipStandoffRangePercent}%)</strong> para que no se acerquen tanto ni disturben los disparos.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="admin-unit-stats-save-btn"
+                disabled={savingBusy}
+                onClick={() =>
+                  void handleSaveUnitStatsConfig(
+                    unitStatsConfig,
+                    'Estadísticas de Defensas y Naves de Guerra guardadas y aplicadas inmediatamente en todas las unidades del juego.'
+                  )
+                }
+                className="rounded-xl px-4 py-2.5 text-xs font-extrabold border border-amber-300 bg-amber-600/35 hover:bg-amber-600/50 text-amber-100 transition cursor-pointer inline-flex items-center gap-2 disabled:opacity-50"
+              >
+                <Save className="w-4 h-4" />
+                <span>Guardar y Aplicar Estadísticas</span>
+              </button>
+              <button
+                type="button"
+                data-testid="admin-unit-stats-reset-btn"
+                disabled={savingBusy}
+                onClick={() => {
+                  const defaults = createDefaultAdminUnitStatsConfig();
+                  setUnitStatsConfig(defaults);
+                  void handleSaveUnitStatsConfig(
+                    defaults,
+                    'Estadísticas de Defensas y Naves de Guerra restauradas a sus valores oficiales (Defensas Nv.1: -70% Vida / -40% Poder · Naves: +25% Radio / -65% Movimiento en Batalla / 85% Distancia Standoff).'
+                  );
+                }}
+                className="rounded-xl px-3.5 py-2.5 text-xs font-bold border border-slate-700 bg-slate-800/80 hover:bg-slate-700/80 text-slate-300 transition cursor-pointer inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Restaurar por Defecto</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 1. Parámetros Tácticos de Movimiento en Batalla, Radio y Distancia Standoff */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="rounded-xl border border-cyan-500/35 bg-slate-950/85 p-3.5 space-y-1.5">
+              <label className="block text-[11px] font-extrabold text-cyan-300 uppercase tracking-wide">
+                Reducción de Movimiento en Batalla (%)
+              </label>
+              <input
+                type="number"
+                data-testid="admin-unit-stats-movement-reduction-input"
+                min={0}
+                max={95}
+                step={1}
+                value={unitStatsConfig.battleMovementReductionPercent}
+                onChange={(e) =>
+                  setUnitStatsConfig((prev) => ({
+                    ...prev,
+                    battleMovementReductionPercent: Math.max(
+                      0,
+                      Math.min(95, Math.round(Number(e.target.value) || 0))
+                    ),
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm font-extrabold text-white focus:border-cyan-400 focus:outline-none"
+              />
+              <p className="text-[11px] text-slate-400">
+                Menos movimiento lateral/oscilación durante el combate para no disturbar los disparos (por defecto: <strong>65% menos</strong>).
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-sky-500/35 bg-slate-950/85 p-3.5 space-y-1.5">
+              <label className="block text-[11px] font-extrabold text-sky-300 uppercase tracking-wide">
+                Ampliación de Radio de Naves (%)
+              </label>
+              <input
+                type="number"
+                data-testid="admin-unit-stats-range-bonus-input"
+                min={0}
+                max={200}
+                step={1}
+                value={unitStatsConfig.shipAttackRangeBonusPercent}
+                onChange={(e) =>
+                  setUnitStatsConfig((prev) => ({
+                    ...prev,
+                    shipAttackRangeBonusPercent: Math.max(
+                      0,
+                      Math.min(200, Math.round(Number(e.target.value) || 0))
+                    ),
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm font-extrabold text-white focus:border-sky-400 focus:outline-none"
+              />
+              <p className="text-[11px] text-slate-400">
+                Porcentaje de ampliación aplicado al radio base de las naves de guerra (por defecto: <strong>+25% más</strong>).
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-amber-500/35 bg-slate-950/85 p-3.5 space-y-1.5">
+              <label className="block text-[11px] font-extrabold text-amber-300 uppercase tracking-wide">
+                Distancia Mínima al Objetivo dentro del Radio (%)
+              </label>
+              <input
+                type="number"
+                data-testid="admin-unit-stats-standoff-percent-input"
+                min={35}
+                max={98}
+                step={1}
+                value={unitStatsConfig.shipStandoffRangePercent}
+                onChange={(e) =>
+                  setUnitStatsConfig((prev) => ({
+                    ...prev,
+                    shipStandoffRangePercent: Math.max(
+                      35,
+                      Math.min(98, Math.round(Number(e.target.value) || 35))
+                    ),
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm font-extrabold text-white focus:border-amber-400 focus:outline-none"
+              />
+              <p className="text-[11px] text-slate-400">
+                Evita que las naves se acerquen demasiado al objetivo que van a destruir mientras estén dentro de su radio (por defecto: <strong>85%</strong> de su radio).
+              </p>
+            </div>
+          </div>
+
+          {/* 2. Tabla Editable de Naves de Guerra */}
+          <div className="rounded-xl border border-sky-500/35 bg-slate-950/85 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-sky-300">
+                Naves de Guerra — Poder, Velocidad, Vida, Radio de Ataque (+25%), Evasión y Puntería (Nivel 1 Base)
+              </h3>
+              <span className="text-[11px] text-slate-400">
+                Los niveles superiores escalan automáticamente (+25% por nivel sobre estos valores base)
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-5 gap-3">
+              {ADMIN_WARSHIP_TYPE_KEYS.map((shipKey: WarshipTypeId) => {
+                const spec = SHIP_CATALOG[shipKey];
+                const st = unitStatsConfig.warships[shipKey];
+                return (
+                  <div
+                    key={shipKey}
+                    data-testid={`admin-warship-stats-card-${shipKey}`}
+                    className="rounded-xl border border-slate-800 bg-slate-900/90 p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-1.5">
+                      <span className="text-xs font-black text-white">{spec.name}</span>
+                      <span className="text-[10px] font-mono text-sky-300">{shipKey}</span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-[11px]">
+                      <div>
+                        <label className="block text-slate-400 font-bold mb-0.5">Vida (HP)</label>
+                        <input
+                          type="number"
+                          data-testid={`admin-warship-${shipKey}-energy`}
+                          min={1}
+                          max={500000}
+                          step={1}
+                          value={st.baseEnergy}
+                          onChange={(e) => {
+                            const val = Math.max(1, Number(e.target.value) || 1);
+                            setUnitStatsConfig((prev) => ({
+                              ...prev,
+                              warships: {
+                                ...prev.warships,
+                                [shipKey]: { ...prev.warships[shipKey], baseEnergy: val },
+                              },
+                            }));
+                          }}
+                          className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-bold text-emerald-300"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-slate-400 font-bold mb-0.5">Poder</label>
+                        <input
+                          type="number"
+                          data-testid={`admin-warship-${shipKey}-power`}
+                          min={0.5}
+                          max={100000}
+                          step={0.5}
+                          value={st.basePower}
+                          onChange={(e) => {
+                            const val = Math.max(0.5, Number(e.target.value) || 0.5);
+                            setUnitStatsConfig((prev) => ({
+                              ...prev,
+                              warships: {
+                                ...prev.warships,
+                                [shipKey]: { ...prev.warships[shipKey], basePower: val },
+                              },
+                            }));
+                          }}
+                          className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-bold text-rose-300"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-slate-400 font-bold mb-0.5">Velocidad</label>
+                        <input
+                          type="number"
+                          data-testid={`admin-warship-${shipKey}-speed`}
+                          min={5}
+                          max={2500}
+                          step={1}
+                          value={st.baseSpeed}
+                          onChange={(e) => {
+                            const val = Math.max(5, Number(e.target.value) || 5);
+                            setUnitStatsConfig((prev) => ({
+                              ...prev,
+                              warships: {
+                                ...prev.warships,
+                                [shipKey]: { ...prev.warships[shipKey], baseSpeed: val },
+                              },
+                            }));
+                          }}
+                          className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-bold text-cyan-300"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-slate-400 font-bold mb-0.5">Radio (u)</label>
+                        <input
+                          type="number"
+                          data-testid={`admin-warship-${shipKey}-range`}
+                          min={40}
+                          max={5000}
+                          step={1}
+                          value={st.attackRange}
+                          onChange={(e) => {
+                            const val = Math.max(40, Math.round(Number(e.target.value) || 40));
+                            setUnitStatsConfig((prev) => ({
+                              ...prev,
+                              warships: {
+                                ...prev.warships,
+                                [shipKey]: { ...prev.warships[shipKey], attackRange: val },
+                              },
+                            }));
+                          }}
+                          className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-bold text-amber-300"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-slate-400 font-bold mb-0.5">Evasión</label>
+                        <input
+                          type="number"
+                          data-testid={`admin-warship-${shipKey}-evasion`}
+                          min={0.01}
+                          max={0.95}
+                          step={0.01}
+                          value={st.baseEvasion}
+                          onChange={(e) => {
+                            const val = Math.max(
+                              0.01,
+                              Math.min(0.95, Number(e.target.value) || 0.01)
+                            );
+                            setUnitStatsConfig((prev) => ({
+                              ...prev,
+                              warships: {
+                                ...prev.warships,
+                                [shipKey]: { ...prev.warships[shipKey], baseEvasion: val },
+                              },
+                            }));
+                          }}
+                          className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-bold text-slate-200"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-slate-400 font-bold mb-0.5">Puntería</label>
+                        <input
+                          type="number"
+                          data-testid={`admin-warship-${shipKey}-accuracy`}
+                          min={0.05}
+                          max={0.99}
+                          step={0.01}
+                          value={st.baseAccuracy}
+                          onChange={(e) => {
+                            const val = Math.max(
+                              0.05,
+                              Math.min(0.99, Number(e.target.value) || 0.05)
+                            );
+                            setUnitStatsConfig((prev) => ({
+                              ...prev,
+                              warships: {
+                                ...prev.warships,
+                                [shipKey]: { ...prev.warships[shipKey], baseAccuracy: val },
+                              },
+                            }));
+                          }}
+                          className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-bold text-slate-200"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3. Tabla Editable de Defensas */}
+          <div className="rounded-xl border border-emerald-500/35 bg-slate-950/85 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
+                Defensas de Base Estelar — Vida (-70% Nv.1), Poder (-40% Nv.1), Alcance y Velocidad de Disparo
+              </h3>
+              <span className="text-[11px] text-slate-400">
+                Los niveles de base superiores escalan automáticamente sobre estas estadísticas de Nivel 1
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+              {ADMIN_DEFENSE_TYPE_KEYS.map((defKey: DefenseTypeId) => {
+                const spec = DEFENSE_CATALOG[defKey];
+                const st = unitStatsConfig.defenses[defKey];
+                return (
+                  <div
+                    key={defKey}
+                    data-testid={`admin-defense-stats-card-${defKey}`}
+                    className="rounded-xl border border-slate-800 bg-slate-900/90 p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-1.5">
+                      <span className="text-xs font-black text-white">{spec.name}</span>
+                      <span className="text-[10px] font-mono text-emerald-300">{defKey}</span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-[11px]">
+                      <div>
+                        <label className="block text-slate-400 font-bold mb-0.5">Vida Nv.1</label>
+                        <input
+                          type="number"
+                          data-testid={`admin-defense-${defKey}-energy`}
+                          min={1}
+                          max={500000}
+                          step={1}
+                          value={st.maxEnergy}
+                          onChange={(e) => {
+                            const val = Math.max(1, Number(e.target.value) || 1);
+                            setUnitStatsConfig((prev) => ({
+                              ...prev,
+                              defenses: {
+                                ...prev.defenses,
+                                [defKey]: { ...prev.defenses[defKey], maxEnergy: val },
+                              },
+                            }));
+                          }}
+                          className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-bold text-emerald-300"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-slate-400 font-bold mb-0.5">Poder Nv.1</label>
+                        <input
+                          type="number"
+                          data-testid={`admin-defense-${defKey}-power`}
+                          min={0.5}
+                          max={100000}
+                          step={0.1}
+                          value={st.power}
+                          onChange={(e) => {
+                            const val = Math.max(0.5, Number(e.target.value) || 0.5);
+                            setUnitStatsConfig((prev) => ({
+                              ...prev,
+                              defenses: {
+                                ...prev.defenses,
+                                [defKey]: { ...prev.defenses[defKey], power: val },
+                              },
+                            }));
+                          }}
+                          className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-bold text-rose-300"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-slate-400 font-bold mb-0.5">Alcance (u)</label>
+                        <input
+                          type="number"
+                          data-testid={`admin-defense-${defKey}-range`}
+                          min={50}
+                          max={8000}
+                          step={5}
+                          value={st.range}
+                          onChange={(e) => {
+                            const val = Math.max(50, Math.round(Number(e.target.value) || 50));
+                            setUnitStatsConfig((prev) => ({
+                              ...prev,
+                              defenses: {
+                                ...prev.defenses,
+                                [defKey]: { ...prev.defenses[defKey], range: val },
+                              },
+                            }));
+                          }}
+                          className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-bold text-amber-300"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-slate-400 font-bold mb-0.5">Cadencia (s)</label>
+                        <input
+                          type="number"
+                          data-testid={`admin-defense-${defKey}-firerate`}
+                          min={0.15}
+                          max={30}
+                          step={0.05}
+                          value={st.fireRateSec}
+                          onChange={(e) => {
+                            const val = Math.max(
+                              0.15,
+                              Math.min(30, Number(e.target.value) || 0.15)
+                            );
+                            setUnitStatsConfig((prev) => ({
+                              ...prev,
+                              defenses: {
+                                ...prev.defenses,
+                                [defKey]: { ...prev.defenses[defKey], fireRateSec: val },
+                              },
+                            }));
+                          }}
+                          className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-bold text-cyan-300"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>

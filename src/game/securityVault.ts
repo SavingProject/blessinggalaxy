@@ -21,6 +21,9 @@ import {
   AdminWarModeConfig,
   normalizeAdminWarModeConfig,
   setGlobalAdminWarModeConfig,
+  AdminUnitStatsConfig,
+  normalizeAdminUnitStatsConfig,
+  setGlobalAdminUnitStatsConfig,
   BLESSING_CHAIN_ID,
   BLESSING_DEFAULT_RPC_URL,
   BLOCK_TO_WBLESS_SELL_RATE,
@@ -2998,6 +3001,7 @@ export function updateAdminBlockchainDashboardConfig(params: {
   rafagasDisparos?: Partial<AdminRafagasDisparosConfig> | null;
   httpsConfig?: Partial<AdminHttpsNginxConfig> | null;
   warModeConfig?: Partial<AdminWarModeConfig> | null;
+  unitStatsConfig?: Partial<AdminUnitStatsConfig> | null;
 }): {
   ok: boolean;
   config: AdminBlockchainDashboardConfig;
@@ -3814,6 +3818,25 @@ export function updateAdminBlockchainDashboardConfig(params: {
   }
   setGlobalAdminWarModeConfig(currentConfig.warModeConfig);
 
+  if (params.unitStatsConfig && typeof params.unitStatsConfig === 'object') {
+    const prevUnitStats = normalizeAdminUnitStatsConfig(currentConfig.unitStatsConfig);
+    currentConfig.unitStatsConfig = normalizeAdminUnitStatsConfig({
+      ...prevUnitStats,
+      ...params.unitStatsConfig,
+      warships: {
+        ...prevUnitStats.warships,
+        ...(params.unitStatsConfig.warships || {}),
+      },
+      defenses: {
+        ...prevUnitStats.defenses,
+        ...(params.unitStatsConfig.defenses || {}),
+      },
+    });
+  } else {
+    currentConfig.unitStatsConfig = normalizeAdminUnitStatsConfig(currentConfig.unitStatsConfig);
+  }
+  setGlobalAdminUnitStatsConfig(currentConfig.unitStatsConfig);
+
   const finalNormalized = normalizeAdminBlockchainConfig(currentConfig);
   finalNormalized.updatedAt = Date.now();
   const saved = saveEncryptedAdminVault(params.dataDir, {
@@ -3948,6 +3971,7 @@ export function getPublicActiveBlockchainConfig(
   rafagasDisparos: AdminRafagasDisparosConfig;
   httpsConfig: AdminHttpsNginxConfig;
   warModeConfig: AdminWarModeConfig;
+  unitStatsConfig: AdminUnitStatsConfig;
   networks: AdminBlockchainNetworkItem[];
   tokens: AdminExchangeTokenItem[];
   enabledNetworks: AdminBlockchainNetworkItem[];
@@ -4086,6 +4110,7 @@ export function getPublicActiveBlockchainConfig(
     rafagasDisparos: normalizeAdminRafagasDisparosConfig(cfg.rafagasDisparos),
     httpsConfig: normalizeAdminHttpsNginxConfig(cfg.httpsConfig),
     warModeConfig: normalizeAdminWarModeConfig(cfg.warModeConfig),
+    unitStatsConfig: normalizeAdminUnitStatsConfig(cfg.unitStatsConfig),
     networks: cfg.networks,
     tokens: cfg.tokens,
     enabledNetworks: catalog.enabledNetworks,

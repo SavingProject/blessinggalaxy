@@ -123,6 +123,8 @@ import {
   clampPointToPlayerHomeBasePerimeter,
   getEffectiveAtomicPlasmaMaxDomeRadius,
   shouldEnforceWarModeOutsideBattleShipPerimeter,
+  normalizeAdminUnitStatsConfig,
+  setGlobalAdminUnitStatsConfig,
 } from './game/rules';
 import { getSharedWebsocket3Coordinator } from './game/websocket3Workers';
 import {
@@ -755,12 +757,15 @@ export default function App() {
           zoneActivationOverrides?: GalaxyWorldState['zoneActivationOverrides'];
           gameplayPricing?: GalaxyWorldState['gameplayPricing'];
           specialShipsSchedule?: GalaxyWorldState['specialShipsSchedule'];
+          unitStatsConfig?: GalaxyWorldState['unitStatsConfig'];
           clans?: GalaxyWorldState['clans'];
           ships?: GalaxyWorldState['ships'];
           changedShips?: Array<Partial<ShipInstance> & { id: string }>;
           aliveShipIds?: string[];
           recentCombatFX: GalaxyWorldState['recentCombatFX'];
           players: GalaxyWorldState['players'];
+          bases?: GalaxyWorldState['bases'];
+          aliveBaseIds?: string[];
           changedBases?: GalaxyWorldState['bases'];
           attackHistory?: GalaxyWorldState['attackHistory'];
           messages?: GalaxyWorldState['messages'];
@@ -772,6 +777,7 @@ export default function App() {
           bless2State?: GalaxyWorldState['bless2State'];
           baseWaitlistQueue?: GalaxyWorldState['baseWaitlistQueue'];
           activeZoneId?: number;
+          activeChannelId?: string;
           zoneSummaries?: GalaxyWorldState['zoneSummaries'];
           universalRankings?: GalaxyWorldState['universalRankings'];
         };
@@ -882,8 +888,18 @@ export default function App() {
         if (msg.world.warModeConfig) {
           setGlobalAdminWarModeConfig(msg.world.warModeConfig);
         }
-        // Con Ráfagas disparos, Disparos visibles a cualquier distancia o Configuración HTTPS activo, preservar disparos recientes al recibir un snapshot completo periódico
+        if (msg.world.unitStatsConfig) {
+          setGlobalAdminUnitStatsConfig(msg.world.unitStatsConfig);
+        }
+        const channelChangedOnTick = Boolean(
+          prevWorld &&
+            prevWorld.activeChannelId &&
+            msg.world.activeChannelId &&
+            prevWorld.activeChannelId !== msg.world.activeChannelId
+        );
+        // Con Ráfagas disparos, Disparos visibles a cualquier distancia o Configuración HTTPS activo, preservar disparos recientes al recibir un snapshot completo periódico (nunca al cambiar de canal)
         if (
+          !channelChangedOnTick &&
           (msg.world.rafagasDisparos?.enabled ||
             msg.world.rafagasDisparos?.visibleAtAnyDistance ||
             msg.world.httpsConfig?.enabled) &&
@@ -932,6 +948,7 @@ export default function App() {
         if (
           !prevWorld ||
           prevWorld.activeZoneId !== msg.world.activeZoneId ||
+          channelChangedOnTick ||
           lastPacketPerfTime - lastReactSync >= 200
         ) {
           lastReactSync = lastPacketPerfTime;
@@ -956,10 +973,39 @@ export default function App() {
         worldSyncCoordinatorRef.current = evalRes.nextCoordinator;
         lastPacketPerfTime = performance.now();
 
+        const channelChangedOnDelta = Boolean(
+          d.activeChannelId &&
+            cur.activeChannelId &&
+            d.activeChannelId !== cur.activeChannelId
+        );
+
         let updatedBases = cur.bases;
-        if (Array.isArray(d.changedBases) && d.changedBases.length > 0) {
-          const changedMap = new Map(d.changedBases.map((b) => [b.id, b]));
-          updatedBases = cur.bases.map((b) => changedMap.get(b.id) || b);
+        if (Array.isArray(d.bases)) {
+          updatedBases = d.bases;
+        } else if (
+          (Array.isArray(d.changedBases) && d.changedBases.length > 0) ||
+          Array.isArray(d.aliveBaseIds)
+        ) {
+          const changedMap = new Map((d.changedBases || []).map((b) => [b.id, b]));
+          const seenBaseIds = new Set<string>();
+          const mergedBases: GalaxyWorldState['bases'] = [];
+          for (const b of cur.bases) {
+            const nextB = changedMap.get(b.id) || b;
+            mergedBases.push(nextB);
+            seenBaseIds.add(b.id);
+          }
+          for (const cb of d.changedBases || []) {
+            if (!seenBaseIds.has(cb.id)) {
+              mergedBases.push(cb);
+              seenBaseIds.add(cb.id);
+            }
+          }
+          if (Array.isArray(d.aliveBaseIds)) {
+            const aliveBaseSet = new Set(d.aliveBaseIds);
+            updatedBases = mergedBases.filter((b) => aliveBaseSet.has(b.id));
+          } else {
+            updatedBases = mergedBases;
+          }
         }
 
         let updatedShips = cur.ships;
@@ -1017,8 +1063,13 @@ export default function App() {
           : isArregloDisparosActive || isWs3Active
           ? 1400
           : 2600;
-        let mergedCombatFX = cur.recentCombatFX;
-        if (
+        let mergedCombatFX = channelChangedOnDelta ? [] : cur.recentCombatFX;
+        if (channelChangedOnDelta) {
+          mergedCombatFX =
+            !lagCheck.dropStaleCombatFx && Array.isArray(d.recentCombatFX)
+              ? d.recentCombatFX
+              : [];
+        } else if (
           !lagCheck.dropStaleCombatFx &&
           Array.isArray(d.recentCombatFX) &&
           d.recentCombatFX.length > 0
@@ -1139,6 +1190,9 @@ export default function App() {
           specialShipsSchedule: d.specialShipsSchedule
             ? normalizeAdminSpecialShipsScheduleConfig(d.specialShipsSchedule)
             : cur.specialShipsSchedule,
+          unitStatsConfig: d.unitStatsConfig
+            ? normalizeAdminUnitStatsConfig(d.unitStatsConfig)
+            : cur.unitStatsConfig,
           clans: Array.isArray(d.clans) ? d.clans : cur.clans,
           ships: updatedShips,
           recentCombatFX: mergedCombatFX,
@@ -1156,6 +1210,8 @@ export default function App() {
             ? d.baseWaitlistQueue
             : cur.baseWaitlistQueue,
           activeZoneId: typeof d.activeZoneId === 'number' ? d.activeZoneId : cur.activeZoneId,
+          activeChannelId:
+            typeof d.activeChannelId === 'string' ? d.activeChannelId : cur.activeChannelId,
           zoneSummaries: Array.isArray(d.zoneSummaries) ? d.zoneSummaries : cur.zoneSummaries,
           universalRankings: Array.isArray(d.universalRankings)
             ? d.universalRankings
@@ -1177,6 +1233,9 @@ export default function App() {
         if (d.warModeConfig) {
           setGlobalAdminWarModeConfig(d.warModeConfig);
         }
+        if (d.unitStatsConfig) {
+          setGlobalAdminUnitStatsConfig(d.unitStatsConfig);
+        }
         const ws3Coord = getSharedWebsocket3Coordinator();
         if (nextWorld.websocket3Enabled) {
           ws3Coord.start();
@@ -1186,7 +1245,7 @@ export default function App() {
             timestamp: msg.serverTime ?? Date.now(),
             ships: updatedShips,
             recentCombatFX: d.recentCombatFX || [],
-            bases: d.changedBases,
+            bases: Array.isArray(d.bases) ? d.bases : d.changedBases,
           });
         } else if (ws3Coord.isActive()) {
           ws3Coord.stop();
@@ -1224,15 +1283,20 @@ export default function App() {
             d.spaceBgWeightReductionPercent !== cur.spaceBgWeightReductionPercent) ||
           (d.accessCountdown !== undefined &&
             JSON.stringify(d.accessCountdown) !== JSON.stringify(cur.accessCountdown)) ||
+          (d.unitStatsConfig !== undefined &&
+            JSON.stringify(d.unitStatsConfig) !== JSON.stringify(cur.unitStatsConfig)) ||
           (Array.isArray(d.adminBroadcastMessages) &&
             JSON.stringify(d.adminBroadcastMessages) !==
               JSON.stringify(cur.adminBroadcastMessages));
         // Separación estricta entre comunicación, simulación y renderizado React:
         // Si el paquete delta únicamente mueve coordenadas de naves, evitamos re-renderizar el árbol React.
         if (
+          channelChangedOnDelta ||
+          updatedBases.length !== cur.bases.length ||
           shouldTriggerReactHudSyncForDelta({
             immediateUiSync: msg.immediateUiSync,
-            hasChangedBases: Array.isArray(d.changedBases) && d.changedBases.length > 0,
+            hasChangedBases:
+              Array.isArray(d.bases) || (Array.isArray(d.changedBases) && d.changedBases.length > 0),
             hasChatUpdate: Array.isArray(d.chatMessages),
             hasMessagesUpdate: Array.isArray(d.messages),
             hasHistoryUpdate: Array.isArray(d.attackHistory) || Array.isArray(d.marketHistory),
@@ -1278,12 +1342,14 @@ export default function App() {
         while (i < batch.length) {
           const item = batch[i];
           if (item.msg?.type === 'world:delta' && item.msg?.delta) {
+            const firstChannelId = item.msg.delta?.activeChannelId ?? '';
             let j = i + 1;
             while (
               j < batch.length &&
               batch[j].msg?.type === 'world:delta' &&
               batch[j].msg?.delta &&
-              batch[j].source === item.source
+              batch[j].source === item.source &&
+              (batch[j].msg.delta?.activeChannelId ?? '') === firstChannelId
             ) {
               j++;
             }
@@ -1294,6 +1360,7 @@ export default function App() {
               const fxById = new Map<string, any>();
               const baseById = new Map<string, any>();
               const shipPatchById = new Map<string, any>();
+              let hasFullBases = Array.isArray(mergedDelta.bases);
               let hasFullShips = Array.isArray(mergedDelta.ships);
 
               const ingestDeltaIntoMerged = (dPart: any) => {
@@ -1302,10 +1369,25 @@ export default function App() {
                     if (fx && fx.id && !fxById.has(fx.id)) fxById.set(fx.id, fx);
                   }
                 }
-                if (Array.isArray(dPart.changedBases)) {
-                  for (const b of dPart.changedBases) {
-                    if (b && b.id) baseById.set(b.id, b);
+                if (Array.isArray(dPart.bases)) {
+                  mergedDelta.bases = dPart.bases;
+                  hasFullBases = true;
+                  baseById.clear();
+                } else if (Array.isArray(dPart.changedBases)) {
+                  if (hasFullBases && Array.isArray(mergedDelta.bases)) {
+                    const mMap = new Map(mergedDelta.bases.map((b: any) => [b.id, b]));
+                    for (const b of dPart.changedBases) {
+                      if (b && b.id) mMap.set(b.id, b);
+                    }
+                    mergedDelta.bases = Array.from(mMap.values());
+                  } else {
+                    for (const b of dPart.changedBases) {
+                      if (b && b.id) baseById.set(b.id, b);
+                    }
                   }
+                }
+                if (Array.isArray(dPart.aliveBaseIds)) {
+                  mergedDelta.aliveBaseIds = dPart.aliveBaseIds;
                 }
                 if (Array.isArray(dPart.ships)) {
                   mergedDelta.ships = dPart.ships;
@@ -1346,6 +1428,7 @@ export default function App() {
                   'zoneActivationOverrides',
                   'gameplayPricing',
                   'specialShipsSchedule',
+                  'unitStatsConfig',
                   'clans',
                   'attackHistory',
                   'messages',
@@ -1357,6 +1440,7 @@ export default function App() {
                   'bless2State',
                   'baseWaitlistQueue',
                   'activeZoneId',
+                  'activeChannelId',
                   'zoneSummaries',
                   'universalRankings',
                   'performanceMonitorEnabled',
@@ -1382,7 +1466,7 @@ export default function App() {
               }
 
               mergedDelta.recentCombatFX = Array.from(fxById.values());
-              if (baseById.size > 0) {
+              if (!hasFullBases && baseById.size > 0) {
                 mergedDelta.changedBases = Array.from(baseById.values());
               }
               if (!hasFullShips && shipPatchById.size > 0) {
@@ -3135,25 +3219,25 @@ export default function App() {
         if (myBase) {
           focusCameraOn(myBase.x, myBase.y, 1.15);
         }
-      } else if (e.code === 'Digit1' && gameState === 'playing') {
+      } else if (e.code === 'Digit1' && !e.shiftKey && gameState === 'playing') {
         setActiveDockTab((prev) => (prev === 'base' ? null : 'base'));
-      } else if (e.code === 'Digit2' && gameState === 'playing') {
+      } else if (e.code === 'Digit2' && !e.shiftKey && gameState === 'playing') {
         setActiveDockTab((prev) => (prev === 'hangar' ? null : 'hangar'));
-      } else if (e.code === 'Digit3' && gameState === 'playing') {
+      } else if (e.code === 'Digit3' && !e.shiftKey && gameState === 'playing') {
         setActiveDockTab((prev) => (prev === 'diplomacy' ? null : 'diplomacy'));
-      } else if (e.code === 'Digit4' && gameState === 'playing') {
+      } else if (e.code === 'Digit4' && !e.shiftKey && gameState === 'playing') {
         setActiveDockTab((prev) => (prev === 'galaxy_map' ? null : 'galaxy_map'));
-      } else if (e.code === 'Digit5' && gameState === 'playing') {
+      } else if (e.code === 'Digit5' && !e.shiftKey && gameState === 'playing') {
         setActiveDockTab((prev) => (prev === 'super_weapons' ? null : 'super_weapons'));
-      } else if (e.code === 'Digit6' && gameState === 'playing') {
+      } else if (e.code === 'Digit6' && !e.shiftKey && gameState === 'playing') {
         setActiveDockTab((prev) => (prev === 'history' ? null : 'history'));
-      } else if (e.code === 'Digit7' && gameState === 'playing') {
+      } else if (e.code === 'Digit7' && !e.shiftKey && gameState === 'playing') {
         setActiveDockTab((prev) => (prev === 'war_allies' ? null : 'war_allies'));
-      } else if (e.code === 'Digit8' && gameState === 'playing') {
+      } else if (e.code === 'Digit8' && !e.shiftKey && gameState === 'playing') {
         setActiveDockTab((prev) => (prev === 'messages' ? null : 'messages'));
-      } else if (e.code === 'Digit9' && gameState === 'playing') {
+      } else if (e.code === 'Digit9' && !e.shiftKey && gameState === 'playing') {
         setActiveDockTab((prev) => (prev === 'ranking' ? null : 'ranking'));
-      } else if (e.code === 'Digit0' && gameState === 'playing') {
+      } else if (e.code === 'Digit0' && !e.shiftKey && gameState === 'playing') {
         setActiveDockTab((prev) => (prev === 'comercio' ? null : 'comercio'));
       } else if (e.code === 'KeyE' && gameState === 'playing') {
         e.preventDefault();
@@ -3790,10 +3874,13 @@ export default function App() {
     typeof window !== 'undefined' &&
     /^\/admin\/?$/i.test(window.location.pathname || '');
 
-  // Reloj en vivo de 250ms mientras el Conteo Regresivo de Acceso al Juego está activo;
-  // cuando termina el tiempo, se deshabilita automáticamente y permite acceder al juego de inmediato.
+  // Reloj en vivo de 250ms mientras el Conteo Regresivo de Acceso al Juego o el Conteo de 10s de Salida Automática de Batalla está activo
   useEffect(() => {
-    if (!world.accessCountdown?.enabled || !world.accessCountdown?.endsAt) return;
+    const hasAccessCountdown = Boolean(
+      world.accessCountdown?.enabled && world.accessCountdown?.endsAt
+    );
+    const hasBattleConclusionCountdown = Boolean(myActiveBattleRoom?.conclusionState);
+    if (!hasAccessCountdown && !hasBattleConclusionCountdown) return;
     setCountdownTickNowMs(Date.now());
     const timer = window.setInterval(() => {
       const now = Date.now();
@@ -3825,7 +3912,11 @@ export default function App() {
       }
     }, 250);
     return () => window.clearInterval(timer);
-  }, [world.accessCountdown?.enabled, world.accessCountdown?.endsAt]);
+  }, [
+    world.accessCountdown?.enabled,
+    world.accessCountdown?.endsAt,
+    myActiveBattleRoom?.conclusionState?.concludesAt,
+  ]);
 
   // Reloj de verificación de Mensajes Informativos del Administrador programados por fecha y hora:
   // cuando llega el tiempo definido de cualquier mensaje programado, pasa a estado 'sent' y aparece inmediatamente en la ventana dentro del juego.
@@ -5785,7 +5876,7 @@ export default function App() {
                 </button>
               )}
 
-              {myActiveBattleRoom && (
+              {myActiveBattleRoom && !myActiveBattleRoom.conclusionState && (
                 <button
                   type="button"
                   data-testid="war-mode-withdraw-battle-btn"
@@ -5804,6 +5895,130 @@ export default function App() {
               )}
             </div>
           </div>
+
+          {/* DIÁLOGO DE FIN DE BATALLA (MODO GUERRA): EXPLOSIÓN + 10 SEGUNDOS PARA SALIR AUTOMÁTICAMENTE + VICTORIA / PERDISTE + BLOCK OBTENIDO */}
+          {myActiveBattleRoom?.conclusionState &&
+            (() => {
+              const conclusion = myActiveBattleRoom.conclusionState;
+              const myParticipant = myActiveBattleRoom.participants.find(
+                (p) => p.playerId === currentPlayerId
+              );
+              const didWin = myParticipant
+                ? myParticipant.side === conclusion.winningSide
+                : false;
+              const remainingMs = Math.max(
+                0,
+                conclusion.concludesAt - (countdownTickNowMs || Date.now())
+              );
+              const remainingSeconds = Math.max(1, Math.ceil(remainingMs / 1000));
+              const myEarnedBlocks = currentPlayerId
+                ? Math.max(
+                    0,
+                    Math.round((conclusion.blocksEarnedByPlayerId?.[currentPlayerId] || 0) * 100) /
+                      100
+                  )
+                : 0;
+              const winnersList = myActiveBattleRoom.participants.filter(
+                (p) => p.side === conclusion.winningSide
+              );
+              const losersList = myActiveBattleRoom.participants.filter(
+                (p) => p.side === conclusion.losingSide
+              );
+
+              return (
+                <div
+                  data-testid="war-mode-battle-outcome-dialog"
+                  className="fixed inset-x-0 top-20 z-35 flex justify-center px-4 pointer-events-none"
+                >
+                  <div
+                    className={`pointer-events-auto w-full max-w-md rounded-2xl backdrop-blur-md border-2 border-b-[5px] px-5 py-4 shadow-2xl transition-all ${
+                      didWin
+                        ? 'bg-emerald-950/92 border-emerald-400 border-b-emerald-800 shadow-[0_16px_45px_rgba(16,185,129,0.5)]'
+                        : 'bg-rose-950/92 border-rose-400 border-b-rose-800 shadow-[0_16px_45px_rgba(244,63,94,0.5)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <span className="text-2xl">{didWin ? '🏆' : '💥'}</span>
+                        <div>
+                          <div
+                            data-testid="war-mode-battle-outcome-title"
+                            className={`text-xl font-black uppercase tracking-wider drop-shadow ${
+                              didWin ? 'text-emerald-300' : 'text-rose-300'
+                            }`}
+                          >
+                            {didWin
+                              ? lang === 'en'
+                                ? 'VICTORY!'
+                                : '¡VICTORIA!'
+                              : lang === 'en'
+                              ? 'YOU LOST'
+                              : '¡PERDISTE!'}
+                          </div>
+                          <div className="text-[11px] font-bold text-slate-200">
+                            {lang === 'en'
+                              ? `Base ${conclusion.destroyedBaseName} has been destroyed!`
+                              : `¡La Base Estelar ${conclusion.destroyedBaseName} ha sido destruida!`}
+                          </div>
+                        </div>
+                      </div>
+                      <div
+                        data-testid="war-mode-battle-outcome-countdown"
+                        className={`px-3 py-1.5 rounded-xl border font-mono-num text-center ${
+                          didWin
+                            ? 'bg-emerald-900/75 border-emerald-300/70 text-emerald-100'
+                            : 'bg-rose-900/75 border-rose-300/70 text-rose-100'
+                        }`}
+                      >
+                        <div className="text-[9px] uppercase font-extrabold opacity-85">
+                          {lang === 'en' ? 'Auto-Exit' : 'Salida Auto'}
+                        </div>
+                        <div className="text-lg font-black leading-none">{remainingSeconds}s</div>
+                      </div>
+                    </div>
+
+                    {didWin && (
+                      <div
+                        data-testid="war-mode-battle-outcome-blocks"
+                        className="mt-3 rounded-xl bg-emerald-900/55 border border-emerald-400/50 px-3.5 py-2 flex items-center justify-between gap-2"
+                      >
+                        <span className="text-xs font-bold text-emerald-100">
+                          {lang === 'en'
+                            ? 'BLOCK obtained in this battle:'
+                            : 'BLOCK obtenidos en esta batalla:'}
+                        </span>
+                        <span className="text-sm font-black font-mono-num text-amber-300">
+                          +{myEarnedBlocks.toLocaleString()} BLOCK
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="mt-2.5 flex items-center justify-between gap-2 text-[11px] text-slate-300">
+                      <span>
+                        <strong className="text-emerald-300">
+                          {lang === 'en' ? 'Winners:' : 'Ganadores:'}
+                        </strong>{' '}
+                        {winnersList.map((w) => w.username).join(', ')}
+                      </span>
+                      <span>
+                        <strong className="text-rose-300">
+                          {lang === 'en' ? 'Defeated:' : 'Derrotados:'}
+                        </strong>{' '}
+                        {losersList.map((l) => l.username).join(', ')}
+                      </span>
+                    </div>
+
+                    <div className="mt-3 pt-2.5 border-t border-white/15 flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-amber-200 animate-pulse">
+                        {lang === 'en'
+                          ? `⏳ Exiting Battle Mode automatically in ${remainingSeconds} seconds...`
+                          : `⏳ Va a salir del Modo Batalla de manera automática en ${remainingSeconds} segundos...`}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
           {/* VENTANITAS DE INFORMACIÓN A LA DERECHA ARRIBA (Solicitud de Retiro de Batalla, Botón Rojo Parpadeante para Aliados de Clan, Nave de Recompensas "Bless 2", Nave de Intercambios "Bless" y Super Nave "Titanus") */}
           <div className="fixed right-3.5 top-16 z-25 flex flex-col items-end gap-2.5 pointer-events-none">

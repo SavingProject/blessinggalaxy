@@ -217,6 +217,17 @@ import {
   getEffectivePlayerMinZoom,
   isCameraWithinPlayerHomeBaseZoomArea,
   WAR_MODE_HOME_BASE_FULL_ZOOM_RADIUS,
+  WAR_MODE_VICTORY_COUNTDOWN_DURATION_MS,
+  DEFAULT_BATTLE_SHIP_MOVEMENT_REDUCTION_PERCENT,
+  DEFAULT_SHIP_ATTACK_RANGE_BONUS_PERCENT,
+  DEFAULT_SHIP_STANDOFF_RANGE_PERCENT,
+  createDefaultAdminUnitStatsConfig,
+  normalizeAdminUnitStatsConfig,
+  setGlobalAdminUnitStatsConfig,
+  getGlobalAdminUnitStatsConfig,
+  computeShipBattleMovementProfile,
+  shouldShipActAsObstacleToOtherShip,
+  canEngagePvpTargetInWarMode,
   type WarModeBattleRoom,
 } from './rules';
 import {
@@ -9275,8 +9286,539 @@ test('Admin Modo Guerra del Juego (disabled by default): opens isolated 7,000 u 
   }
 });
 
+test('War Mode 10s base destruction countdown, -65% ship battle movement, +25% ship attack range, standoff distance, -70% defense Lv1 life / -40% power, Admin unit stats config, and no-PvP outside battle', () => {
+  // 1. 10-second base destruction auto-exit countdown in Modo Guerra
+  assert.equal(WAR_MODE_VICTORY_COUNTDOWN_DURATION_MS, 10_000);
 
+  // 2. Warships have +25% expanded attack range by default
+  const defaults = createDefaultAdminUnitStatsConfig();
+  setGlobalAdminUnitStatsConfig(defaults);
+  assert.equal(DEFAULT_SHIP_ATTACK_RANGE_BONUS_PERCENT, 25);
+  assert.equal(SHIP_CATALOG.interceptor.attackRange, 288); // 230 * 1.25 = 287.5 -> 288
+  assert.equal(SHIP_CATALOG.solar_fighter.attackRange, 338); // 270 * 1.25 = 337.5 -> 338
+  assert.equal(SHIP_CATALOG.emerald_frigate.attackRange, 375); // 300 * 1.25 = 375
+  assert.equal(SHIP_CATALOG.nebula_destroyer.attackRange, 463); // 370 * 1.25 = 462.5 -> 463
+  assert.equal(SHIP_CATALOG.cruser.attackRange, 525); // 420 * 1.25 = 525
 
+  // 3. Ship movement in battle reduced by 65% (multiplier = 0.35) and standoff distance prevents ships from getting too close inside their attack radius
+  assert.equal(DEFAULT_BATTLE_SHIP_MOVEMENT_REDUCTION_PERCENT, 65);
+  assert.equal(DEFAULT_SHIP_STANDOFF_RANGE_PERCENT, 85);
+  const cruserProfile = computeShipBattleMovementProfile({
+    shipTypeId: 'cruser',
+    distFromTarget: 480,
+    minPhysicalStandoffU: 130,
+    unitStatsConfig: defaults,
+  });
+  assert.equal(cruserProfile.battleMovementMultiplier, 0.35);
+  assert.equal(cruserProfile.effectiveAttackRange, 525);
+  assert.equal(cruserProfile.standoffDistanceU, Math.round(525 * 0.85));
+
+  // 4. Defense Level 1 life reduced by 70% (* 0.30) and power reduced by 40% (* 0.60)
+  assert.equal(DEFENSE_CATALOG.missile_launcher.maxEnergy, 135); // 450 * 0.30 = 135
+  assert.equal(DEFENSE_CATALOG.missile_launcher.power, 25.2); // 42 * 0.60 = 25.2
+  assert.equal(DEFENSE_CATALOG.kinetic_turret.maxEnergy, 105); // 350 * 0.30 = 105
+  assert.equal(DEFENSE_CATALOG.kinetic_turret.power, 14.4); // 24 * 0.60 = 14.4
+  assert.equal(DEFENSE_CATALOG.plasma_cannon.maxEnergy, 186); // 620 * 0.30 = 186
+  assert.equal(DEFENSE_CATALOG.plasma_cannon.power, 38.4); // 64 * 0.60 = 38.4
+  assert.equal(DEFENSE_CATALOG.ion_shield_tower.maxEnergy, 234); // 780 * 0.30 = 234
+  assert.equal(DEFENSE_CATALOG.ion_shield_tower.power, 45); // 75 * 0.60 = 45
+
+  const lv1Missile = getDefenseStatsForBaseLevel('missile_launcher', 1);
+  assert.equal(lv1Missile.maxEnergy, 135);
+  assert.equal(lv1Missile.power, 25.2);
+
+  // 5. Admin editable unit stats apply to SHIP_CATALOG and DEFENSE_CATALOG and persist in Admin Vault
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'unit-stats-vault-test-'));
+  try {
+    initOrLoadInvisibleBlessingWallet(tmpDir);
+    const auth = setupOrAuthenticateSingleAdmin({
+      dataDir: tmpDir,
+      username: 'admin',
+      password: 'TestAdminPassword123!',
+    });
+    assert.equal(auth.authenticated, true);
+
+    const customUnitStats = normalizeAdminUnitStatsConfig({
+      battleMovementReductionPercent: 70,
+      shipAttackRangeBonusPercent: 30,
+      shipStandoffRangePercent: 90,
+      warships: {
+        ...defaults.warships,
+        interceptor: {
+          ...defaults.warships.interceptor,
+          baseEnergy: 300,
+          basePower: 25,
+          baseSpeed: 210,
+          attackRange: 340,
+        },
+      },
+      defenses: {
+        ...defaults.defenses,
+        missile_launcher: {
+          ...defaults.defenses.missile_launcher,
+          maxEnergy: 200,
+          power: 35,
+          range: 700,
+          fireRateSec: 0.9,
+        },
+      },
+    });
+
+    const saved = updateAdminBlockchainDashboardConfig({
+      dataDir: tmpDir,
+      sessionToken: auth.sessionToken!,
+      unitStatsConfig: customUnitStats,
+    });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.config?.unitStatsConfig?.battleMovementReductionPercent, 70);
+    assert.equal(saved.config?.unitStatsConfig?.shipStandoffRangePercent, 90);
+    assert.equal(saved.config?.unitStatsConfig?.warships.interceptor.basePower, 25);
+    assert.equal(saved.config?.unitStatsConfig?.defenses.missile_launcher.maxEnergy, 200);
+
+    setGlobalAdminUnitStatsConfig(saved.config?.unitStatsConfig);
+    assert.equal(SHIP_CATALOG.interceptor.baseEnergy, 300);
+    assert.equal(SHIP_CATALOG.interceptor.basePower, 25);
+    assert.equal(SHIP_CATALOG.interceptor.baseSpeed, 210);
+    assert.equal(SHIP_CATALOG.interceptor.attackRange, 340);
+    assert.equal(DEFENSE_CATALOG.missile_launcher.maxEnergy, 200);
+    assert.equal(DEFENSE_CATALOG.missile_launcher.power, 35);
+    assert.equal(DEFENSE_CATALOG.missile_launcher.range, 700);
+    assert.equal(DEFENSE_CATALOG.missile_launcher.fireRateSec, 0.9);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    setGlobalAdminUnitStatsConfig(createDefaultAdminUnitStatsConfig());
+  }
+
+  // 6. Strict War Mode no-PvP outside Battle Rooms
+  assert.equal(
+    canEngagePvpTargetInWarMode({
+      warModeConfig: { enabled: true },
+      attackerBattleRoomId: null,
+      targetBattleRoomId: null,
+      isTargetPvE: false,
+    }),
+    false
+  );
+  assert.equal(
+    canEngagePvpTargetInWarMode({
+      warModeConfig: { enabled: true },
+      attackerBattleRoomId: null,
+      targetBattleRoomId: null,
+      isTargetPvE: true, // Pirates / Titanus can still be attacked outside battle
+    }),
+    true
+  );
+  assert.equal(
+    canEngagePvpTargetInWarMode({
+      warModeConfig: { enabled: true },
+      attackerBattleRoomId: 'room-1',
+      targetBattleRoomId: 'room-1',
+      isTargetPvE: false,
+    }),
+    true
+  );
+  assert.equal(
+    canEngagePvpTargetInWarMode({
+      warModeConfig: { enabled: true },
+      attackerBattleRoomId: 'room-1',
+      targetBattleRoomId: 'room-2',
+      isTargetPvE: false,
+    }),
+    false
+  );
+});
+
+test('Grouped ships arriving or fighting never drift out of control, move backwards, or act as obstacles when passing over/under each other', () => {
+  // 1. Ships passing over or under each other must never be physical obstacles
+  assert.equal(shouldShipActAsObstacleToOtherShip(), false);
+
+  // 2. In battle, radialFactor is never positive (never moves backwards / de espalda), even when closer than standoffDistanceU
+  for (const dist of [80, 150, 220, 300, 446, 480, 520, 700]) {
+    const profile = computeShipBattleMovementProfile({
+      shipTypeId: 'cruser',
+      distFromTarget: dist,
+      minPhysicalStandoffU: 130,
+    });
+    assert.ok(
+      profile.radialFactor <= 0,
+      `Expected radialFactor <= 0 at dist=${dist} so ship never moves backwards in battle, got ${profile.radialFactor}`
+    );
+    if (dist <= profile.effectiveAttackRange * 0.94) {
+      assert.equal(
+        profile.radialFactor,
+        0,
+        `Expected radialFactor === 0 when inside attack radius (dist=${dist}), got ${profile.radialFactor}`
+      );
+    } else {
+      assert.ok(
+        profile.radialFactor < 0,
+        `Expected radialFactor < 0 when outside attack radius (dist=${dist}), got ${profile.radialFactor}`
+      );
+    }
+  }
+
+  // 3. When a ship in a group arrives or halts in battle under attack_move/move with serverVx=0, serverVy=0
+  //    even if targetX/targetY is still behind or to the side, stepBufferedShipKinematics must NOT invent
+  //    runaway velocity toward targetX/targetY or snap back later.
+  const haltedBattleShip = createShipMovementBufferEntry(
+    {
+      id: 'ship-pack-1',
+      x: 2000,
+      y: 2000,
+      vx: 0,
+      vy: 0,
+      speed: 165,
+      angle: 0, // facing enemy to the right (+X)
+      targetX: 1400, // old waypoint behind the ship (-X)
+      targetY: 2300, // and off to the side (+Y)
+      order: 'attack_move',
+    },
+    5000
+  );
+
+  for (let frame = 1; frame <= 30; frame++) {
+    stepBufferedShipKinematics(haltedBattleShip, 1 / 60, 5000 + frame * 16.67);
+    assert.equal(
+      Math.round(haltedBattleShip.x),
+      2000,
+      `Frame ${frame}: halted ship must not drift backwards toward old targetX (got x=${haltedBattleShip.x})`
+    );
+    assert.equal(
+      Math.round(haltedBattleShip.y),
+      2000,
+      `Frame ${frame}: halted ship must not drift sideways toward old targetY (got y=${haltedBattleShip.y})`
+    );
+    assert.equal(haltedBattleShip.vx, 0);
+    assert.equal(haltedBattleShip.vy, 0);
+  }
+});
+
+test('Hangar purchase keyboard shortcuts: buy 5 warships and 4 defenses ONLY when Fleet Hangar (activeTab === "hangar") is open', async () => {
+  const { resolveHangarPurchaseKeyboardShortcut } = await import('./rules');
+
+  // 1. When Fleet Hangar is open (activeTab === 'hangar'), letter keys trigger buy_ship / buy_defense
+  assert.deepEqual(
+    resolveHangarPurchaseKeyboardShortcut({ activeTab: 'hangar', code: 'KeyZ' }),
+    { kind: 'buy_ship', typeId: 'interceptor', keyLabel: 'Z' }
+  );
+  assert.deepEqual(
+    resolveHangarPurchaseKeyboardShortcut({ activeTab: 'hangar', code: 'KeyC' }),
+    { kind: 'buy_ship', typeId: 'solar_fighter', keyLabel: 'C' }
+  );
+  assert.deepEqual(
+    resolveHangarPurchaseKeyboardShortcut({ activeTab: 'hangar', code: 'KeyB' }),
+    { kind: 'buy_ship', typeId: 'emerald_frigate', keyLabel: 'B' }
+  );
+  assert.deepEqual(
+    resolveHangarPurchaseKeyboardShortcut({ activeTab: 'hangar', code: 'KeyN' }),
+    { kind: 'buy_ship', typeId: 'nebula_destroyer', keyLabel: 'N' }
+  );
+  assert.deepEqual(
+    resolveHangarPurchaseKeyboardShortcut({ activeTab: 'hangar', code: 'KeyR' }),
+    { kind: 'buy_ship', typeId: 'cruser', keyLabel: 'R' }
+  );
+
+  assert.deepEqual(
+    resolveHangarPurchaseKeyboardShortcut({ activeTab: 'hangar', code: 'KeyT' }),
+    { kind: 'buy_defense', typeId: 'missile_launcher', keyLabel: 'T' }
+  );
+  assert.deepEqual(
+    resolveHangarPurchaseKeyboardShortcut({ activeTab: 'hangar', code: 'KeyY' }),
+    { kind: 'buy_defense', typeId: 'kinetic_turret', keyLabel: 'Y' }
+  );
+  assert.deepEqual(
+    resolveHangarPurchaseKeyboardShortcut({ activeTab: 'hangar', code: 'KeyO' }),
+    { kind: 'buy_defense', typeId: 'plasma_cannon', keyLabel: 'O' }
+  );
+  assert.deepEqual(
+    resolveHangarPurchaseKeyboardShortcut({ activeTab: 'hangar', code: 'KeyP' }),
+    { kind: 'buy_defense', typeId: 'ion_shield_tower', keyLabel: 'P' }
+  );
+
+  // Numpad 1..9 and Shift+Digit1..9 also work when Hangar is open
+  assert.deepEqual(
+    resolveHangarPurchaseKeyboardShortcut({ activeTab: 'hangar', code: 'Numpad1' }),
+    { kind: 'buy_ship', typeId: 'interceptor', keyLabel: 'Z' }
+  );
+  assert.deepEqual(
+    resolveHangarPurchaseKeyboardShortcut({ activeTab: 'hangar', code: 'Digit6', shiftKey: true }),
+    { kind: 'buy_defense', typeId: 'missile_launcher', keyLabel: 'T' }
+  );
+
+  // 2. When Fleet Hangar is NOT open (null or any other tab), shortcuts must return null
+  assert.equal(resolveHangarPurchaseKeyboardShortcut({ activeTab: null, code: 'KeyZ' }), null);
+  assert.equal(resolveHangarPurchaseKeyboardShortcut({ activeTab: 'base', code: 'KeyZ' }), null);
+  assert.equal(resolveHangarPurchaseKeyboardShortcut({ activeTab: 'war_allies', code: 'KeyT' }), null);
+
+  // 3. When typing inside an input/textarea or holding Ctrl/Alt/Meta, shortcuts must return null
+  assert.equal(
+    resolveHangarPurchaseKeyboardShortcut({ activeTab: 'hangar', code: 'KeyZ', isEditableTarget: true }),
+    null
+  );
+  assert.equal(
+    resolveHangarPurchaseKeyboardShortcut({ activeTab: 'hangar', code: 'KeyC', ctrlKey: true }),
+    null
+  );
+});
+
+test('War Mode strict channel isolation: Battle Room A, Battle Room B, and Open Map are completely isolated channels', async () => {
+  const {
+    resolveWarModeClientChannel,
+    canEntitiesInteractInWarModeChannels,
+    filterWorldEntitiesForWarModeChannel,
+  } = await import('./rules');
+
+  const roomA: WarModeBattleRoom = {
+    id: 'war-room-A',
+    zoneId: 1,
+    createdAt: 1000,
+    status: 'active',
+    attackerLeaderId: 'pA1',
+    defenderLeaderId: 'pA2',
+    defenderAnchorX: 10000,
+    defenderAnchorY: 10000,
+    attackerAnchorX: 17000,
+    attackerAnchorY: 10000,
+    arenaBounds: { minX: 8000, maxX: 19000, minY: 8000, maxY: 12000, centerX: 13500, centerY: 10000 },
+    participants: [
+      {
+        playerId: 'pA1',
+        username: 'Alpha1',
+        baseId: 'base-A1',
+        side: 'attackers',
+        isLeader: true,
+        joinedAt: 1000,
+        savedHomeX: 2000,
+        savedHomeY: 2000,
+        battleBaseX: 17000,
+        battleBaseY: 10000,
+        luminousPowerUntil: 5000,
+        withdrawn: false,
+      },
+      {
+        playerId: 'pA2',
+        username: 'Alpha2',
+        baseId: 'base-A2',
+        side: 'defenders',
+        isLeader: true,
+        joinedAt: 1000,
+        savedHomeX: 10000,
+        savedHomeY: 10000,
+        battleBaseX: 10000,
+        battleBaseY: 10000,
+        luminousPowerUntil: 0,
+        withdrawn: false,
+      },
+    ],
+  };
+
+  const roomB: WarModeBattleRoom = {
+    id: 'war-room-B',
+    zoneId: 1,
+    createdAt: 2000,
+    status: 'active',
+    attackerLeaderId: 'pB1',
+    defenderLeaderId: 'pB2',
+    defenderAnchorX: 30000,
+    defenderAnchorY: 30000,
+    attackerAnchorX: 37000,
+    attackerAnchorY: 30000,
+    arenaBounds: { minX: 28000, maxX: 39000, minY: 28000, maxY: 32000, centerX: 33500, centerY: 30000 },
+    participants: [
+      {
+        playerId: 'pB1',
+        username: 'Beta1',
+        baseId: 'base-B1',
+        side: 'attackers',
+        isLeader: true,
+        joinedAt: 2000,
+        savedHomeX: 4000,
+        savedHomeY: 4000,
+        battleBaseX: 37000,
+        battleBaseY: 30000,
+        luminousPowerUntil: 6000,
+        withdrawn: false,
+      },
+      {
+        playerId: 'pB2',
+        username: 'Beta2',
+        baseId: 'base-B2',
+        side: 'defenders',
+        isLeader: true,
+        joinedAt: 2000,
+        savedHomeX: 30000,
+        savedHomeY: 30000,
+        battleBaseX: 30000,
+        battleBaseY: 30000,
+        luminousPowerUntil: 0,
+        withdrawn: false,
+      },
+    ],
+  };
+
+  const allBases = [
+    { id: 'base-A1', ownerId: 'pA1' },
+    { id: 'base-A2', ownerId: 'pA2' },
+    { id: 'base-B1', ownerId: 'pB1' },
+    { id: 'base-B2', ownerId: 'pB2' },
+    { id: 'base-map-1', ownerId: 'pMap1' },
+    { id: 'base-map-free', ownerId: null },
+  ];
+
+  const allShips = [
+    { id: 'ship-A1', ownerId: 'pA1', baseId: 'base-A1' },
+    { id: 'ship-A2', ownerId: 'pA2', baseId: 'base-A2' },
+    { id: 'ship-B1', ownerId: 'pB1', baseId: 'base-B1' },
+    { id: 'ship-map-1', ownerId: 'pMap1', baseId: 'base-map-1' },
+    { id: 'ship-titanus', ownerId: 'faction-titanus', baseId: 'titanus', isTitanus: true },
+    { id: 'ship-pirate', ownerId: 'faction-pirate', baseId: 'pirate', isPirate: true },
+    { id: 'ship-bless', ownerId: 'faction-bless', baseId: 'bless', isBlessCarrier: true },
+    { id: 'ship-bless2', ownerId: 'faction-bless2', baseId: 'bless2', isBless2Carrier: true },
+  ];
+
+  const allFx = [
+    { id: 'fx-A', battleRoomId: 'war-room-A', targetBaseId: 'base-A2', fromX: 16000, fromY: 10000 },
+    { id: 'fx-B', battleRoomId: 'war-room-B', targetBaseId: 'base-B2', fromX: 36000, fromY: 30000 },
+    { id: 'fx-map-overlap-coords', battleRoomId: null, fromX: 16000, fromY: 10000 }, // even if coords overlap Room A, battleRoomId=null keeps it strictly in Open Map!
+  ];
+
+  // 1. Participant in Battle Room A ONLY loads Room A bases, ships, and FX
+  const channelA = resolveWarModeClientChannel({
+    warModeConfig: { enabled: true },
+    playerId: 'pA1',
+    zoneId: 1,
+    activeBattleRooms: [roomA, roomB],
+  });
+  assert.equal(channelA.mode, 'battle_room');
+  assert.equal(channelA.channelId, 'battle:war-room-A');
+  const viewA = filterWorldEntitiesForWarModeChannel({
+    channel: channelA,
+    bases: allBases,
+    ships: allShips,
+    recentCombatFX: allFx,
+  });
+  assert.deepEqual(
+    viewA.bases.map((b) => b.id),
+    ['base-A1', 'base-A2']
+  );
+  assert.deepEqual(
+    viewA.ships.map((s) => s.id),
+    ['ship-A1', 'ship-A2']
+  );
+  assert.deepEqual(
+    viewA.recentCombatFX.map((fx) => fx.id),
+    ['fx-A']
+  );
+
+  // 2. Participant in Battle Room B ONLY loads Room B bases, ships, and FX
+  const channelB = resolveWarModeClientChannel({
+    warModeConfig: { enabled: true },
+    playerId: 'pB2',
+    zoneId: 1,
+    activeBattleRooms: [roomA, roomB],
+  });
+  assert.equal(channelB.mode, 'battle_room');
+  assert.equal(channelB.channelId, 'battle:war-room-B');
+  const viewB = filterWorldEntitiesForWarModeChannel({
+    channel: channelB,
+    bases: allBases,
+    ships: allShips,
+    recentCombatFX: allFx,
+  });
+  assert.deepEqual(
+    viewB.bases.map((b) => b.id),
+    ['base-B1', 'base-B2']
+  );
+  assert.deepEqual(
+    viewB.ships.map((s) => s.id),
+    ['ship-B1']
+  );
+  assert.deepEqual(
+    viewB.recentCombatFX.map((fx) => fx.id),
+    ['fx-B']
+  );
+
+  // 3. Open Map player (not in any battle) does NOT load any Battle Room A or B bases, ships, or FX
+  const channelMap = resolveWarModeClientChannel({
+    warModeConfig: { enabled: true },
+    playerId: 'pMap1',
+    zoneId: 1,
+    activeBattleRooms: [roomA, roomB],
+  });
+  assert.equal(channelMap.mode, 'open_map');
+  assert.equal(channelMap.channelId, 'map:z1');
+  const viewMap = filterWorldEntitiesForWarModeChannel({
+    channel: channelMap,
+    bases: allBases,
+    ships: allShips,
+    recentCombatFX: allFx,
+  });
+  assert.deepEqual(
+    viewMap.bases.map((b) => b.id),
+    ['base-map-1', 'base-map-free']
+  );
+  assert.deepEqual(
+    viewMap.ships.map((s) => s.id),
+    ['ship-map-1', 'ship-titanus', 'ship-pirate', 'ship-bless', 'ship-bless2']
+  );
+  assert.deepEqual(
+    viewMap.recentCombatFX.map((fx) => fx.id),
+    ['fx-map-overlap-coords']
+  );
+
+  // 4. Interaction checks enforce strict channel isolation
+  assert.equal(
+    canEntitiesInteractInWarModeChannels({
+      warModeConfig: { enabled: true },
+      entityARoomId: 'war-room-A',
+      entityBRoomId: 'war-room-A',
+    }),
+    true
+  );
+  assert.equal(
+    canEntitiesInteractInWarModeChannels({
+      warModeConfig: { enabled: true },
+      entityARoomId: 'war-room-A',
+      entityBRoomId: 'war-room-B',
+    }),
+    false
+  );
+  assert.equal(
+    canEntitiesInteractInWarModeChannels({
+      warModeConfig: { enabled: true },
+      entityARoomId: 'war-room-A',
+      entityBRoomId: null,
+    }),
+    false
+  );
+  assert.equal(
+    canEntitiesInteractInWarModeChannels({
+      warModeConfig: { enabled: true },
+      entityARoomId: null,
+      entityBRoomId: null,
+    }),
+    true
+  );
+
+  // 5. Standard mode (War Mode disabled) leaves everything completely unfiltered
+  const channelStd = resolveWarModeClientChannel({
+    warModeConfig: { enabled: false },
+    playerId: 'pA1',
+    zoneId: 1,
+    activeBattleRooms: [roomA, roomB],
+  });
+  assert.equal(channelStd.mode, 'standard');
+  assert.equal(channelStd.channelId, 'standard:z1');
+  const viewStd = filterWorldEntitiesForWarModeChannel({
+    channel: channelStd,
+    bases: allBases,
+    ships: allShips,
+    recentCombatFX: allFx,
+  });
+  assert.equal(viewStd.bases.length, allBases.length);
+  assert.equal(viewStd.ships.length, allShips.length);
+  assert.equal(viewStd.recentCombatFX.length, allFx.length);
+});
 
 
 
