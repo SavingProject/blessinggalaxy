@@ -407,12 +407,10 @@ import {
   generateOptimizedNginxHttpsConfig,
   pruneStaleMapEntriesByActiveIds,
   computeStaggeredAttackCooldownTimestamp,
-  processArregloDisparosFluidCombatBatch,
   ANTI_ATOMIC_SHIELD_MAX_USES,
   calculateAntiAtomicShieldReducedDamage,
   canPlayerPurchaseAntiAtomicShield,
   shouldAutoActivateAntiAtomicShieldOnAtomicPlasmaFire,
-  coalesceAndDeduplicateCombatFXBatch,
   getCombatCommunicationAuditReport,
   isRealtimeCombatWebSocketAction,
   AdminPerformanceDiagnosticMetrics,
@@ -478,6 +476,8 @@ import {
   canEntitiesInteractInWarModeChannels,
   doesCombatFxBelongToWarModeChannel,
   filterWorldEntitiesForWarModeChannel,
+  selectOptimizedCombatFxBatch,
+  computeEffectiveCombatDiskFlushDelayMs,
 } from './src/game/rules';
 import {
   ActiveBaseSuperWeaponInstance,
@@ -526,10 +526,12 @@ import {
   restoreAllPlayersFromIndividualFiles,
   sanitizeWorldForClientBroadcast,
   saveAllPlayersIndividualDataFiles,
+  saveAllPlayersIndividualDataFilesAsync,
   savePlayerIndividualDataFile,
   sealPlayerAccountResources,
   sendWblessFromCommonPoolToPlayer,
   serializeAndEncryptWorldState,
+  serializeAndEncryptWorldStateWithPlain,
   signAndExecuteInGameWalletTransaction,
   updateInGameWalletBalanceEntry,
   verifyAndConfirmBlessingTransactionOnChain,
@@ -1818,11 +1820,14 @@ async function flushWorldToDiskAsync(targetWorld: GalaxyWorldState): Promise<voi
       await fs.promises.mkdir(DATA_DIR, { recursive: true });
     }
     targetWorld.lastSavedAt = Date.now();
-    saveAllPlayersIndividualDataFiles(targetWorld, DATA_DIR);
-    // Nunca serializar recentCombatFX volátil a disco: reduce drásticamente el tamaño de escritura y elimina pausas en combate
+    // Guardado individual asíncrono y por cambios: no bloquea el event loop ni dispara latencia WS durante batallas
+    await saveAllPlayersIndividualDataFilesAsync(targetWorld, DATA_DIR);
+    // Nunca serializar recentCombatFX volátil a disco y evitar doble JSON.stringify del mundo completo
     const snapshotForDisk = { ...targetWorld, recentCombatFX: [] };
-    const encryptedEnvelope = serializeAndEncryptWorldState(snapshotForDisk, DATA_DIR);
-    const plainMirror = JSON.stringify(snapshotForDisk);
+    const { plainJson: plainMirror, encryptedEnvelope } = serializeAndEncryptWorldStateWithPlain(
+      snapshotForDisk,
+      DATA_DIR
+    );
     await fs.promises.writeFile(STATE_FILE, encryptedEnvelope, 'utf-8');
     await fs.promises.writeFile(BACKUP_STATE_FILE, encryptedEnvelope, 'utf-8');
     await fs.promises.writeFile(MIRROR_STATE_FILE, plainMirror, 'utf-8');
@@ -1847,18 +1852,21 @@ function saveWorldToDisk(targetWorld: GalaxyWorldState): void {
   worldDirty = true;
   targetWorld.lastSavedAt = Date.now();
   if (pendingAsyncFlushTimer) return;
-  const httpsTuning = computeHttpsNginxRuntimeTuning(targetWorld.httpsConfig);
   const inActiveCombat =
     Array.isArray(targetWorld.recentCombatFX) && targetWorld.recentCombatFX.length > 0;
-  const flushDelayMs = httpsTuning.active
-    ? httpsTuning.diskFlushDelayMs
-    : inActiveCombat
-    ? 3200
-    : targetWorld.websocket2Enabled ||
-      targetWorld.websocket3Enabled ||
-      targetWorld.arregloDisparosEnabled
-    ? 1800
-    : 1200;
+  const hasActiveBattleRooms =
+    Array.isArray(targetWorld.activeBattleRooms) &&
+    targetWorld.activeBattleRooms.some((r) => r.status !== 'concluded');
+  const { flushDelayMs } = computeEffectiveCombatDiskFlushDelayMs({
+    httpsConfig: targetWorld.httpsConfig,
+    inActiveCombat,
+    hasActiveBattleRooms,
+    realtimeOptimizationActive: Boolean(
+      targetWorld.websocket2Enabled ||
+        targetWorld.websocket3Enabled ||
+        targetWorld.arregloDisparosEnabled
+    ),
+  });
   pendingAsyncFlushTimer = setTimeout(() => {
     pendingAsyncFlushTimer = null;
     void flushWorldToDiskAsync(targetWorld);
@@ -2517,9 +2525,7 @@ let combatFxSequenceCounter = 0;
 function pushCombatFX(fx: Omit<CombatEventFX, 'id' | 'timestamp'>): void {
   const fxNow = Date.now();
   const isRafagasActive = Boolean(
-    world.rafagasDisparos?.enabled ||
-      world.rafagasDisparos?.visibleAtAnyDistance ||
-      world.httpsConfig?.enabled
+    world.rafagasDisparos?.enabled || world.rafagasDisparos?.visibleAtAnyDistance
   );
   world.recentCombatFX.push({
     ...fx,
@@ -2530,12 +2536,12 @@ function pushCombatFX(fx: Omit<CombatEventFX, 'id' | 'timestamp'>): void {
     timestamp: fxNow,
   });
   const maxBuffer = isRafagasActive
-    ? 1800
+    ? 1200
     : world.arregloDisparosEnabled || world.websocket3Enabled
-    ? 640
+    ? 480
     : world.websocket2Enabled
-    ? 320
-    : 180;
+    ? 260
+    : 200;
   if (world.recentCombatFX.length > maxBuffer) {
     world.recentCombatFX.splice(0, world.recentCombatFX.length - maxBuffer);
   }
@@ -9977,7 +9983,8 @@ async function startServer() {
       clientNoContextTakeover: true,
       serverNoContextTakeover: true,
       concurrencyLimit: 10,
-      threshold: 1024,
+      // Solo comprimir frames grandes (>= 4KB); los deltas rápidos de combate vuelan sin latencia zlib sobre TCP_NODELAY
+      threshold: 4096,
     },
     maxPayload: 15 * 1024 * 1024,
   });
@@ -10247,6 +10254,87 @@ async function startServer() {
   const lastBroadcastBless2SigByZone = new Map<number, string>();
   const lastBroadcastMarketSigByZone = new Map<number, string>();
   const lastBroadcastRenderFpsByZone = new Map<number, number>();
+  const lastBroadcastWarModeSigByZone = new Map<number, string>();
+  const lastBroadcastBattleRoomsSigByZone = new Map<number, string>();
+  const lastBroadcastWaitlistSigByZone = new Map<number, string>();
+
+  // Deduplicación independiente por Sala de Batalla en Modo Guerra (`battle:<roomId>`):
+  // respeta `wsShipDeltaOnlyEnabled`, evita duplicar bases/naves en cada tick de 15Hz y reduce ~80% el payload en batalla.
+  const lastBroadcastRoomBaseIdsKeyByRoomId = new Map<string, string>();
+  const lastBroadcastRoomShipCountByRoomId = new Map<string, number>();
+  const lastBroadcastRoomBaseSigByRoomId = new Map<string, Map<string, string>>();
+  const lastBroadcastRoomShipSnapByRoomId = new Map<
+    string,
+    Map<string, CompactShipBroadcastSnapshot>
+  >();
+  const lastBroadcastRoomShipFullSigByRoomId = new Map<string, Map<string, string>>();
+  const lastBroadcastRoomPlayerSigByRoomId = new Map<string, Map<string, string>>();
+  const lastBroadcastRoomMetaSigByRoomId = new Map<string, string>();
+  const lastBroadcastRoomMessagesSigByRoomId = new Map<string, string>();
+
+  function getWarModeConfigBroadcastSignature(cfg: GalaxyWorldState['warModeConfig']): string {
+    const n = normalizeAdminWarModeConfig(cfg);
+    return `${n.enabled ? 1 : 0}|${n.attackerSpawnDistanceU}|${n.allySpawnDistanceU}|${n.arenaNavigationMarginU}|${n.outsideBattleShipPerimeterRadiusU}|${n.homeBaseZoomRadiusU}|${n.battleAtomicPlasmaMaxRadiusU}|${n.maxPlayersPerSide}|${n.outsideBattleMaxZoom}|${n.titanusActiveMaxZoom}|${n.leaderWithdrawCostBlocks}|${n.allyWithdrawCostBlocks}|${n.updatedAt}`;
+  }
+
+  function getBattleRoomsBroadcastSignature(rooms: GalaxyWorldState['activeBattleRooms']): string {
+    if (!Array.isArray(rooms) || rooms.length === 0) return '0';
+    return rooms
+      .map((r) => {
+        const partsSig = (r.participants || [])
+          .map(
+            (p) =>
+              `${p.playerId}:${p.side}:${p.baseId || ''}:${p.withdrawn ? 1 : 0}:${p.luminousPowerUntil || 0}`
+          )
+          .join(',');
+        const wReq = r.pendingWithdrawRequest
+          ? `${r.pendingWithdrawRequest.requesterId}:${r.pendingWithdrawRequest.targetApproverId}:${r.pendingWithdrawRequest.requestedAt}:${r.pendingWithdrawRequest.costBlocks}`
+          : '';
+        const concl = r.conclusionState
+          ? `${r.conclusionState.winningSide}:${r.conclusionState.startedAt}:${r.conclusionState.concludesAt}:${r.conclusionState.destroyedBaseId || ''}`
+          : '';
+        const blocksSig = r.blocksEarnedByPlayerId
+          ? Object.entries(r.blocksEarnedByPlayerId)
+              .map(([k, v]) => `${k}=${v}`)
+              .join(',')
+          : '';
+        return `${r.id}:${r.status || 'active'}:${r.zoneId}:${partsSig}:${wReq}:${concl}:${blocksSig}`;
+      })
+      .join('|');
+  }
+
+  function getWaitlistBroadcastSignature(queue: GalaxyWorldState['baseWaitlistQueue']): string {
+    if (!Array.isArray(queue) || queue.length === 0) return '0';
+    return `${queue.length}:${queue.map((q) => `${q.id}:${q.playerId}:${q.status}:${q.assignedBaseId || ''}:${q.expiresAt || 0}`).join(',')}`;
+  }
+
+  function pruneInactiveBattleRoomBroadcastCaches(): number {
+    const activeIds = new Set(
+      (world.activeBattleRooms || [])
+        .filter((r) => r.status !== 'concluded')
+        .map((r) => r.id)
+    );
+    let freed = 0;
+    const maps: Array<Map<string, unknown>> = [
+      lastBroadcastRoomBaseIdsKeyByRoomId,
+      lastBroadcastRoomShipCountByRoomId,
+      lastBroadcastRoomBaseSigByRoomId,
+      lastBroadcastRoomShipSnapByRoomId,
+      lastBroadcastRoomShipFullSigByRoomId,
+      lastBroadcastRoomPlayerSigByRoomId,
+      lastBroadcastRoomMetaSigByRoomId,
+      lastBroadcastRoomMessagesSigByRoomId,
+    ];
+    for (const m of maps) {
+      for (const key of m.keys()) {
+        if (!activeIds.has(key)) {
+          m.delete(key);
+          freed++;
+        }
+      }
+    }
+    return freed;
+  }
 
   function getMarketBroadcastSignature(
     orders: GalaxyMarketOrder[] | undefined,
@@ -10382,8 +10470,7 @@ async function startServer() {
       !world.arregloDisparosEnabled &&
       !world.websocket3Enabled &&
       !world.rafagasDisparos?.enabled &&
-      !world.rafagasDisparos?.visibleAtAnyDistance &&
-      !world.httpsConfig?.enabled
+      !world.rafagasDisparos?.visibleAtAnyDistance
     ) {
       broadcastedCombatFxIds.clear();
       for (let i = 0; i < world.recentCombatFX.length; i++) {
@@ -10395,6 +10482,17 @@ async function startServer() {
     lastBroadcastChatSigByZone.clear();
     lastBroadcastMarketSigByZone.clear();
     lastBroadcastRenderFpsByZone.clear();
+    lastBroadcastWarModeSigByZone.clear();
+    lastBroadcastBattleRoomsSigByZone.clear();
+    lastBroadcastWaitlistSigByZone.clear();
+    lastBroadcastRoomBaseIdsKeyByRoomId.clear();
+    lastBroadcastRoomShipCountByRoomId.clear();
+    lastBroadcastRoomBaseSigByRoomId.clear();
+    lastBroadcastRoomShipSnapByRoomId.clear();
+    lastBroadcastRoomShipFullSigByRoomId.clear();
+    lastBroadcastRoomPlayerSigByRoomId.clear();
+    lastBroadcastRoomMetaSigByRoomId.clear();
+    lastBroadcastRoomMessagesSigByRoomId.clear();
   }
 
   function buildDeltaObject(zoneId = 1, commitDeduplication = false, forceImmediateMeta = false) {
@@ -10582,11 +10680,9 @@ async function startServer() {
         }
       }
       const isFullDeliveryFx = Boolean(
-        world.rafagasDisparos?.enabled ||
-          world.rafagasDisparos?.visibleAtAnyDistance ||
-          world.httpsConfig?.enabled
+        world.rafagasDisparos?.enabled || world.rafagasDisparos?.visibleAtAnyDistance
       );
-      const maxTrackedBroadcastFxIds = isFullDeliveryFx ? 3200 : 1200;
+      const maxTrackedBroadcastFxIds = isFullDeliveryFx ? 2400 : 1200;
       if (broadcastedCombatFxIds.size > maxTrackedBroadcastFxIds) {
         const activeFxIds = new Set(world.recentCombatFX.map((fx) => fx.id));
         for (const id of broadcastedCombatFxIds) {
@@ -10594,32 +10690,14 @@ async function startServer() {
         }
       }
     }
-    if (
-      world.rafagasDisparos?.enabled ||
-      world.rafagasDisparos?.visibleAtAnyDistance ||
-      world.httpsConfig?.enabled
-    ) {
-      // Con Ráfagas disparos, Disparos visibles a cualquier distancia o Configuración HTTPS activo, entregamos TODOS los disparos reales de naves y defensas
-      // sin descartarlos por agrupación espacial ni recortes agresivos de lote.
-      if (deltaCombatFX.length > 1200) {
-        deltaCombatFX = deltaCombatFX.slice(deltaCombatFX.length - 1200);
-      }
-    } else if (
-      (world.arregloDisparosEnabled || world.websocket3Enabled) &&
-      deltaCombatFX.length > 0
-    ) {
-      deltaCombatFX = processArregloDisparosFluidCombatBatch(deltaCombatFX, {
-        nowMs,
-        maxAgeMs: 1400,
-        maxBatchSize: 360,
-      });
-    } else if (world.websocket2Enabled && deltaCombatFX.length > 1) {
-      deltaCombatFX = coalesceAndDeduplicateCombatFXBatch(deltaCombatFX, {
-        maxShotsPerTick: 96,
-        cellSize: 120,
-        nowMs,
-      });
-    }
+    deltaCombatFX = selectOptimizedCombatFxBatch(deltaCombatFX, {
+      nowMs,
+      rafagasEnabled: Boolean(world.rafagasDisparos?.enabled),
+      visibleAtAnyDistance: Boolean(world.rafagasDisparos?.visibleAtAnyDistance),
+      arregloDisparosEnabled: Boolean(world.arregloDisparosEnabled),
+      websocket3Enabled: Boolean(world.websocket3Enabled),
+      websocket2Enabled: Boolean(world.websocket2Enabled),
+    });
 
     // Evaluar canales de interfaz secundarios cada 30 ticks (~1 Hz) o inmediatamente tras acciones de jugador
     // para evitar inundar HTTPS/Nginx con 300 registros de historial en medio de combates intensos
@@ -10694,6 +10772,25 @@ async function startServer() {
     const includeZoneMeta = !commitDeduplication || forceImmediateMeta || world.tickCount % 30 === 0;
     const includeUniversalRankings = !commitDeduplication || world.tickCount % 60 === 0;
 
+    const curWarModeSig = getWarModeConfigBroadcastSignature(world.warModeConfig);
+    const includeWarModeConfig =
+      !commitDeduplication || forceImmediateMeta || lastBroadcastWarModeSigByZone.get(z) !== curWarModeSig;
+    if (commitDeduplication) lastBroadcastWarModeSigByZone.set(z, curWarModeSig);
+
+    const curBattleRoomsSig = getBattleRoomsBroadcastSignature(zoneActiveBattleRooms);
+    const includeBattleRooms =
+      !commitDeduplication ||
+      forceImmediateMeta ||
+      lastBroadcastBattleRoomsSigByZone.get(z) !== curBattleRoomsSig;
+    if (commitDeduplication) lastBroadcastBattleRoomsSigByZone.set(z, curBattleRoomsSig);
+
+    const curWaitlistSig = getWaitlistBroadcastSignature(world.baseWaitlistQueue);
+    const includeWaitlist =
+      !commitDeduplication ||
+      forceImmediateMeta ||
+      (includeZoneMeta && lastBroadcastWaitlistSigByZone.get(z) !== curWaitlistSig);
+    if (commitDeduplication && includeWaitlist) lastBroadcastWaitlistSigByZone.set(z, curWaitlistSig);
+
     return {
       version: world.version,
       lastSavedAt: world.lastSavedAt,
@@ -10703,8 +10800,10 @@ async function startServer() {
       ...(includeRenderFps ? { renderFps: curRenderFps } : {}),
       crystalYieldMultiplier: world.crystalYieldMultiplier,
       combatSpeedMultiplier: world.combatSpeedMultiplier,
-      warModeConfig: normalizeAdminWarModeConfig(world.warModeConfig),
-      activeBattleRooms: zoneActiveBattleRooms,
+      ...(includeWarModeConfig
+        ? { warModeConfig: normalizeAdminWarModeConfig(world.warModeConfig) }
+        : {}),
+      ...(includeBattleRooms ? { activeBattleRooms: zoneActiveBattleRooms } : {}),
       players: activePlayers,
       ...(openMapBaseMembershipChanged ? { bases: zoneBases } : {}),
       ...(openMapChannel.mode === 'open_map' && (openMapBaseMembershipChanged || world.tickCount % 30 === 0)
@@ -10789,7 +10888,7 @@ async function startServer() {
       ...(includeUniversalRankings
         ? { universalRankings: getCachedUniversalRankings(nowMs, false) }
         : {}),
-      baseWaitlistQueue: world.baseWaitlistQueue || [],
+      ...(includeWaitlist ? { baseWaitlistQueue: world.baseWaitlistQueue || [] } : {}),
     };
   }
 
@@ -10873,9 +10972,8 @@ async function startServer() {
         : zoneActiveBattleRooms,
       players: activePlayers,
       bases: channelEntities.bases,
-      changedBases: channelEntities.bases,
       ships: channelEntities.ships,
-      recentCombatFX: filteredFx.length > 360 ? filteredFx.slice(filteredFx.length - 360) : filteredFx,
+      recentCombatFX: filteredFx.length > 280 ? filteredFx.slice(filteredFx.length - 280) : filteredFx,
       titanusState: isBattleChannel
         ? { ...zTitanusRaw, phase: 'cooldown' as const, activeShipId: null, superRays: [] }
         : zTitanusRaw,
@@ -10935,13 +11033,11 @@ async function startServer() {
       }
     }
     const maxFxRetentionMs =
-      world.rafagasDisparos?.enabled ||
-      world.rafagasDisparos?.visibleAtAnyDistance ||
-      world.httpsConfig?.enabled
+      world.rafagasDisparos?.enabled || world.rafagasDisparos?.visibleAtAnyDistance
         ? 1800
         : world.arregloDisparosEnabled || world.websocket3Enabled
         ? 1200
-        : 2600;
+        : 2200;
     world.recentCombatFX = world.recentCombatFX.filter((fx) => now - fx.timestamp <= maxFxRetentionMs);
 
     const hasActiveWsClients = clients.size > 0;
@@ -10950,8 +11046,9 @@ async function startServer() {
       return;
     }
 
-    // Recolectar únicamente las zonas y canales de Sala de Batalla con clientes conectados para evitar serialización innecesaria
-    const activeZones = new Set<number>();
+    // Recolectar separadamente zonas con clientes en mapa abierto y Salas de Batalla con clientes conectados
+    // para evitar construir payloads de mapa abierto si todos los jugadores de esa zona están en batalla
+    const openMapActiveZones = new Set<number>();
     const activeBattleRoomIdsWithClients = new Set<string>();
     const warModeEnabledNow = Boolean(world.warModeConfig?.enabled);
     for (const [ws, info] of clients.entries()) {
@@ -10960,10 +11057,14 @@ async function startServer() {
         info.zoneId = resolvedZ;
         clients.set(ws, info);
       }
-      activeZones.add(resolvedZ);
-      if (warModeEnabledNow && info.playerId) {
-        const room = findPlayerActiveWarModeBattleRoom(info.playerId, world.activeBattleRooms);
-        if (room) activeBattleRoomIdsWithClients.add(room.id);
+      const room =
+        warModeEnabledNow && info.playerId
+          ? findPlayerActiveWarModeBattleRoom(info.playerId, world.activeBattleRooms)
+          : null;
+      if (room) {
+        activeBattleRoomIdsWithClients.add(room.id);
+      } else {
+        openMapActiveZones.add(resolvedZ);
       }
     }
     for (const [res, info] of sseClients.entries()) {
@@ -10972,10 +11073,14 @@ async function startServer() {
         info.zoneId = resolvedZ;
         sseClients.set(res, info);
       }
-      activeZones.add(resolvedZ);
-      if (warModeEnabledNow && info.playerId) {
-        const room = findPlayerActiveWarModeBattleRoom(info.playerId, world.activeBattleRooms);
-        if (room) activeBattleRoomIdsWithClients.add(room.id);
+      const room =
+        warModeEnabledNow && info.playerId
+          ? findPlayerActiveWarModeBattleRoom(info.playerId, world.activeBattleRooms)
+          : null;
+      if (room) {
+        activeBattleRoomIdsWithClients.add(room.id);
+      } else {
+        openMapActiveZones.add(resolvedZ);
       }
     }
 
@@ -10986,6 +11091,7 @@ async function startServer() {
     const isPeriodicFull =
       !immediateActionSync &&
       world.recentCombatFX.length === 0 &&
+      activeBattleRoomIdsWithClients.size === 0 &&
       world.tickCount > 0 &&
       world.tickCount % fullSyncInterval === 0;
     if (isPeriodicFull) {
@@ -11019,8 +11125,7 @@ async function startServer() {
       return cached;
     };
 
-    const deltaObjectByZone = new Map<number, ReturnType<typeof buildDeltaObject>>();
-    for (const z of activeZones) {
+    for (const z of openMapActiveZones) {
       if (isPeriodicFull) {
         const fullStr = JSON.stringify({
           type: 'world:tick',
@@ -11032,7 +11137,6 @@ async function startServer() {
         payloadBytesByZone.set(z, 0);
       } else {
         const deltaObj = buildDeltaObject(z, true, includeSlowMeta);
-        deltaObjectByZone.set(z, deltaObj);
         const deltaStr = JSON.stringify({
           type: 'world:delta',
           serverTime: now,
@@ -11044,9 +11148,11 @@ async function startServer() {
       }
     }
 
-    // Canales independientes por cada Sala de Batalla activa en Modo Guerra (`battle:<roomId>`):
-    // cada sala serializa y entrega EXCLUSIVAMENTE las bases, naves y disparos de esa sala (cero fugas
-    // desde el mapa abierto o desde otras batallas simultáneas).
+    // Canales independientes y ultraligeros por cada Sala de Batalla activa en Modo Guerra (`battle:<roomId>`):
+    // - Cero duplicación de bases/naves
+    // - Respeta `wsShipDeltaOnlyEnabled` (`buildSmartShipDeltaPatch`), `websocket2Enabled`, `websocket3Enabled`,
+    //   `arregloDisparosEnabled`, `rafagasDisparos` y `httpsConfig`
+    // - Serializa exclusivamente cambios reales dentro de la sala
     const battleRoomPayloadByRoomId = new Map<string, { payload: string; bytes: number }>();
     if (
       warModeEnabledNow &&
@@ -11054,6 +11160,10 @@ async function startServer() {
       Array.isArray(world.activeBattleRooms) &&
       world.activeBattleRooms.length > 0
     ) {
+      const useShipDeltaOnly = Boolean(world.wsShipDeltaOnlyEnabled);
+      const checkRoomSlowChannels = includeSlowMeta || world.tickCount % 30 === 0;
+      const curWarModeSigGlobal = getWarModeConfigBroadcastSignature(world.warModeConfig);
+
       for (const room of world.activeBattleRooms) {
         if (room.status === 'concluded' || !activeBattleRoomIdsWithClients.has(room.id)) {
           continue;
@@ -11073,79 +11183,220 @@ async function startServer() {
           });
           continue;
         }
-        const baseDelta = deltaObjectByZone.get(roomZoneId);
-        if (!baseDelta) continue;
+
         const roomChannel = resolveWarModeClientChannel({
           warModeConfig: world.warModeConfig,
           playerId: firstActivePart.playerId,
           zoneId: roomZoneId,
           activeBattleRooms: [room],
         });
-        const roomZoneFxRaw = (world.recentCombatFX || []).filter((fx) =>
-          doesCombatFxBelongToWarModeChannel({ fx, channel: roomChannel })
-        );
-        let roomFx: CombatEventFX[] = [];
-        for (let i = 0; i < roomZoneFxRaw.length; i++) {
-          const fx = roomZoneFxRaw[i];
-          if (!broadcastedCombatFxIds.has(fx.id)) {
-            broadcastedCombatFxIds.add(fx.id);
-            roomFx.push(fx);
-          }
+
+        // 1) Efectos de combate exclusivos de esta Sala de Batalla (deduplicados + respetando ajustes de Admin)
+        const rawRoomFx: CombatEventFX[] = [];
+        const allFx = world.recentCombatFX || [];
+        for (let i = 0; i < allFx.length; i++) {
+          const fx = allFx[i];
+          if (broadcastedCombatFxIds.has(fx.id)) continue;
+          if (!doesCombatFxBelongToWarModeChannel({ fx, channel: roomChannel })) continue;
+          broadcastedCombatFxIds.add(fx.id);
+          rawRoomFx.push(fx);
         }
-        if (
-          world.rafagasDisparos?.enabled ||
-          world.rafagasDisparos?.visibleAtAnyDistance ||
-          world.httpsConfig?.enabled
-        ) {
-          if (roomFx.length > 1200) roomFx = roomFx.slice(roomFx.length - 1200);
-        } else if (
-          (world.arregloDisparosEnabled || world.websocket3Enabled) &&
-          roomFx.length > 0
-        ) {
-          roomFx = processArregloDisparosFluidCombatBatch(roomFx, {
-            nowMs: now,
-            maxAgeMs: 1400,
-            maxBatchSize: 360,
-          });
-        } else if (world.websocket2Enabled && roomFx.length > 1) {
-          roomFx = coalesceAndDeduplicateCombatFXBatch(roomFx, {
-            maxShotsPerTick: 96,
-            cellSize: 120,
-            nowMs: now,
-          });
-        }
+        const roomFx = selectOptimizedCombatFxBatch(rawRoomFx, {
+          nowMs: now,
+          rafagasEnabled: Boolean(world.rafagasDisparos?.enabled),
+          visibleAtAnyDistance: Boolean(world.rafagasDisparos?.visibleAtAnyDistance),
+          arregloDisparosEnabled: Boolean(world.arregloDisparosEnabled),
+          websocket3Enabled: Boolean(world.websocket3Enabled),
+          websocket2Enabled: Boolean(world.websocket2Enabled),
+        });
+
+        // 2) Bases y naves exclusivas de esta Sala de Batalla
         const roomEntities = filterWorldEntitiesForWarModeChannel({
           channel: roomChannel,
           bases: world.bases,
           ships: world.ships.filter((s) => s.energy > 0),
           recentCombatFX: roomFx,
         });
-        const zTitanusRaw = getZoneTitanusState(roomZoneId);
-        const zBlessRaw = getZoneBlessState(roomZoneId);
-        const zBless2Raw = getZoneBless2State(roomZoneId);
-        const roomDelta = {
-          ...baseDelta,
+
+        // 3) Deduplicación de bases por sala (sin enviar jamás bases + changedBases duplicados)
+        let roomBaseSigMap = lastBroadcastRoomBaseSigByRoomId.get(room.id);
+        if (!roomBaseSigMap) {
+          roomBaseSigMap = new Map<string, string>();
+          lastBroadcastRoomBaseSigByRoomId.set(room.id, roomBaseSigMap);
+        }
+        const roomBaseIdsKey = roomEntities.bases.map((b) => b.id).join(',');
+        const prevRoomBaseIdsKey = lastBroadcastRoomBaseIdsKeyByRoomId.get(room.id);
+        const roomBaseMembershipChanged =
+          prevRoomBaseIdsKey !== undefined && prevRoomBaseIdsKey !== roomBaseIdsKey;
+        lastBroadcastRoomBaseIdsKeyByRoomId.set(room.id, roomBaseIdsKey);
+
+        const roomChangedBases: StarBaseInstance[] = [];
+        for (let i = 0; i < roomEntities.bases.length; i++) {
+          const b = roomEntities.bases[i];
+          const bSig = getBaseBroadcastSignature(b);
+          if (roomBaseMembershipChanged || roomBaseSigMap.get(b.id) !== bSig) {
+            roomBaseSigMap.set(b.id, bSig);
+            roomChangedBases.push(b);
+          }
+        }
+
+        // 4) Deduplicación de naves por sala respetando `wsShipDeltaOnlyEnabled` (`buildSmartShipDeltaPatch`)
+        const roomChangedShips: Array<Partial<ShipInstance> & { id: string }> = [];
+        if (useShipDeltaOnly) {
+          let roomShipSnapMap = lastBroadcastRoomShipSnapByRoomId.get(room.id);
+          if (!roomShipSnapMap) {
+            roomShipSnapMap = new Map<string, CompactShipBroadcastSnapshot>();
+            lastBroadcastRoomShipSnapByRoomId.set(room.id, roomShipSnapMap);
+          }
+          for (let i = 0; i < roomEntities.ships.length; i++) {
+            const s = roomEntities.ships[i];
+            const prevSnap = roomShipSnapMap.get(s.id);
+            const { patch, nextSnapshot } = buildSmartShipDeltaPatch(s, prevSnap);
+            roomShipSnapMap.set(s.id, nextSnapshot);
+            if (patch) {
+              roomChangedShips.push(patch);
+            }
+          }
+        } else {
+          let roomShipFullSigMap = lastBroadcastRoomShipFullSigByRoomId.get(room.id);
+          if (!roomShipFullSigMap) {
+            roomShipFullSigMap = new Map<string, string>();
+            lastBroadcastRoomShipFullSigByRoomId.set(room.id, roomShipFullSigMap);
+          }
+          for (let i = 0; i < roomEntities.ships.length; i++) {
+            const s = roomEntities.ships[i];
+            const sig = getShipBroadcastSignature(s);
+            if (includeSlowMeta || roomShipFullSigMap.get(s.id) !== sig) {
+              roomShipFullSigMap.set(s.id, sig);
+              roomChangedShips.push(s);
+            }
+          }
+        }
+
+        const curRoomShipCount = roomEntities.ships.length;
+        const prevRoomShipCount = lastBroadcastRoomShipCountByRoomId.get(room.id) ?? -1;
+        const includeRoomAliveShipIds =
+          roomBaseMembershipChanged ||
+          curRoomShipCount !== prevRoomShipCount ||
+          world.tickCount % 30 === 0;
+        lastBroadcastRoomShipCountByRoomId.set(room.id, curRoomShipCount);
+
+        // 5) Jugadores participantes deduplicados (solo los de la sala que realmente cambiaron)
+        let roomPlayerSigMap = lastBroadcastRoomPlayerSigByRoomId.get(room.id);
+        if (!roomPlayerSigMap) {
+          roomPlayerSigMap = new Map<string, string>();
+          lastBroadcastRoomPlayerSigByRoomId.set(room.id, roomPlayerSigMap);
+        }
+        const roomChangedPlayers: Record<string, PlayerAccount> = {};
+        const roomParticipantIdSet = new Set<string>();
+        for (let i = 0; i < room.participants.length; i++) {
+          const pid = room.participants[i].playerId;
+          roomParticipantIdSet.add(pid);
+          const p = world.players[pid];
+          if (!p) continue;
+          const pSig = getPlayerBroadcastSignature(p);
+          if (includeSlowMeta || roomPlayerSigMap.get(pid) !== pSig) {
+            roomPlayerSigMap.set(pid, pSig);
+            roomChangedPlayers[pid] = {
+              ...p,
+              zoneId: roomZoneId,
+              passwordHash: '',
+              encryptedWalletBinding: null,
+              encryptedResourceVault: null,
+              securitySeal: null,
+            };
+          }
+        }
+
+        // 6) Metadatos de sala y flags de Admin (solo cuando cambian o en includeSlowMeta)
+        const roomMetaSig = `${curWarModeSigGlobal}|${getBattleRoomsBroadcastSignature([room])}|${normalizeAdminRenderFps(world.renderFps)}|${world.wsShipDeltaOnlyEnabled ? 1 : 0}|${world.websocket2Enabled ? 1 : 0}|${world.websocket3Enabled ? 1 : 0}|${world.arregloDisparosEnabled ? 1 : 0}|${world.performanceMonitorEnabled ? 1 : 0}|${world.render2DModeEnabled ? 1 : 0}|${world.graphicOptimizationEnabled ? 1 : 0}|${world.httpsConfig?.enabled ? 1 : 0}|${world.rafagasDisparos?.enabled ? 1 : 0}|${world.rafagasDisparos?.visibleAtAnyDistance ? 1 : 0}`;
+        const roomMetaChanged =
+          includeSlowMeta || lastBroadcastRoomMetaSigByRoomId.get(room.id) !== roomMetaSig;
+        lastBroadcastRoomMetaSigByRoomId.set(room.id, roomMetaSig);
+
+        const roomDelta: Record<string, unknown> = {
+          version: world.version,
+          lastSavedAt: world.lastSavedAt,
+          tickCount: world.tickCount,
+          activeZoneId: roomZoneId,
           activeChannelId: roomChannel.channelId,
-          activeBattleRooms: [room],
-          bases: roomEntities.bases,
-          changedBases: roomEntities.bases,
-          ships: roomEntities.ships,
-          changedShips: roomEntities.ships,
-          aliveShipIds: roomEntities.ships.map((s) => s.id),
+          crystalYieldMultiplier: world.crystalYieldMultiplier,
+          combatSpeedMultiplier: world.combatSpeedMultiplier,
+          players: roomChangedPlayers,
+          ...(roomBaseMembershipChanged
+            ? {
+                bases: roomEntities.bases,
+                aliveBaseIds: roomEntities.bases.map((b) => b.id),
+              }
+            : {
+                changedBases: roomChangedBases,
+              }),
+          changedShips: roomChangedShips,
+          ...(includeRoomAliveShipIds
+            ? { aliveShipIds: roomEntities.ships.map((s) => s.id) }
+            : {}),
           recentCombatFX: roomEntities.recentCombatFX,
-          titanusState: {
-            ...zTitanusRaw,
-            phase: 'cooldown' as const,
-            activeShipId: null,
-            superRays: [],
-          },
-          ...(baseDelta.blessState ? { blessState: { ...zBlessRaw, couriers: [] } } : {}),
-          ...(baseDelta.bless2State ? { bless2State: { ...zBless2Raw, couriers: [] } } : {}),
         };
+
+        if (roomMetaChanged) {
+          roomDelta.warModeConfig = normalizeAdminWarModeConfig(world.warModeConfig);
+          roomDelta.activeBattleRooms = [room];
+          roomDelta.renderFps = normalizeAdminRenderFps(world.renderFps);
+          roomDelta.render2DModeEnabled =
+            typeof world.render2DModeEnabled === 'boolean'
+              ? world.render2DModeEnabled
+              : DEFAULT_RENDER_2D_MODE_ENABLED;
+          roomDelta.performanceMonitorEnabled =
+            typeof world.performanceMonitorEnabled === 'boolean'
+              ? world.performanceMonitorEnabled
+              : DEFAULT_ADMIN_PERFORMANCE_MONITOR_ENABLED;
+          roomDelta.websocket2Enabled =
+            typeof world.websocket2Enabled === 'boolean'
+              ? world.websocket2Enabled
+              : DEFAULT_WEBSOCKET2_COMBAT_ENABLED;
+          roomDelta.websocket3Enabled =
+            typeof world.websocket3Enabled === 'boolean'
+              ? world.websocket3Enabled
+              : DEFAULT_WEBSOCKET3_MULTITHREAD_ENABLED;
+          roomDelta.arregloDisparosEnabled =
+            typeof world.arregloDisparosEnabled === 'boolean'
+              ? world.arregloDisparosEnabled
+              : DEFAULT_ARREGLO_DISPAROS_ENABLED;
+          roomDelta.rafagasDisparos = normalizeAdminRafagasDisparosConfig(world.rafagasDisparos);
+          roomDelta.httpsConfig = normalizeAdminHttpsNginxConfig(world.httpsConfig);
+          roomDelta.graphicOptimizationEnabled =
+            typeof world.graphicOptimizationEnabled === 'boolean'
+              ? world.graphicOptimizationEnabled
+              : DEFAULT_GRAPHIC_OPTIMIZATION_ENABLED;
+          roomDelta.unitStatsConfig = normalizeAdminUnitStatsConfig(world.unitStatsConfig);
+        }
+
+        if (checkRoomSlowChannels) {
+          const roomMessages = (world.messages || []).filter((m) =>
+            roomParticipantIdSet.has(m.recipientId)
+          );
+          const roomMessagesSig = getMessagesBroadcastSignature(roomMessages);
+          if (
+            includeSlowMeta ||
+            lastBroadcastRoomMessagesSigByRoomId.get(room.id) !== roomMessagesSig
+          ) {
+            lastBroadcastRoomMessagesSigByRoomId.set(room.id, roomMessagesSig);
+            roomDelta.messages = roomMessages;
+          }
+          if (includeSlowMeta) {
+            roomDelta.chatMessages = (world.chatMessages || []).filter((c) =>
+              roomParticipantIdSet.has(c.senderId)
+            );
+            roomDelta.clans = (world.clans || []).filter(
+              (c) => normalizeZoneId(c.zoneId, 1) === roomZoneId
+            );
+          }
+        }
+
         const roomPayloadStr = JSON.stringify({
           type: 'world:delta',
           serverTime: now,
-          immediateUiSync: includeSlowMeta,
+          immediateUiSync: includeSlowMeta || roomBaseMembershipChanged,
           delta: roomDelta,
         });
         battleRoomPayloadByRoomId.set(room.id, {
@@ -11153,6 +11404,11 @@ async function startServer() {
           bytes: Buffer.byteLength(roomPayloadStr, 'utf8'),
         });
       }
+      if (world.tickCount % 60 === 0) {
+        pruneInactiveBattleRoomBroadcastCaches();
+      }
+    } else if (lastBroadcastRoomBaseIdsKeyByRoomId.size > 0 && world.tickCount % 60 === 0) {
+      pruneInactiveBattleRoomBroadcastCaches();
     }
 
     // Caché por canal de snapshots de cambio de canal (entrar/salir de una Sala de Batalla)
@@ -11324,6 +11580,7 @@ async function startServer() {
 
     const activePlayerIds = new Set<string>(Object.keys(world.players));
     freed += pruneStaleMapEntriesByActiveIds(lastBroadcastPlayerSig, activePlayerIds);
+    freed += pruneInactiveBattleRoomBroadcastCaches();
 
     // 3. Limpiar IDs de FX ya expirados del conjunto de deduplicación (sin tocar disparos en vuelo)
     const activeFxIds = new Set<string>();
@@ -11576,10 +11833,12 @@ async function startServer() {
               JSON.stringify({
                 type: 'ws:pong',
                 clientTime: msg.clientTime || 0,
+                clientPerfTime: typeof msg.clientPerfTime === 'number' ? msg.clientPerfTime : 0,
                 serverTime: pingNow,
                 serverTick: world.tickCount,
                 zoneId: curInfo?.zoneId ?? 1,
-              })
+              }),
+              { compress: false }
             );
           }
           return;
@@ -11679,7 +11938,8 @@ async function startServer() {
                     status: statusCode,
                     ok: isOk,
                     data: payloadData,
-                  })
+                  }),
+                  { compress: false }
                 );
               }
               return this;
@@ -21596,14 +21856,20 @@ async function startServer() {
   // Respaldo y guardado automático inteligente en segundo plano (asíncrono y sin bloquear la jugabilidad ni causar lag)
   setInterval(() => {
     if (!worldDirty) return;
-    const flushTuning = computeHttpsNginxRuntimeTuning(world.httpsConfig);
     const nowFlush = Date.now();
     const inActiveCombat = world.recentCombatFX.length > 0;
-    const maxDeferMs =
-      flushTuning.active && world.httpsConfig?.deferDiskFlushDuringCombat
-        ? flushTuning.diskFlushMaxDeferMs
-        : 12_000;
-    if (inActiveCombat && nowFlush - lastSuccessfulDiskFlushAt < maxDeferMs) {
+    const hasActiveBattleRooms =
+      Array.isArray(world.activeBattleRooms) &&
+      world.activeBattleRooms.some((r) => r.status !== 'concluded');
+    const { maxDeferMs } = computeEffectiveCombatDiskFlushDelayMs({
+      httpsConfig: world.httpsConfig,
+      inActiveCombat,
+      hasActiveBattleRooms,
+      realtimeOptimizationActive: Boolean(
+        world.websocket2Enabled || world.websocket3Enabled || world.arregloDisparosEnabled
+      ),
+    });
+    if ((inActiveCombat || hasActiveBattleRooms) && nowFlush - lastSuccessfulDiskFlushAt < maxDeferMs) {
       deferredDiskFlushesCount++;
       return;
     }

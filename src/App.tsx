@@ -87,8 +87,7 @@ import {
   ShipMovementStateBufferEntry,
   AdminPerformanceDiagnosticMetrics,
   normalizePerformanceDiagnosticMetrics,
-  coalesceAndDeduplicateCombatFXBatch,
-  processArregloDisparosFluidCombatBatch,
+  selectOptimizedCombatFxBatch,
   isRealtimeCombatWebSocketAction,
   setGlobalAdminShipCapacityLimits,
   setGlobalAdminSpecialShipsSchedule,
@@ -594,7 +593,10 @@ export default function App() {
           // ignore
         }
 
-        if (wsRef.current?.readyState === WebSocket.OPEN) {
+        if (
+          worldRef.current?.performanceMonitorEnabled &&
+          wsRef.current?.readyState === WebSocket.OPEN
+        ) {
           try {
             wsRef.current.send(
               JSON.stringify({
@@ -787,26 +789,44 @@ export default function App() {
       if (unmounted || !msg) return;
 
       if (msg.type === 'ws:pong') {
-        lastPacketPerfTime = performance.now();
+        const pongPerfNow = performance.now();
+        lastPacketPerfTime = pongPerfNow;
         wsPerfStatsRef.current.processedInWindow += 1;
         const pongRecvNow = Date.now();
-        if (typeof (msg as any).clientTime === 'number' && (msg as any).clientTime > 0) {
-          const rtt = Math.max(1, pongRecvNow - (msg as any).clientTime);
+        const echoedPerf =
+          typeof (msg as any).clientPerfTime === 'number' && (msg as any).clientPerfTime > 0
+            ? (msg as any).clientPerfTime
+            : 0;
+        if (echoedPerf > 0) {
+          const rtt = Math.max(1, Math.min(2000, pongPerfNow - echoedPerf));
           wsPerfStatsRef.current.latencyMs = Math.round(
-            wsPerfStatsRef.current.latencyMs * 0.7 + rtt * 0.3
+            wsPerfStatsRef.current.latencyMs * 0.55 + rtt * 0.45
           );
-          if (typeof msg.serverTime === 'number' && msg.serverTime > 0) {
-            clockDrift = updateClientClockOffsetFromPong(
-              clockDrift,
-              (msg as any).clientTime,
-              msg.serverTime,
-              pongRecvNow
-            );
-          }
-        } else if (wsPerfStatsRef.current.lastPingSentAtMs > 0) {
-          const rtt = Math.max(1, performance.now() - wsPerfStatsRef.current.lastPingSentAtMs);
+        } else if (typeof (msg as any).clientTime === 'number' && (msg as any).clientTime > 0) {
+          const rtt = Math.max(1, Math.min(2000, pongRecvNow - (msg as any).clientTime));
           wsPerfStatsRef.current.latencyMs = Math.round(
-            wsPerfStatsRef.current.latencyMs * 0.7 + rtt * 0.3
+            wsPerfStatsRef.current.latencyMs * 0.55 + rtt * 0.45
+          );
+        } else if (wsPerfStatsRef.current.lastPingSentAtMs > 0) {
+          const rtt = Math.max(
+            1,
+            Math.min(2000, pongPerfNow - wsPerfStatsRef.current.lastPingSentAtMs)
+          );
+          wsPerfStatsRef.current.latencyMs = Math.round(
+            wsPerfStatsRef.current.latencyMs * 0.55 + rtt * 0.45
+          );
+        }
+        if (
+          typeof (msg as any).clientTime === 'number' &&
+          (msg as any).clientTime > 0 &&
+          typeof msg.serverTime === 'number' &&
+          msg.serverTime > 0
+        ) {
+          clockDrift = updateClientClockOffsetFromPong(
+            clockDrift,
+            (msg as any).clientTime,
+            msg.serverTime,
+            pongRecvNow
           );
         }
         const srvTick = typeof (msg as any).serverTick === 'number' ? (msg as any).serverTick : 0;
@@ -845,12 +865,6 @@ export default function App() {
       }
 
       wsPerfStatsRef.current.processedInWindow += 1;
-      if (!clockDrift.calibrated && typeof msg.serverTime === 'number' && msg.serverTime > 0) {
-        const approxOneWay = Math.max(1, Math.min(450, Math.abs(Date.now() - msg.serverTime)));
-        wsPerfStatsRef.current.latencyMs = Math.round(
-          wsPerfStatsRef.current.latencyMs * 0.85 + approxOneWay * 0.15
-        );
-      }
 
       if (msg.type === 'world:tick' && msg.world && Array.isArray(msg.world.bases)) {
         const tickNow = Date.now();
@@ -938,9 +952,20 @@ export default function App() {
             type: 'world:snapshot',
             tick: msg.world.tickCount,
             timestamp: msg.serverTime ?? Date.now(),
-            ships: msg.world.ships,
+            ships: (msg.world.ships || []).map((s) => ({
+              id: s.id,
+              ownerId: s.ownerId,
+              x: s.x,
+              y: s.y,
+              targetX: s.targetX ?? s.x,
+              targetY: s.targetY ?? s.y,
+              angle: s.angle,
+              speed: s.speed,
+              energy: s.energy,
+              maxEnergy: s.maxEnergy,
+              isMoving: Math.abs(s.vx || 0) > 1 || Math.abs(s.vy || 0) > 1,
+            })),
             recentCombatFX: msg.world.recentCombatFX,
-            bases: msg.world.bases,
           });
         } else if (ws3Coord.isActive()) {
           ws3Coord.stop();
@@ -1052,17 +1077,15 @@ export default function App() {
           ? normalizeAdminHttpsNginxConfig(d.httpsConfig)
           : cur.httpsConfig;
         const isRafagasDisparosActive = Boolean(
-          nextRafagasDisparos?.enabled ||
-            nextRafagasDisparos?.visibleAtAnyDistance ||
-            nextHttpsConfig?.enabled
+          nextRafagasDisparos?.enabled || nextRafagasDisparos?.visibleAtAnyDistance
         );
         const refServerNow =
           typeof msg.serverTime === 'number' && msg.serverTime > 0 ? msg.serverTime : nowWall;
         const maxFxAgeClientMs = isRafagasDisparosActive
-          ? 2400
+          ? 2200
           : isArregloDisparosActive || isWs3Active
           ? 1400
-          : 2600;
+          : 2200;
         let mergedCombatFX = channelChangedOnDelta ? [] : cur.recentCombatFX;
         if (channelChangedOnDelta) {
           mergedCombatFX =
@@ -1078,17 +1101,14 @@ export default function App() {
             ? cur.recentCombatFX.filter((fx) => refServerNow - fx.timestamp <= maxFxAgeClientMs)
             : cur.recentCombatFX.filter((fx) => nowWall - fx.timestamp <= maxFxAgeClientMs);
           const existingFxIds = new Set(kept.map((fx) => fx.id));
-          const incomingBatch = isRafagasDisparosActive
-            ? d.recentCombatFX
-            : isArregloDisparosActive || isWs3Active
-            ? processArregloDisparosFluidCombatBatch(d.recentCombatFX, {
-                nowMs: nowWall,
-                maxAgeMs: maxFxAgeClientMs,
-                maxBatchSize: 360,
-              })
-            : isWs2Active
-            ? coalesceAndDeduplicateCombatFXBatch(d.recentCombatFX, 96)
-            : d.recentCombatFX;
+          const incomingBatch = selectOptimizedCombatFxBatch(d.recentCombatFX, {
+            nowMs: nowWall,
+            rafagasEnabled: Boolean(nextRafagasDisparos?.enabled),
+            visibleAtAnyDistance: Boolean(nextRafagasDisparos?.visibleAtAnyDistance),
+            arregloDisparosEnabled: isArregloDisparosActive,
+            websocket3Enabled: isWs3Active,
+            websocket2Enabled: isWs2Active,
+          });
           for (let i = 0; i < incomingBatch.length; i++) {
             const nfx = incomingBatch[i];
             if (!existingFxIds.has(nfx.id)) {
@@ -1097,12 +1117,12 @@ export default function App() {
             }
           }
           const maxClientFxCap = isRafagasDisparosActive
-            ? 1600
+            ? 900
             : isArregloDisparosActive || isWs3Active
-            ? 360
+            ? 300
             : isWs2Active
             ? 160
-            : 220;
+            : 180;
           mergedCombatFX =
             kept.length > maxClientFxCap ? kept.slice(kept.length - maxClientFxCap) : kept;
         } else if (cur.recentCombatFX.length > 0) {
@@ -1239,14 +1259,40 @@ export default function App() {
         const ws3Coord = getSharedWebsocket3Coordinator();
         if (nextWorld.websocket3Enabled) {
           ws3Coord.start();
-          ws3Coord.ingestServerPacket({
-            type: 'world:delta',
-            tick: d.tickCount,
-            timestamp: msg.serverTime ?? Date.now(),
-            ships: updatedShips,
-            recentCombatFX: d.recentCombatFX || [],
-            bases: Array.isArray(d.bases) ? d.bases : d.changedBases,
-          });
+          // Enviar solo cinemática compacta de las naves actualizadas para evitar clonar objetos gigantes en postMessage a 15Hz
+          const ws3SourceShips =
+            Array.isArray(d.changedShips) && d.changedShips.length > 0
+              ? updatedShips.filter((s) => {
+                  for (let k = 0; k < d.changedShips!.length; k++) {
+                    if (d.changedShips![k].id === s.id) return true;
+                  }
+                  return false;
+                })
+              : Array.isArray(d.ships)
+              ? updatedShips
+              : [];
+          const ws3CompactShips = ws3SourceShips.map((s) => ({
+            id: s.id,
+            ownerId: s.ownerId,
+            x: s.x,
+            y: s.y,
+            targetX: s.targetX ?? s.x,
+            targetY: s.targetY ?? s.y,
+            angle: s.angle,
+            speed: s.speed,
+            energy: s.energy,
+            maxEnergy: s.maxEnergy,
+            isMoving: Math.abs(s.vx || 0) > 1 || Math.abs(s.vy || 0) > 1,
+          }));
+          if (ws3CompactShips.length > 0 || (d.recentCombatFX && d.recentCombatFX.length > 0)) {
+            ws3Coord.ingestServerPacket({
+              type: 'world:delta',
+              tick: d.tickCount,
+              timestamp: msg.serverTime ?? Date.now(),
+              ships: ws3CompactShips,
+              recentCombatFX: d.recentCombatFX || [],
+            });
+          }
         } else if (ws3Coord.isActive()) {
           ws3Coord.stop();
         }
@@ -1288,15 +1334,47 @@ export default function App() {
           (Array.isArray(d.adminBroadcastMessages) &&
             JSON.stringify(d.adminBroadcastMessages) !==
               JSON.stringify(cur.adminBroadcastMessages));
+
+        // Distinguir cambios estructurales de base (dueño, destrucción, nivel, colas, superarmas)
+        // frente a daño/HP continuo de combate para evitar re-renderizar React a 15Hz durante batallas.
+        const hasBasePayload =
+          Array.isArray(d.bases) || (Array.isArray(d.changedBases) && d.changedBases.length > 0);
+        let hasStructuralBaseChange =
+          Array.isArray(d.bases) || updatedBases.length !== cur.bases.length;
+        if (!hasStructuralBaseChange && Array.isArray(d.changedBases) && d.changedBases.length > 0) {
+          const prevBaseById = new Map(cur.bases.map((b) => [b.id, b]));
+          for (let bi = 0; bi < d.changedBases.length; bi++) {
+            const nb = d.changedBases[bi];
+            const pb = prevBaseById.get(nb.id);
+            if (
+              !pb ||
+              pb.ownerId !== nb.ownerId ||
+              pb.isDestroyed !== nb.isDestroyed ||
+              pb.level !== nb.level ||
+              pb.defenses.length !== nb.defenses.length ||
+              (pb.shipBuildQueue?.length || 0) !== (nb.shipBuildQueue?.length || 0) ||
+              (pb.defenseBuildQueue?.length || 0) !== (nb.defenseBuildQueue?.length || 0) ||
+              pb.upgradeCompletesAt !== nb.upgradeCompletesAt ||
+              pb.rebuildCompletesAt !== nb.rebuildCompletesAt ||
+              pb.truceUntil !== nb.truceUntil ||
+              pb.awayModeUntil !== nb.awayModeUntil ||
+              (pb.activeSuperWeapon?.phase || '') !== (nb.activeSuperWeapon?.phase || '')
+            ) {
+              hasStructuralBaseChange = true;
+              break;
+            }
+          }
+        }
+
         // Separación estricta entre comunicación, simulación y renderizado React:
-        // Si el paquete delta únicamente mueve coordenadas de naves, evitamos re-renderizar el árbol React.
+        // Si el paquete delta únicamente mueve naves o aplica ticks de daño en batalla, evitamos re-renderizar React a 15Hz.
         if (
           channelChangedOnDelta ||
           updatedBases.length !== cur.bases.length ||
           shouldTriggerReactHudSyncForDelta({
             immediateUiSync: msg.immediateUiSync,
-            hasChangedBases:
-              Array.isArray(d.bases) || (Array.isArray(d.changedBases) && d.changedBases.length > 0),
+            hasChangedBases: hasBasePayload,
+            hasStructuralBaseChange,
             hasChatUpdate: Array.isArray(d.chatMessages),
             hasMessagesUpdate: Array.isArray(d.messages),
             hasHistoryUpdate: Array.isArray(d.attackHistory) || Array.isArray(d.marketHistory),
@@ -1598,11 +1676,13 @@ export default function App() {
           const sendRealtimePing = () => {
             if (ws?.readyState === WebSocket.OPEN) {
               try {
-                wsPerfStatsRef.current.lastPingSentAtMs = performance.now();
+                const pingPerfNow = performance.now();
+                wsPerfStatsRef.current.lastPingSentAtMs = pingPerfNow;
                 ws.send(
                   JSON.stringify({
                     type: 'ws:ping',
                     clientTime: Date.now(),
+                    clientPerfTime: pingPerfNow,
                     lastTick: worldRef.current?.tickCount ?? 0,
                   })
                 );
@@ -1612,7 +1692,7 @@ export default function App() {
             }
           };
           sendRealtimePing();
-          wsPingTimer = setInterval(sendRealtimePing, 3_000);
+          wsPingTimer = setInterval(sendRealtimePing, 2_500);
         };
 
         ws.onmessage = (ev) => {

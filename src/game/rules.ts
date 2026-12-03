@@ -14858,6 +14858,13 @@ export function applyBatchFleetOrderOptimistic<
 export function shouldTriggerReactHudSyncForDelta(params: {
   immediateUiSync?: boolean;
   hasChangedBases: boolean;
+  /**
+   * Cuando se especifica `false`, los cambios de `changedBases` son únicamente desgaste/regeneración de vida
+   * o defensas durante combate (ya renderizado a 60fps por GalaxyCanvas vía `worldRef.current`),
+   * por lo que el HUD React se sincroniza con cadencia controlada (~260ms) evitando bloqueos de 15Hz.
+   * Si se omite (`undefined`), mantiene compatibilidad inmediata (`true`).
+   */
+  hasStructuralBaseChange?: boolean;
   hasChatUpdate: boolean;
   hasMessagesUpdate: boolean;
   hasHistoryUpdate: boolean;
@@ -14889,9 +14896,11 @@ export function shouldTriggerReactHudSyncForDelta(params: {
   } | null;
   elapsedSinceLastReactSyncMs: number;
 }): boolean {
+  const hasUrgentBaseChange =
+    params.hasChangedBases && params.hasStructuralBaseChange !== false;
   if (
     params.immediateUiSync ||
-    params.hasChangedBases ||
+    hasUrgentBaseChange ||
     params.hasChatUpdate ||
     params.hasMessagesUpdate ||
     params.hasHistoryUpdate ||
@@ -14919,8 +14928,14 @@ export function shouldTriggerReactHudSyncForDelta(params: {
     ) {
       return true;
     }
-  } else if ( Boolean(prevP) !== Boolean(nextP) ) {
+  } else if (Boolean(prevP) !== Boolean(nextP)) {
     return true;
+  }
+
+  // En combate activo contra bases/defensas, evitar re-renderizar todo el árbol React a 15Hz por cada punto de daño:
+  // GalaxyCanvas ya lee `worldRef.current` al instante; el HUD React sincroniza cada ~260ms.
+  if (params.hasChangedBases && params.hasStructuralBaseChange === false) {
+    return params.elapsedSinceLastReactSyncMs >= 260;
   }
 
   // Revisar si algún parche de nave incluye cambios de estado de HUD (nivel, energía/daño, mejora, salto cuántico)
@@ -14936,13 +14951,97 @@ export function shouldTriggerReactHudSyncForDelta(params: {
         p.jumpArrivesAt !== undefined ||
         p.typeId !== undefined
       ) {
-        return params.elapsedSinceLastReactSyncMs >= 160;
+        return params.elapsedSinceLastReactSyncMs >= 220;
       }
     }
   }
 
   // Si solo cambiaron posiciones/ángulos de naves en movimiento, sincronizar el HUD React a cadencia ligera (650ms)
   return params.elapsedSinceLastReactSyncMs >= 650;
+}
+
+/**
+ * Selecciona y optimiza el lote de efectos visuales de combate respetando todas las secciones
+ * de optimización del Administrador sin que Configuración HTTPS anule Websocket2/Websocket3/Arreglo Disparos.
+ */
+export function selectOptimizedCombatFxBatch<T extends CombatEventFXLike>(
+  events: ReadonlyArray<T>,
+  options: {
+    nowMs?: number;
+    rafagasEnabled?: boolean;
+    visibleAtAnyDistance?: boolean;
+    arregloDisparosEnabled?: boolean;
+    websocket3Enabled?: boolean;
+    websocket2Enabled?: boolean;
+  } = {}
+): T[] {
+  if (!Array.isArray(events) || events.length === 0) return [];
+  const nowMs = options.nowMs ?? Date.now();
+  const isRafagasFullBurst = Boolean(options.rafagasEnabled || options.visibleAtAnyDistance);
+
+  if (isRafagasFullBurst) {
+    // Ráfagas disparos / visible a cualquier distancia: conserva todos los disparos reales con techo seguro por tick
+    const maxBurstPerTick = 720;
+    return events.length > maxBurstPerTick
+      ? (events.slice(events.length - maxBurstPerTick) as T[])
+      : (events.slice() as T[]);
+  }
+
+  if (options.arregloDisparosEnabled || options.websocket3Enabled) {
+    return processArregloDisparosFluidCombatBatch(events, {
+      nowMs,
+      maxAgeMs: 1400,
+      maxBatchSize: 280,
+    });
+  }
+
+  if (options.websocket2Enabled) {
+    if (events.length <= 1) return events.slice() as T[];
+    return coalesceAndDeduplicateCombatFXBatch(events, {
+      maxShotsPerTick: 96,
+      cellSize: 120,
+      nowMs,
+    });
+  }
+
+  // Modo estándar: limitar ráfagas extremas por tick para evitar picos >300ms en enfrentamientos masivos
+  const standardCap = 160;
+  return events.length > standardCap
+    ? (events.slice(events.length - standardCap) as T[])
+    : (events.slice() as T[]);
+}
+
+/**
+ * Calcula el retardo óptimo de volcado a disco para no bloquear el bucle de eventos de Node.js
+ * ni disparar la latencia de comunicación durante batallas activas y movimientos de flotas.
+ */
+export function computeEffectiveCombatDiskFlushDelayMs(params: {
+  httpsConfig?: Partial<AdminHttpsNginxConfig> | null;
+  inActiveCombat: boolean;
+  hasActiveBattleRooms: boolean;
+  realtimeOptimizationActive: boolean;
+}): { flushDelayMs: number; maxDeferMs: number } {
+  const httpsTuning = computeHttpsNginxRuntimeTuning(params.httpsConfig);
+  const inBattleOrCombat = params.inActiveCombat || params.hasActiveBattleRooms;
+  if (httpsTuning.active) {
+    const flushDelayMs = inBattleOrCombat
+      ? Math.max(8_000, httpsTuning.diskFlushDelayMs)
+      : Math.max(2_200, Math.min(httpsTuning.diskFlushDelayMs, 4_000));
+    const maxDeferMs = params.httpsConfig?.deferDiskFlushDuringCombat !== false
+      ? Math.max(22_000, httpsTuning.diskFlushMaxDeferMs)
+      : Math.max(10_000, httpsTuning.diskFlushMaxDeferMs);
+    return { flushDelayMs, maxDeferMs };
+  }
+  if (inBattleOrCombat) {
+    return {
+      flushDelayMs: params.realtimeOptimizationActive ? 9_000 : 7_500,
+      maxDeferMs: params.realtimeOptimizationActive ? 20_000 : 16_000,
+    };
+  }
+  return {
+    flushDelayMs: params.realtimeOptimizationActive ? 2_500 : 2_000,
+    maxDeferMs: 12_000,
+  };
 }
 
 export const DEFAULT_TOKEN_SYMBOL_ICON_URLS: Record<string, string> = {

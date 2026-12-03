@@ -1694,9 +1694,9 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
         let ws2NewShotSoundsThisFrame = 0;
         let ws2NewExplosionSoundsThisFrame = 0;
         let ws2ParticleBurstsThisFrame = 0;
-        const ws2MaxShotSoundsPerFrame = ws2CombatActive ? 6 : 999;
-        const ws2MaxExplosionSoundsPerFrame = ws2CombatActive ? 4 : 999;
-        const ws2MaxParticleBurstsPerFrame = ws2CombatActive ? 28 : 999;
+        const ws2MaxShotSoundsPerFrame = ws2CombatActive ? 6 : 10;
+        const ws2MaxExplosionSoundsPerFrame = ws2CombatActive ? 4 : 6;
+        const ws2MaxParticleBurstsPerFrame = ws2CombatActive ? 28 : 44;
         const activeCombatFxList: CombatEventFX[] = useResilientShotPool
           ? Array.from(rafagasActiveFxPool.values(), (entry) => entry.fx)
           : world.recentCombatFX;
@@ -3418,7 +3418,21 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
             draw25DCombatFX(ctx, fx, fx.timestamp + elapsedOnClient);
           }
         } else {
+          const cullMarginX = viewHalfW + 900;
+          const cullMarginY = viewHalfH + 900;
           for (const fx of world.recentCombatFX) {
+            const minFxX = Math.min(fx.fromX, fx.toX);
+            const maxFxX = Math.max(fx.fromX, fx.toX);
+            const minFxY = Math.min(fx.fromY, fx.toY);
+            const maxFxY = Math.max(fx.fromY, fx.toY);
+            if (
+              maxFxX < cam.x - cullMarginX ||
+              minFxX > cam.x + cullMarginX ||
+              maxFxY < cam.y - cullMarginY ||
+              minFxY > cam.y + cullMarginY
+            ) {
+              continue;
+            }
             const clientStart = fxClientStartMap.get(fx.id) ?? nowMs;
             const elapsedOnClient = Math.max(0, nowMs - clientStart);
             if ((world.arregloDisparosEnabled || world.websocket3Enabled) && elapsedOnClient > 1100) {

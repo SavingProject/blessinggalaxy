@@ -9820,5 +9820,134 @@ test('War Mode strict channel isolation: Battle Room A, Battle Room B, and Open 
   assert.equal(viewStd.recentCombatFX.length, allFx.length);
 });
 
+import {
+  selectOptimizedCombatFxBatch,
+  computeEffectiveCombatDiskFlushDelayMs,
+} from './rules';
+
+test('Low-latency combat optimization: React HUD throttling, Admin FX modes composition, and combat disk flush deferral', () => {
+  // 1. Non-structural base HP combat updates do NOT trigger 15Hz React re-render storm
+  assert.equal(
+    shouldTriggerReactHudSyncForDelta({
+      immediateUiSync: false,
+      hasChangedBases: true,
+      hasStructuralBaseChange: false,
+      hasChatUpdate: false,
+      hasMessagesUpdate: false,
+      hasHistoryUpdate: false,
+      hasMarketUpdate: false,
+      hasZoneSummariesUpdate: false,
+      hasClansUpdate: false,
+      hasAdminFlagsChange: false,
+      shipCountChanged: false,
+      changedShipPatches: [{ id: 's1', x: 100, y: 200, energy: 85 }],
+      currentPlayerPrev: { blocks: 5000, crystals: 1000, baseId: 'b1' },
+      currentPlayerNext: { blocks: 5000, crystals: 1000, baseId: 'b1' },
+      elapsedSinceLastReactSyncMs: 66,
+    }),
+    false
+  );
+  // After >= 260ms elapsed, HUD syncs smoothly
+  assert.equal(
+    shouldTriggerReactHudSyncForDelta({
+      immediateUiSync: false,
+      hasChangedBases: true,
+      hasStructuralBaseChange: false,
+      hasChatUpdate: false,
+      hasMessagesUpdate: false,
+      hasHistoryUpdate: false,
+      hasMarketUpdate: false,
+      hasZoneSummariesUpdate: false,
+      hasClansUpdate: false,
+      hasAdminFlagsChange: false,
+      shipCountChanged: false,
+      currentPlayerPrev: { blocks: 5000, crystals: 1000, baseId: 'b1' },
+      currentPlayerNext: { blocks: 5000, crystals: 1000, baseId: 'b1' },
+      elapsedSinceLastReactSyncMs: 280,
+    }),
+    true
+  );
+  // Structural base change (e.g., base destroyed or defense built) syncs immediately even at 30ms
+  assert.equal(
+    shouldTriggerReactHudSyncForDelta({
+      immediateUiSync: false,
+      hasChangedBases: true,
+      hasStructuralBaseChange: true,
+      hasChatUpdate: false,
+      hasMessagesUpdate: false,
+      hasHistoryUpdate: false,
+      hasMarketUpdate: false,
+      hasZoneSummariesUpdate: false,
+      hasClansUpdate: false,
+      hasAdminFlagsChange: false,
+      shipCountChanged: false,
+      currentPlayerPrev: { blocks: 5000, crystals: 1000, baseId: 'b1' },
+      currentPlayerNext: { blocks: 5000, crystals: 1000, baseId: 'b1' },
+      elapsedSinceLastReactSyncMs: 30,
+    }),
+    true
+  );
+
+  // 2. Admin FX optimization modes compose cleanly (websocket2, arregloDisparos/ws3, rafagasDisparos, standard cap)
+  const now = Date.now();
+  const massiveFx = Array.from({ length: 850 }, (_, idx) => ({
+    id: `fx-mass-${idx}`,
+    type: 'laser',
+    fromX: 1000 + (idx % 10) * 5,
+    fromY: 1000 + (idx % 10) * 5,
+    toX: 1300,
+    toY: 1300,
+    timestamp: now,
+  }));
+
+  const ws2Batch = selectOptimizedCombatFxBatch(massiveFx, {
+    nowMs: now,
+    websocket2Enabled: true,
+  });
+  assert.ok(ws2Batch.length > 0 && ws2Batch.length <= 96);
+
+  const arregloBatch = selectOptimizedCombatFxBatch(massiveFx, {
+    nowMs: now,
+    arregloDisparosEnabled: true,
+  });
+  assert.ok(arregloBatch.length > 0 && arregloBatch.length <= 280);
+
+  const rafagasBatch = selectOptimizedCombatFxBatch(massiveFx, {
+    nowMs: now,
+    rafagasEnabled: true,
+  });
+  assert.equal(rafagasBatch.length, 720);
+
+  const stdBatch = selectOptimizedCombatFxBatch(massiveFx, { nowMs: now });
+  assert.equal(stdBatch.length, 160);
+
+  // 3. Disk flushes defer cleanly during active battle/combat to prevent Node event loop stalls
+  const battleFlush = computeEffectiveCombatDiskFlushDelayMs({
+    httpsConfig: { enabled: false },
+    inActiveCombat: true,
+    hasActiveBattleRooms: true,
+    realtimeOptimizationActive: true,
+  });
+  assert.ok(battleFlush.flushDelayMs >= 7_500);
+  assert.ok(battleFlush.maxDeferMs >= 16_000);
+
+  const httpsBattleFlush = computeEffectiveCombatDiskFlushDelayMs({
+    httpsConfig: { enabled: true, deferDiskFlushDuringCombat: true },
+    inActiveCombat: true,
+    hasActiveBattleRooms: true,
+    realtimeOptimizationActive: true,
+  });
+  assert.ok(httpsBattleFlush.flushDelayMs >= 8_000);
+  assert.ok(httpsBattleFlush.maxDeferMs >= 22_000);
+
+  const calmFlush = computeEffectiveCombatDiskFlushDelayMs({
+    httpsConfig: { enabled: false },
+    inActiveCombat: false,
+    hasActiveBattleRooms: false,
+    realtimeOptimizationActive: false,
+  });
+  assert.equal(calmFlush.flushDelayMs, 2_000);
+});
+
 
 

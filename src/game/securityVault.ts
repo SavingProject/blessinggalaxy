@@ -916,16 +916,26 @@ export function getPlayerInGameWalletCredentials(
 /**
  * Sella todos los jugadores del mundo antes de persistir en disco y devuelve el mundo encriptado en un sobre AES-256-GCM.
  */
-export function serializeAndEncryptWorldState(
+export function serializeAndEncryptWorldStateWithPlain(
   world: GalaxyWorldState,
   dataDir: string
-): string {
+): { plainJson: string; encryptedEnvelope: string } {
   for (const player of Object.values(world.players || {})) {
     if (!player || !player.id || player.id.startsWith('faction-')) continue;
     sealPlayerAccountResources(player, dataDir);
   }
   const plainJson = JSON.stringify(world);
-  return encryptVaultString(plainJson, dataDir);
+  return {
+    plainJson,
+    encryptedEnvelope: encryptVaultString(plainJson, dataDir),
+  };
+}
+
+export function serializeAndEncryptWorldState(
+  world: GalaxyWorldState,
+  dataDir: string
+): string {
+  return serializeAndEncryptWorldStateWithPlain(world, dataDir).encryptedEnvelope;
 }
 
 /**
@@ -2363,6 +2373,152 @@ export function saveAllPlayersIndividualDataFiles(world: GalaxyWorldState, dataD
       playerId: player.id,
       dataDir,
     });
+  }
+}
+
+const lastAsyncPlayerIndividualSaveSig = new Map<string, string>();
+const cachedPlayerRecentActivityLogs = new Map<
+  string,
+  PlayerIndividualDataRecord['recentActivityLog']
+>();
+
+/**
+ * Versión asíncrona no bloqueante de `saveAllPlayersIndividualDataFiles` para volcados en segundo plano:
+ * - Lee el mapa de balances una sola vez e indexa bases/naves en O(N).
+ * - Omite reescrituras de jugadores cuyo estado relevante no cambió desde el último volcado.
+ * - Usa `fs.promises.writeFile` y cede el bucle de eventos (`setImmediate`) entre jugadores para
+ *   evitar cualquier pico de latencia WebSocket (>300ms) durante combates en tiempo real.
+ */
+export async function saveAllPlayersIndividualDataFilesAsync(
+  world: GalaxyWorldState,
+  dataDir: string
+): Promise<void> {
+  if (!world || !world.players) return;
+  const humanPlayers = Object.values(world.players).filter(
+    (p): p is PlayerAccount => Boolean(p && p.id && !p.id.startsWith('faction-'))
+  );
+  if (humanPlayers.length === 0) return;
+
+  try {
+    const playersDir = path.join(dataDir, 'players');
+    if (!fs.existsSync(playersDir)) {
+      await fs.promises.mkdir(playersDir, { recursive: true });
+    }
+    const isMainDataDir = path.basename(path.resolve(dataDir)) === 'data';
+    const tmpPlayersDir = path.join('/tmp', 'bless-galaxy-players');
+    if (isMainDataDir && !fs.existsSync(tmpPlayersDir)) {
+      try {
+        await fs.promises.mkdir(tmpPlayersDir, { recursive: true });
+      } catch {
+        // ignore /tmp mirror errors
+      }
+    }
+
+    const balancesMap = loadEncryptedInGameWalletBalances(dataDir);
+    const baseByOwnerId = new Map<string, GalaxyWorldState['bases'][number]>();
+    const baseById = new Map<string, GalaxyWorldState['bases'][number]>();
+    for (const b of world.bases || []) {
+      baseById.set(b.id, b);
+      if (b.ownerId && !b.ownerId.startsWith('faction-')) {
+        baseByOwnerId.set(b.ownerId, b);
+      }
+    }
+    const shipsByOwnerId = new Map<string, GalaxyWorldState['ships']>();
+    for (const s of world.ships || []) {
+      if (
+        s.energy <= 0 ||
+        s.isPirate ||
+        s.isTitanus ||
+        s.isBlessCarrier ||
+        s.isBless2Carrier ||
+        s.ownerId.startsWith('faction-')
+      ) {
+        continue;
+      }
+      const list = shipsByOwnerId.get(s.ownerId);
+      if (list) list.push(s);
+      else shipsByOwnerId.set(s.ownerId, [s]);
+    }
+
+    for (const player of humanPlayers) {
+      const ownedBase =
+        (player.baseId ? baseById.get(player.baseId) : undefined) ||
+        baseByOwnerId.get(player.id) ||
+        null;
+      const ownedShips = shipsByOwnerId.get(player.id) || [];
+      const sig = `${Math.round(player.blocks)}|${Math.round(player.crystals)}|${player.kills}|${player.basesConquered}|${player.baseId || ''}|${player.clanId || ''}|${ownedBase ? `${ownedBase.level}:${Math.round(ownedBase.energy)}:${ownedBase.defenses.length}:${ownedBase.isDestroyed ? 1 : 0}:${Math.round(ownedBase.storedCrystals)}` : '0'}|${ownedShips.length}:${ownedShips.reduce((acc, s) => acc + Math.round(s.energy) + s.level * 17, 0)}|${player.lastSeenAt || 0}`;
+      const cacheKey = `${dataDir}::${player.id}`;
+      if (lastAsyncPlayerIndividualSaveSig.get(cacheKey) === sig) {
+        continue;
+      }
+
+      const creds = getPlayerInGameWalletCredentials(player, player.id, dataDir);
+      const externalAddr = getDecryptedPlayerWalletAddress(player, dataDir);
+      const activeAddr = creds?.address || externalAddr || null;
+      const balEntry = activeAddr ? balancesMap[activeAddr.toLowerCase()] : null;
+
+      let recentActivityLog = cachedPlayerRecentActivityLogs.get(cacheKey);
+      if (!recentActivityLog) {
+        const existingRecord = loadPlayerIndividualDataFile(dataDir, player.id);
+        recentActivityLog = Array.isArray(existingRecord?.recentActivityLog)
+          ? existingRecord!.recentActivityLog.slice(-60)
+          : [];
+        cachedPlayerRecentActivityLogs.set(cacheKey, recentActivityLog);
+      }
+
+      const inboxMessages = (world.messages || [])
+        .filter((m) => m.recipientId === player.id || m.senderId === player.id)
+        .slice(-50);
+      const attackHistory = (world.attackHistory || [])
+        .filter((r) => r.attackerId === player.id || r.defenderId === player.id)
+        .slice(-30);
+      const blessExchangesUsed = world.blessState?.exchangesByPlayer?.[player.id] || {};
+
+      const record: PlayerIndividualDataRecord = {
+        schemaVersion: 1,
+        uniquePlayerId: player.id,
+        username: player.username,
+        savedAt: Date.now(),
+        account: { ...player },
+        walletData: {
+          walletMode: player.walletMode ?? (creds ? 'ingame' : externalAddr ? 'external' : null),
+          inGameWalletAddress: creds?.address || null,
+          encryptedInGameWalletVault: player.encryptedInGameWalletVault || null,
+          externalWalletAddress: externalAddr || null,
+          connectedWalletMasked: player.connectedWalletMasked || null,
+          nativeBlessBalance: balEntry?.nativeBlessBalance ?? 0,
+          wblessBalance: balEntry?.wblessBalance ?? 0,
+        },
+        ownedBase,
+        ownedShips,
+        inboxMessages,
+        attackHistory,
+        blessExchangesUsed,
+        recentActivityLog,
+      };
+
+      const safeId = sanitizePlayerIdForFilename(player.id);
+      const serialized = JSON.stringify(record);
+      const primaryPath = path.join(playersDir, `player-${safeId}.json`);
+      const backupPath = path.join(playersDir, `player-${safeId}.backup.json`);
+      await fs.promises.writeFile(primaryPath, serialized, { encoding: 'utf8', mode: 0o600 });
+      await fs.promises.writeFile(backupPath, serialized, { encoding: 'utf8', mode: 0o600 });
+      if (isMainDataDir) {
+        try {
+          await fs.promises.writeFile(path.join(tmpPlayersDir, `player-${safeId}.json`), serialized, {
+            encoding: 'utf8',
+            mode: 0o600,
+          });
+        } catch {
+          // ignore /tmp mirror errors
+        }
+      }
+      lastAsyncPlayerIndividualSaveSig.set(cacheKey, sig);
+      // Ceder el event loop entre jugadores para mantener <15ms de latencia WebSocket en combate
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  } catch (err) {
+    console.error('Failed to asynchronously save individual player files:', err);
   }
 }
 
