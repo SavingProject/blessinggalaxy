@@ -34,6 +34,7 @@ import {
   areOwnersAllied,
   canTradeResourcesBetweenPlayers,
   clampCameraZoom,
+  shouldClampShipOutsideBaseDefensePerimeter,
   getBaseStandbySquadronPosition,
   getDistanceBetweenPoints,
   getFleetSquadronFormationOffset,
@@ -9948,6 +9949,156 @@ test('Low-latency combat optimization: React HUD throttling, Admin FX modes comp
   });
   assert.equal(calmFlush.flushDelayMs, 2_000);
 });
+
+test('battle scenario removes all base defense perimeter impediments (allied or enemy) and syncs alliance proposals immediately', () => {
+  // 1. Inside a battle room, ships NEVER face a base defense perimeter impediment (allied, neutral, or enemy)
+  assert.equal(
+    shouldClampShipOutsideBaseDefensePerimeter({
+      isInBattleRoom: true,
+      isTitanusActiveInZone: false,
+      isOwnerAtWarWithBase: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldClampShipOutsideBaseDefensePerimeter({
+      isInBattleRoom: true,
+      isTitanusActiveInZone: false,
+      isOwnerAtWarWithBase: true,
+    }),
+    false
+  );
+
+  // Outside a battle room (and without Titanus), non-war bases still enforce their defense perimeter
+  assert.equal(
+    shouldClampShipOutsideBaseDefensePerimeter({
+      isInBattleRoom: false,
+      isTitanusActiveInZone: false,
+      isOwnerAtWarWithBase: false,
+    }),
+    true
+  );
+  assert.equal(
+    shouldClampShipOutsideBaseDefensePerimeter({
+      isInBattleRoom: false,
+      isTitanusActiveInZone: true,
+      isOwnerAtWarWithBase: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldClampShipOutsideBaseDefensePerimeter({
+      isInBattleRoom: false,
+      isTitanusActiveInZone: false,
+      isOwnerAtWarWithBase: true,
+    }),
+    false
+  );
+
+  // 2. Optimistic fleet orders inside a battle room can cross directly over allied/non-war bases
+  const alliedBase = {
+    id: 'base-ally',
+    ownerId: 'p-ally',
+    x: 4000,
+    y: 4000,
+    level: 4,
+    isDestroyed: false,
+  };
+  const shipInBattle = [
+    {
+      id: 'ship-battle-1',
+      ownerId: 'p-1',
+      typeId: 'interceptor' as const,
+      x: 3400,
+      y: 4000,
+      vx: 0,
+      vy: 0,
+      angle: 0,
+      speed: 120,
+      energy: 100,
+      order: 'defend',
+      targetX: 3400,
+      targetY: 4000,
+      targetBaseId: null,
+      isDisengagingMove: false,
+      lastUnderFireAt: 0,
+    },
+  ];
+  const resInBattle = applyBatchFleetOrderOptimistic({
+    ships: shipInBattle,
+    selectedShipIds: ['ship-battle-1'],
+    playerId: 'p-1',
+    order: 'move',
+    targetX: 4000,
+    targetY: 4000,
+    zoneId: 1,
+    bases: [alliedBase],
+    warsMap: { 'p-1': [], 'p-ally': [] },
+    isInBattleRoom: true,
+    isTitanusActiveInZone: false,
+    nowMs: 1000,
+  });
+  assert.equal(resInBattle.updatedShipCount, 1);
+  assert.ok(
+    Math.hypot(
+      resInBattle.assignments[0].destX - 4000,
+      resInBattle.assignments[0].destY - 4000
+    ) < 60
+  );
+
+  // Outside battle room, ordering a move onto a non-war base still clamps outside its defense perimeter
+  const shipOutsideBattle = [{ ...shipInBattle[0], id: 'ship-out-1' }];
+  const resOutsideBattle = applyBatchFleetOrderOptimistic({
+    ships: shipOutsideBattle,
+    selectedShipIds: ['ship-out-1'],
+    playerId: 'p-1',
+    order: 'move',
+    targetX: 4000,
+    targetY: 4000,
+    zoneId: 1,
+    bases: [alliedBase],
+    warsMap: { 'p-1': [], 'p-ally': [] },
+    isInBattleRoom: false,
+    isTitanusActiveInZone: false,
+    nowMs: 1000,
+  });
+  assert.ok(
+    Math.hypot(
+      resOutsideBattle.assignments[0].destX - 4000,
+      resOutsideBattle.assignments[0].destY - 4000
+    ) >= getBaseCapacities(4).maxDefenseRadius
+  );
+
+  // 3. Incoming alliance proposal triggers immediate React HUD sync for right-side popup
+  assert.equal(
+    shouldTriggerReactHudSyncForDelta({
+      hasChangedBases: false,
+      hasChatUpdate: false,
+      hasMessagesUpdate: false,
+      hasHistoryUpdate: false,
+      hasMarketUpdate: false,
+      hasZoneSummariesUpdate: false,
+      hasClansUpdate: false,
+      hasAdminFlagsChange: false,
+      shipCountChanged: false,
+      currentPlayerPrev: {
+        blocks: 5000,
+        crystals: 1000,
+        baseId: 'b1',
+        pendingAllianceRequestsFrom: [],
+      },
+      currentPlayerNext: {
+        blocks: 5000,
+        crystals: 1000,
+        baseId: 'b1',
+        pendingAllianceRequestsFrom: ['p-proposer'],
+      },
+      elapsedSinceLastReactSyncMs: 15,
+    }),
+    true
+  );
+});
+
 
 
 

@@ -1230,6 +1230,22 @@ export function clampPointOutsideBaseDefensePerimeter(
 }
 
 /**
+ * Determina si se debe aplicar el impedimento de perímetro de defensa de base sobre una nave.
+ * En escenario de batalla (Modo Guerra activo), las naves pueden transcurrir libremente
+ * sobre cualquier base (aliada, propia o enemiga) sin impedimento ni límite de perímetro.
+ */
+export function shouldClampShipOutsideBaseDefensePerimeter(params: {
+  isInBattleRoom: boolean;
+  isTitanusActiveInZone: boolean;
+  isOwnerAtWarWithBase: boolean;
+}): boolean {
+  if (params.isInBattleRoom) return false;
+  if (params.isTitanusActiveInZone) return false;
+  if (params.isOwnerAtWarWithBase) return false;
+  return true;
+}
+
+/**
  * Verifica que el intercambio de recursos entre jugadores esté bloqueado por regla del juego:
  * "No podrán intercambiar recursos entre sí."
  */
@@ -14662,6 +14678,8 @@ export function applyBatchFleetOrderOptimistic<
     isDestroyed?: boolean;
   }>;
   warsMap?: Record<string, string[]>;
+  isInBattleRoom?: boolean;
+  isTitanusActiveInZone?: boolean;
   movementBuffer?: Map<string, ShipMovementStateBufferEntry> | null;
   nowMs?: number;
   lockDurationMs?: number;
@@ -14723,14 +14741,24 @@ export function applyBatchFleetOrderOptimistic<
     y: number;
     level: number;
   }> = [];
-  if (Array.isArray(params.bases) && params.warsMap) {
+  const isInBattleRoom = Boolean(params.isInBattleRoom);
+  const isTitanusActiveInZone = Boolean(params.isTitanusActiveInZone);
+  if (!isInBattleRoom && !isTitanusActiveInZone && Array.isArray(params.bases) && params.warsMap) {
     for (let i = 0; i < params.bases.length; i++) {
       const b = params.bases[i];
       if (!b || !b.ownerId || b.ownerId === params.playerId || b.isDestroyed) continue;
       if (Math.abs(b.x - params.targetX) > 2600 || Math.abs(b.y - params.targetY) > 2600) {
         continue;
       }
-      if (areOwnersAtWar(params.playerId, b.ownerId, params.warsMap)) continue;
+      if (
+        !shouldClampShipOutsideBaseDefensePerimeter({
+          isInBattleRoom,
+          isTitanusActiveInZone,
+          isOwnerAtWarWithBase: areOwnersAtWar(params.playerId, b.ownerId, params.warsMap),
+        })
+      ) {
+        continue;
+      }
       relevantNonWarBases.push({
         id: b.id,
         ownerId: b.ownerId,
@@ -14883,6 +14911,7 @@ export function shouldTriggerReactHudSyncForDelta(params: {
     clanId?: string | null;
     awayModeUntil?: number | null;
     truceUntil?: number | null;
+    pendingAllianceRequestsFrom?: string[];
   } | null;
   currentPlayerNext?: {
     blocks?: number;
@@ -14893,6 +14922,7 @@ export function shouldTriggerReactHudSyncForDelta(params: {
     clanId?: string | null;
     awayModeUntil?: number | null;
     truceUntil?: number | null;
+    pendingAllianceRequestsFrom?: string[];
   } | null;
   elapsedSinceLastReactSyncMs: number;
 }): boolean {
@@ -14916,6 +14946,12 @@ export function shouldTriggerReactHudSyncForDelta(params: {
   const prevP = params.currentPlayerPrev;
   const nextP = params.currentPlayerNext;
   if (prevP && nextP) {
+    const prevPendingAlliances = Array.isArray(prevP.pendingAllianceRequestsFrom)
+      ? prevP.pendingAllianceRequestsFrom.join(',')
+      : '';
+    const nextPendingAlliances = Array.isArray(nextP.pendingAllianceRequestsFrom)
+      ? nextP.pendingAllianceRequestsFrom.join(',')
+      : '';
     if (
       Math.floor(Number(prevP.blocks || 0)) !== Math.floor(Number(nextP.blocks || 0)) ||
       Math.floor(Number(prevP.crystals || 0)) !== Math.floor(Number(nextP.crystals || 0)) ||
@@ -14924,7 +14960,8 @@ export function shouldTriggerReactHudSyncForDelta(params: {
       Math.floor(Number(prevP.kills || 0)) !== Math.floor(Number(nextP.kills || 0)) ||
       (prevP.clanId || null) !== (nextP.clanId || null) ||
       (prevP.awayModeUntil || null) !== (nextP.awayModeUntil || null) ||
-      (prevP.truceUntil || null) !== (nextP.truceUntil || null)
+      (prevP.truceUntil || null) !== (nextP.truceUntil || null) ||
+      prevPendingAlliances !== nextPendingAlliances
     ) {
       return true;
     }

@@ -79,6 +79,8 @@ import {
   PlayerMenuPreferences,
   WorldUpdateTransportSource,
   CLAN_BASE_RESTORE_SHARE_RATIO,
+  getEffectiveClanPricing,
+  MAX_PLAYERS_PER_CLAN,
   computeUnobstructedFleetArrangement,
   DEFAULT_RAM_SERVER_ONLY_MODE_ENABLED,
   getUnnecessaryLocalStorageKeysToPurge,
@@ -3381,18 +3383,20 @@ export default function App() {
       const cur = worldRef.current;
       let effX = worldX;
       let effY = worldY;
+      const inBattleForPoint = cur?.warModeConfig?.enabled
+        ? findPlayerActiveWarModeBattleRoom(currentPlayerId, cur.activeBattleRooms)
+        : null;
+      const titanusActiveForPoint = Boolean(
+        cur?.titanusState?.phase === 'active' &&
+          cur.ships?.some((s) => s.isTitanus && s.energy > 0)
+      );
       if (cur?.warModeConfig?.enabled) {
-        const inBattle = findPlayerActiveWarModeBattleRoom(currentPlayerId, cur.activeBattleRooms);
-        const titanusActive = Boolean(
-          cur.titanusState?.phase === 'active' &&
-            cur.ships?.some((s) => s.isTitanus && s.energy > 0)
-        );
         if (
           myBase &&
           shouldEnforceWarModeOutsideBattleShipPerimeter({
             warModeConfig: cur.warModeConfig,
-            isPlayerInActiveBattle: Boolean(inBattle),
-            isTitanusActiveInZone: titanusActive,
+            isPlayerInActiveBattle: Boolean(inBattleForPoint),
+            isTitanusActiveInZone: titanusActiveForPoint,
           })
         ) {
           const clamped = clampPointToPlayerHomeBasePerimeter({
@@ -3424,6 +3428,8 @@ export default function App() {
             zoneId: cur.activeZoneId,
             bases: cur.bases,
             warsMap: curWarsMap,
+            isInBattleRoom: Boolean(inBattleForPoint),
+            isTitanusActiveInZone: titanusActiveForPoint,
             movementBuffer: shipMovementBufferRef.current,
             nowMs: performance.now(),
           });
@@ -3543,12 +3549,14 @@ export default function App() {
       const cur = worldRef.current;
       let effX = worldX;
       let effY = worldY;
+      const inBattle = cur?.warModeConfig?.enabled
+        ? findPlayerActiveWarModeBattleRoom(currentPlayerId, cur.activeBattleRooms)
+        : null;
+      const titanusActive = Boolean(
+        cur?.titanusState?.phase === 'active' &&
+          cur.ships?.some((s) => s.isTitanus && s.energy > 0)
+      );
       if (cur?.warModeConfig?.enabled) {
-        const inBattle = findPlayerActiveWarModeBattleRoom(currentPlayerId, cur.activeBattleRooms);
-        const titanusActive = Boolean(
-          cur.titanusState?.phase === 'active' &&
-            cur.ships?.some((s) => s.isTitanus && s.energy > 0)
-        );
         if (
           myBase &&
           shouldEnforceWarModeOutsideBattleShipPerimeter({
@@ -3570,13 +3578,37 @@ export default function App() {
         }
       }
       const curWarsMap: Record<string, string[]> = {};
+      const curAlliancesMap: Record<string, string[]> = {};
       if (cur) {
         for (const [pid, p] of Object.entries(cur.players)) {
           curWarsMap[pid] = p.declaredWarOnIds || [];
+          curAlliancesMap[pid] = p.alliedPlayerIds || [];
         }
       }
 
-      if (cur && (!targetBase || targetBase.ownerId === currentPlayerId)) {
+      const isTargetBaseAlliedInBattle = Boolean(
+        inBattle &&
+          targetBase &&
+          targetBase.ownerId &&
+          (targetBase.ownerId === currentPlayerId ||
+            areOwnersAllied(currentPlayerId, targetBase.ownerId, curAlliancesMap) ||
+            (() => {
+              const myParticipant = inBattle.participants.find(
+                (p) => p.playerId === currentPlayerId
+              );
+              const targetParticipant = inBattle.participants.find(
+                (p) => p.playerId === targetBase.ownerId || p.baseId === targetBase.id
+              );
+              return Boolean(
+                myParticipant && targetParticipant && myParticipant.side === targetParticipant.side
+              );
+            })())
+      );
+
+      const shouldTreatAsMove =
+        !targetBase || targetBase.ownerId === currentPlayerId || isTargetBaseAlliedInBattle;
+
+      if (cur && shouldTreatAsMove) {
         applyBatchFleetOrderOptimistic({
           ships: cur.ships,
           selectedShipIds: activeSelectedWarshipIds,
@@ -3587,12 +3619,14 @@ export default function App() {
           zoneId: cur.activeZoneId,
           bases: cur.bases,
           warsMap: curWarsMap,
+          isInBattleRoom: Boolean(inBattle),
+          isTitanusActiveInZone: titanusActive,
           movementBuffer: shipMovementBufferRef.current,
           nowMs: performance.now(),
         });
       }
 
-      if (targetBase && targetBase.ownerId !== currentPlayerId) {
+      if (targetBase && !shouldTreatAsMove) {
         sendAction('fleet_order', {
           order: 'attack_base',
           targetBaseId: targetBase.id,
@@ -6208,6 +6242,154 @@ export default function App() {
                   </div>
                 );
               })()}
+            {/* VENTANITAS A LA DERECHA: Propuestas de Alianza e Invitaciones a Clan pendientes */}
+            {currentPlayer &&
+              !isAdminObserving &&
+              (currentPlayer.pendingAllianceRequestsFrom || [])
+                .filter(
+                  (proposerId) =>
+                    proposerId &&
+                    proposerId !== currentPlayer.id &&
+                    !(currentPlayer.alliedPlayerIds || []).includes(proposerId)
+                )
+                .map((proposerId) => {
+                  const proposerPlayer = world.players[proposerId];
+                  const fallbackSenderName = (world.messages || []).find(
+                    (m) => m.senderId === proposerId && m.senderName
+                  )?.senderName;
+                  const proposerName =
+                    proposerPlayer?.username || fallbackSenderName || proposerId;
+                  return (
+                    <div
+                      key={`right-alliance-req-${proposerId}`}
+                      data-testid="right-alliance-proposal-box"
+                      className="pointer-events-auto w-72 rounded-xl bg-[#091820]/95 backdrop-blur-md border-2 border-emerald-400/90 border-b-[4px] border-b-emerald-700 shadow-[0_12px_32px_rgba(16,185,129,0.38)] px-3.5 py-2.5 text-[11px]"
+                    >
+                      <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-emerald-400/30">
+                        <div className="flex items-center gap-1.5">
+                          <span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping shrink-0" />
+                          <span className="font-black uppercase tracking-wide text-emerald-300">
+                            {lang === 'en' ? '🤝 Alliance Proposal' : '🤝 Propuesta de Alianza'}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="mt-2 space-y-2">
+                        <p className="text-slate-100 leading-snug">
+                          {lang === 'en' ? (
+                            <>
+                              Commander <strong className="text-emerald-300">{proposerName}</strong> wants to form an alliance with you.
+                            </>
+                          ) : (
+                            <>
+                              El comandante <strong className="text-emerald-300">{proposerName}</strong> te propone formar una alianza.
+                            </>
+                          )}
+                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            data-testid="right-accept-alliance-btn"
+                            onClick={() =>
+                              sendAction('accept_alliance', { targetPlayerId: proposerId })
+                            }
+                            className="flex-1 px-2.5 py-1.5 rounded-lg bg-gradient-to-b from-emerald-500 to-emerald-700 hover:from-emerald-400 hover:to-emerald-600 border-b-2 border-emerald-950 text-white font-extrabold text-[11px] cursor-pointer shadow"
+                          >
+                            {lang === 'en' ? '✓ Accept' : '✓ Aceptar'}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="right-reject-alliance-btn"
+                            onClick={() =>
+                              sendAction('reject_alliance', { targetPlayerId: proposerId })
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold text-[11px] cursor-pointer"
+                          >
+                            {lang === 'en' ? 'Decline' : 'Rechazar'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+            {currentPlayer &&
+              !isAdminObserving &&
+              !currentPlayer.clanId &&
+              (world.clans || [])
+                .filter(
+                  (c) =>
+                    Array.isArray(c.pendingInvitePlayerIds) &&
+                    c.pendingInvitePlayerIds.includes(currentPlayer.id)
+                )
+                .map((invClan) => {
+                  const joinCostBlocks = getEffectiveClanPricing(
+                    world.gameplayPricing
+                  ).joinCostBlocks;
+                  return (
+                    <div
+                      key={`right-clan-inv-${invClan.id}`}
+                      data-testid="right-clan-invite-box"
+                      className="pointer-events-auto w-72 rounded-xl bg-[#161026]/95 backdrop-blur-md border-2 border-violet-400/90 border-b-[4px] border-b-violet-700 shadow-[0_12px_32px_rgba(139,92,246,0.42)] px-3.5 py-2.5 text-[11px]"
+                    >
+                      <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-violet-400/30">
+                        <div className="flex items-center gap-1.5">
+                          <span className="inline-block w-2.5 h-2.5 rounded-full bg-violet-400 animate-ping shrink-0" />
+                          <span className="font-black uppercase tracking-wide text-violet-300">
+                            {lang === 'en' ? '🛡 Clan Invitation' : '🛡 Invitación a Clan'}
+                          </span>
+                        </div>
+                        <span className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-400/60 text-violet-200 font-black font-mono-num">
+                          {invClan.memberIds.length}/{MAX_PLAYERS_PER_CLAN}
+                        </span>
+                      </div>
+                      <div className="mt-2 space-y-2">
+                        <p className="text-slate-100 leading-snug">
+                          {lang === 'en' ? (
+                            <>
+                              <strong className="text-violet-300">{invClan.ownerName}</strong> invited you to join Clan{' '}
+                              <strong className="text-amber-300">&ldquo;{invClan.name}&rdquo;</strong>. Entry fee:{' '}
+                              <strong className="text-emerald-300">{joinCostBlocks.toLocaleString()} BLOCK</strong>.
+                            </>
+                          ) : (
+                            <>
+                              <strong className="text-violet-300">{invClan.ownerName}</strong> te invita a unirte al Clan{' '}
+                              <strong className="text-amber-300">&ldquo;{invClan.name}&rdquo;</strong>. Cuota de entrada:{' '}
+                              <strong className="text-emerald-300">{joinCostBlocks.toLocaleString()} BLOCK</strong>.
+                            </>
+                          )}
+                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            data-testid="right-accept-clan-invite-btn"
+                            onClick={() =>
+                              sendAction('respond_clan_invite', {
+                                clanId: invClan.id,
+                                accept: true,
+                                authorizeBaseRestore: true,
+                              })
+                            }
+                            className="flex-1 px-2.5 py-1.5 rounded-lg bg-gradient-to-b from-violet-500 to-violet-700 hover:from-violet-400 hover:to-violet-600 border-b-2 border-violet-950 text-white font-extrabold text-[11px] cursor-pointer shadow"
+                          >
+                            {lang === 'en' ? '✓ Accept' : '✓ Aceptar'}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="right-reject-clan-invite-btn"
+                            onClick={() =>
+                              sendAction('respond_clan_invite', {
+                                clanId: invClan.id,
+                                accept: false,
+                              })
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold text-[11px] cursor-pointer"
+                          >
+                            {lang === 'en' ? 'Decline' : 'Rechazar'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
             {world.warModeConfig?.enabled &&
               !myActiveBattleRoom &&
               joinableClanBattles.map((offer) => {

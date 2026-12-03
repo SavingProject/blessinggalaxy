@@ -38,6 +38,7 @@ import {
   canPurchaseShipByCapacity,
   canTradeResourcesBetweenPlayers,
   clampPointOutsideBaseDefensePerimeter,
+  shouldClampShipOutsideBaseDefensePerimeter,
   createAllianceProposalState,
   CRUISER_SPECIAL_POWERS,
   CruiserSpecialPowerId,
@@ -7427,7 +7428,11 @@ function simulateWorldTick(dtSec: number): void {
         let stopX = ship.x;
         let stopY = ship.y;
         if (
-          !isTitanusActiveInShipZone &&
+          shouldClampShipOutsideBaseDefensePerimeter({
+            isInBattleRoom: Boolean(shipBattleRoom),
+            isTitanusActiveInZone: isTitanusActiveInShipZone,
+            isOwnerAtWarWithBase: false,
+          }) &&
           targetBase &&
           !targetBase.isDestroyed &&
           targetBase.ownerId &&
@@ -7474,12 +7479,21 @@ function simulateWorldTick(dtSec: number): void {
       destY = clampedArenaDest.y;
     }
 
-    // Regla: Si NO está en guerra con un usuario (y Titanus NO está activa en su zona), las naves no pueden pasar el perímetro de defensa de esa base
-    if (!isTitanusActiveInShipZone) {
+    // Regla: En escenario de batalla NO hay impedimento para transcurrir por bases (aliadas o no).
+    // Fuera de batalla (y sin Titanus activo en su zona), las naves no pueden pasar el perímetro de defensa de bases sin guerra declarada.
+    if (!shipBattleRoom && !isTitanusActiveInShipZone) {
       for (const b of shipZoneBases) {
         if (!b.ownerId || b.ownerId === ship.ownerId || b.isDestroyed) continue;
         if (Math.abs(b.x - destX) > 1650 || Math.abs(b.y - destY) > 1650) continue;
-        if (areOwnersAtWar(ship.ownerId, b.ownerId, warsMap)) continue;
+        if (
+          !shouldClampShipOutsideBaseDefensePerimeter({
+            isInBattleRoom: false,
+            isTitanusActiveInZone: isTitanusActiveInShipZone,
+            isOwnerAtWarWithBase: areOwnersAtWar(ship.ownerId, b.ownerId, warsMap),
+          })
+        ) {
+          continue;
+        }
         const clampedDest = clampPointOutsideBaseDefensePerimeter(
           destX,
           destY,
@@ -7704,12 +7718,21 @@ function simulateWorldTick(dtSec: number): void {
       }
     }
 
-    // Impedir físicamente cruzar el perímetro de defensa de cualquier base con la que NO se esté en guerra (salvo cuando Titanus está activa en esta zona)
-    if (!isTitanusActiveInShipZone) {
+    // En escenario de batalla no hay impedimento físico para cruzar bases (aliadas o no).
+    // Fuera de batalla (y sin Titanus), impedir físicamente cruzar el perímetro de defensa de bases sin guerra declarada.
+    if (!shipBattleRoom && !isTitanusActiveInShipZone) {
       for (const b of shipZoneBases) {
         if (!b.ownerId || b.ownerId === ship.ownerId || b.isDestroyed) continue;
         if (Math.abs(b.x - ship.x) > 1650 || Math.abs(b.y - ship.y) > 1650) continue;
-        if (areOwnersAtWar(ship.ownerId, b.ownerId, warsMap)) continue;
+        if (
+          !shouldClampShipOutsideBaseDefensePerimeter({
+            isInBattleRoom: false,
+            isTitanusActiveInZone: isTitanusActiveInShipZone,
+            isOwnerAtWarWithBase: areOwnersAtWar(ship.ownerId, b.ownerId, warsMap),
+          })
+        ) {
+          continue;
+        }
         const clampedPos = clampPointOutsideBaseDefensePerimeter(
           ship.x,
           ship.y,
@@ -16234,12 +16257,24 @@ async function startServer() {
               );
               let tx = clampedDest.x;
               let ty = clampedDest.y;
-              // Impedir que una orden de movimiento entre al perímetro de defensa de una base sin guerra declarada (salvo durante la tregua global de Titanus)
-              if (!isTitanusCurrentlyActive) {
+              const activePlayerBattleRoom = world.warModeConfig?.enabled
+                ? findPlayerActiveWarModeBattleRoom(player.id, world.activeBattleRooms)
+                : null;
+              // En escenario de batalla NO hay impedimento de perímetro de base (aliada o no).
+              // Fuera de batalla (y sin tregua global de Titanus), impedir entrar al perímetro de una base sin guerra declarada.
+              if (!activePlayerBattleRoom && !isTitanusCurrentlyActive) {
                 for (const b of world.bases) {
                   if (getBaseZoneId(b) !== playerZoneId) continue;
                   if (!b.ownerId || b.ownerId === player.id || b.isDestroyed) continue;
-                  if (areOwnersAtWar(player.id, b.ownerId, warsMap)) continue;
+                  if (
+                    !shouldClampShipOutsideBaseDefensePerimeter({
+                      isInBattleRoom: false,
+                      isTitanusActiveInZone: isTitanusCurrentlyActive,
+                      isOwnerAtWarWithBase: areOwnersAtWar(player.id, b.ownerId, warsMap),
+                    })
+                  ) {
+                    continue;
+                  }
                   const clamped = clampPointOutsideBaseDefensePerimeter(
                     tx,
                     ty,
@@ -16257,9 +16292,6 @@ async function startServer() {
               const finalClampedDest = clampPointToZoneBounds(tx, ty, playerZoneId, 200);
               tx = finalClampedDest.x;
               ty = finalClampedDest.y;
-              const activePlayerBattleRoom = world.warModeConfig?.enabled
-                ? findPlayerActiveWarModeBattleRoom(player.id, world.activeBattleRooms)
-                : null;
               if (activePlayerBattleRoom) {
                 const arenaClamped = clampPointToWarModeBattleArena(
                   tx,
