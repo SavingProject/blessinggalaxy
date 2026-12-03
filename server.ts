@@ -10,6 +10,7 @@ import {
   applyTitanusAttackToBase,
   areOwnersAllied,
   areOwnersAtWar,
+  propagateWarToTargetClanMembers,
   BLESS_ALERT_RANGE,
   BLESS_COURIER_OUTBOUND_SPEED,
   BLESS_COURIER_RETURN_SPEED,
@@ -16090,7 +16091,7 @@ async function startServer() {
             }
             if (areOwnersAllied(player.id, targetBase.ownerId, alliances)) {
               res.status(400).json({
-                error: 'Los jugadores aliados no se atacan entre sí. Primero debes quitar la alianza.',
+                error: 'Los miembros de un mismo Clan son aliados y no se atacan entre sí.',
               });
               return;
             }
@@ -16125,6 +16126,15 @@ async function startServer() {
               : null;
 
           if (targetBaseObj && orderedShips.length > 0) {
+            if (targetBaseObj.ownerId) {
+              propagateWarToTargetClanMembers({
+                attackerId: player.id,
+                targetPlayerId: targetBaseObj.ownerId,
+                clans: world.clans || [],
+                players: world.players,
+                bidirectional: true,
+              });
+            }
             recordAttackHistoryEngagement({
               attackerId: player.id,
               defenderId: targetBaseObj.ownerId || targetBaseObj.id,
@@ -16551,7 +16561,7 @@ async function startServer() {
           const alliances = buildAlliancesMap();
           if (areOwnersAllied(player.id, targetPlayer.id, alliances)) {
             res.status(400).json({
-              error: 'Los jugadores que son aliados no se atacan entre sí; primero debes quitar la alianza.',
+              error: 'Los jugadores de un mismo Clan son aliados y no se atacan entre sí.',
             });
             return;
           }
@@ -16635,6 +16645,20 @@ async function startServer() {
 
           if (!alreadyDeclaredByMe) {
             player.declaredWarOnIds.push(targetPlayer.id);
+          }
+
+          // Si el jugador objetivo pertenece a un Clan, automáticamente entra en guerra con todos los integrantes de ese Clan
+          const clanWarProp = propagateWarToTargetClanMembers({
+            attackerId: player.id,
+            targetPlayerId: targetPlayer.id,
+            clans: world.clans || [],
+            players: world.players,
+            bidirectional: true,
+          });
+          for (const clanEnemyId of clanWarProp.affectedEnemyPlayerIds) {
+            if (clanEnemyId !== targetPlayer.id) {
+              recordPvpCombatActivity(player.id, clanEnemyId, nowWarMs);
+            }
           }
 
           let openedBattleRoom: WarModeBattleRoom | null = null;
@@ -17901,258 +17925,19 @@ async function startServer() {
         }
 
         case 'propose_alliance':
-        case 'toggle_alliance': {
-          const targetPlayerId = String(payload?.targetPlayerId || '');
-          const targetPlayer = world.players[targetPlayerId];
-          if (!targetPlayer || targetPlayerId === player.id) {
-            res.status(404).json({ error: 'Comandante objetivo no válido.' });
-            return;
-          }
-          if (getPlayerZoneId(targetPlayer) !== getPlayerZoneId(player)) {
-            res.status(400).json({
-              error: 'Solo puedes gestionar alianzas con comandantes de tu misma zona galáctica.',
-            });
-            return;
-          }
-          if (!Array.isArray(player.alliedPlayerIds)) player.alliedPlayerIds = [];
-          if (!Array.isArray(targetPlayer.alliedPlayerIds)) targetPlayer.alliedPlayerIds = [];
-          if (!Array.isArray(player.pendingAllianceRequestsFrom)) {
-            player.pendingAllianceRequestsFrom = [];
-          }
-          if (!Array.isArray(targetPlayer.pendingAllianceRequestsFrom)) {
-            targetPlayer.pendingAllianceRequestsFrom = [];
-          }
-
-          const isCurrentlyAllied = player.alliedPlayerIds.includes(targetPlayerId);
-          if (isCurrentlyAllied && action === 'toggle_alliance') {
-            player.alliedPlayerIds = player.alliedPlayerIds.filter((id) => id !== targetPlayerId);
-            targetPlayer.alliedPlayerIds = targetPlayer.alliedPlayerIds.filter(
-              (id) => id !== player.id
-            );
-            saveWorldToDisk(world);
-            broadcastStateSnapshot(true);
-            res.json({
-              ok: true,
-              message: `Alianza diplomática finalizada con ${targetPlayer.username}.`,
-            });
-            return;
-          }
-
-          if (areOwnersAtWar(player.id, targetPlayerId, buildWarsMap())) {
-            res.status(400).json({
-              error: 'No puedes proponer ni firmar una alianza con un comandante con el que estás en guerra. Primero debes suspender la guerra.',
-            });
-            return;
-          }
-
-          // Si el otro jugador ya nos había enviado una propuesta de alianza previamente, aceptarla directamente ejecuta la alianza
-          if (player.pendingAllianceRequestsFrom.includes(targetPlayerId)) {
-            const acceptedState = acceptAllianceProposalState({
-              accepterId: player.id,
-              proposerId: targetPlayerId,
-              accepterAllies: player.alliedPlayerIds,
-              proposerAllies: targetPlayer.alliedPlayerIds,
-              accepterPendingRequests: player.pendingAllianceRequestsFrom,
-              proposerPendingRequests: targetPlayer.pendingAllianceRequestsFrom,
-            });
-            player.alliedPlayerIds = acceptedState.updatedAccepterAllies;
-            targetPlayer.alliedPlayerIds = acceptedState.updatedProposerAllies;
-            player.pendingAllianceRequestsFrom = acceptedState.updatedAccepterPendingRequests;
-            targetPlayer.pendingAllianceRequestsFrom = acceptedState.updatedProposerPendingRequests;
-
-            for (const s of world.ships) {
-              if (
-                (s.ownerId === player.id && s.targetBaseId === targetPlayer.baseId) ||
-                (s.ownerId === targetPlayerId && s.targetBaseId === player.baseId)
-              ) {
-                s.order = 'defend';
-                s.targetBaseId = null;
-              }
-            }
-
-            const myBase = player.baseId
-              ? world.bases.find((b) => b.id === player.baseId) || null
-              : null;
-            pushGalaxyMessage({
-              recipientId: targetPlayer.id,
-              senderId: player.id,
-              senderName: player.username,
-              subject: `¡Alianza Aceptada! — ${player.username} aceptó tu propuesta`,
-              body: `El Comandante ${player.username} ha aceptado tu propuesta de alianza. La alianza está activa: sus bases, defensas y naves ahora son aliadas y no se atacarán entre sí.`,
-              category: 'alliance',
-              urgent: false,
-              read: false,
-              alertDismissed: true,
-              relatedBaseId: myBase?.id,
-              relatedBaseName: myBase?.name,
-              relatedBaseX: myBase?.x,
-              relatedBaseY: myBase?.y,
-            });
-
-            saveWorldToDisk(world);
-            broadcastStateSnapshot(true);
-            res.json({
-              ok: true,
-              message: `¡Alianza aceptada y ejecutada con ${targetPlayer.username}!`,
-            });
-            return;
-          }
-
-          // Enviar propuesta de alianza: para que la alianza se ejecute, el otro jugador debe aceptarla
-          const proposal = createAllianceProposalState({
-            proposerId: player.id,
-            targetId: targetPlayerId,
-            proposerAllies: player.alliedPlayerIds,
-            targetAllies: targetPlayer.alliedPlayerIds,
-            targetPendingRequests: targetPlayer.pendingAllianceRequestsFrom,
-          });
-
-          if (!proposal.allowed) {
-            res.status(400).json({
-              error: proposal.reason || 'No se pudo enviar la propuesta de alianza.',
-            });
-            return;
-          }
-
-          targetPlayer.pendingAllianceRequestsFrom = proposal.updatedTargetPendingRequests;
-          const myBase = player.baseId
-            ? world.bases.find((b) => b.id === player.baseId) || null
-            : null;
-
-          pushGalaxyMessage({
-            recipientId: targetPlayer.id,
-            senderId: player.id,
-            senderName: player.username,
-            subject: `Propuesta de Alianza de ${player.username}`,
-            body: `El Comandante ${player.username}${myBase ? ` (Base ${myBase.name} [${myBase.x}, ${myBase.y}])` : ''} te ha enviado una propuesta de Alianza Diplomática. Para que la alianza se ejecute debes aceptarla en la sección de Alianzas o al seleccionar su base.`,
-            category: 'alliance_request',
-            urgent: false,
-            read: false,
-            alertDismissed: true,
-            relatedBaseId: myBase?.id,
-            relatedBaseName: myBase?.name,
-            relatedBaseX: myBase?.x,
-            relatedBaseY: myBase?.y,
-          });
-
-          saveWorldToDisk(world);
-          broadcastStateSnapshot(true);
-          res.json({
-            ok: true,
-            message: `Propuesta de alianza enviada a ${targetPlayer.username}. Para que la alianza se ejecute, ${targetPlayer.username} debe aceptarla.`,
-          });
-          return;
-        }
-
-        case 'accept_alliance': {
-          const proposerId = String(payload?.targetPlayerId || payload?.proposerId || '');
-          const proposer = world.players[proposerId];
-          if (!proposer || proposerId === player.id) {
-            res.status(404).json({ error: 'Comandante solicitante no válido.' });
-            return;
-          }
-          if (getPlayerZoneId(proposer) !== getPlayerZoneId(player)) {
-            res.status(400).json({
-              error: 'Solo puedes aceptar alianzas con comandantes de tu misma zona galáctica.',
-            });
-            return;
-          }
-          if (!Array.isArray(player.alliedPlayerIds)) player.alliedPlayerIds = [];
-          if (!Array.isArray(proposer.alliedPlayerIds)) proposer.alliedPlayerIds = [];
-          if (!Array.isArray(player.pendingAllianceRequestsFrom)) {
-            player.pendingAllianceRequestsFrom = [];
-          }
-          if (!Array.isArray(proposer.pendingAllianceRequestsFrom)) {
-            proposer.pendingAllianceRequestsFrom = [];
-          }
-
-          if (areOwnersAtWar(player.id, proposerId, buildWarsMap())) {
-            res.status(400).json({
-              error: 'No puedes aceptar una alianza mientras estés en guerra con este comandante. Primero suspende la guerra.',
-            });
-            return;
-          }
-
-          const acceptedState = acceptAllianceProposalState({
-            accepterId: player.id,
-            proposerId,
-            accepterAllies: player.alliedPlayerIds,
-            proposerAllies: proposer.alliedPlayerIds,
-            accepterPendingRequests: player.pendingAllianceRequestsFrom,
-            proposerPendingRequests: proposer.pendingAllianceRequestsFrom,
-          });
-
-          if (!acceptedState.accepted) {
-            res.status(400).json({
-              error: 'No hay una propuesta de alianza pendiente de este comandante.',
-            });
-            return;
-          }
-
-          player.alliedPlayerIds = acceptedState.updatedAccepterAllies;
-          proposer.alliedPlayerIds = acceptedState.updatedProposerAllies;
-          player.pendingAllianceRequestsFrom = acceptedState.updatedAccepterPendingRequests;
-          proposer.pendingAllianceRequestsFrom = acceptedState.updatedProposerPendingRequests;
-
-          for (const s of world.ships) {
-            if (
-              (s.ownerId === player.id && s.targetBaseId === proposer.baseId) ||
-              (s.ownerId === proposerId && s.targetBaseId === player.baseId)
-            ) {
-              s.order = 'defend';
-              s.targetBaseId = null;
-            }
-          }
-
-          const myBase = player.baseId
-            ? world.bases.find((b) => b.id === player.baseId) || null
-            : null;
-          pushGalaxyMessage({
-            recipientId: proposer.id,
-            senderId: player.id,
-            senderName: player.username,
-            subject: `¡Alianza Ejecutada! — ${player.username} aceptó tu propuesta`,
-            body: `El Comandante ${player.username} ha aceptado tu propuesta de alianza. Sus armas y naves no se atacarán entre sí.`,
-            category: 'alliance',
-            urgent: false,
-            read: false,
-            alertDismissed: true,
-            relatedBaseId: myBase?.id,
-            relatedBaseName: myBase?.name,
-            relatedBaseX: myBase?.x,
-            relatedBaseY: myBase?.y,
-          });
-
-          saveWorldToDisk(world);
-          broadcastStateSnapshot(true);
-          res.json({
-            ok: true,
-            message: `¡Alianza aceptada y ejecutada con ${proposer.username}!`,
-          });
-          return;
-        }
-
+        case 'toggle_alliance':
+        case 'accept_alliance':
         case 'reject_alliance': {
-          const targetPlayerId = String(payload?.targetPlayerId || '');
-          const targetPlayer = world.players[targetPlayerId];
-          if (!targetPlayer || targetPlayerId === player.id) {
-            res.status(404).json({ error: 'Comandante no válido.' });
-            return;
-          }
-          if (Array.isArray(player.pendingAllianceRequestsFrom)) {
-            player.pendingAllianceRequestsFrom = player.pendingAllianceRequestsFrom.filter(
-              (id) => id !== targetPlayerId
-            );
-          }
-          if (Array.isArray(targetPlayer.pendingAllianceRequestsFrom)) {
-            targetPlayer.pendingAllianceRequestsFrom =
-              targetPlayer.pendingAllianceRequestsFrom.filter((id) => id !== player.id);
-          }
+          player.pendingAllianceRequestsFrom = [];
+          reconcileClansAndSyncAlliances({
+            clans: world.clans || [],
+            players: world.players,
+          });
           saveWorldToDisk(world);
           broadcastStateSnapshot(true);
-          res.json({
-            ok: true,
-            message: `Solicitud de alianza con ${targetPlayer.username} descartada.`,
+          res.status(400).json({
+            error:
+              'Las alianzas individuales han sido eliminadas. Solamente pueden ser aliados los jugadores que pertenecen a un mismo Clan.',
           });
           return;
         }

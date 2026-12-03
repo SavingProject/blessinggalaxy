@@ -31,6 +31,7 @@ import {
   buildGalaxyPlayerRankings,
   buildZoneClanRankings,
   BLESS2_CLAN_RANKING_REWARDS_BY_PLACE,
+  getEffectiveBless2ClanRankingRewardsByPlace,
   CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS,
   getDestroyedBaseReconstructionStatus,
   RankingCategoryTab,
@@ -3584,60 +3585,6 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                     </div>
                   </div>
 
-                  {incomingProposalUsers.length > 0 && (
-                    <div
-                      data-testid="incoming-alliance-requests-panel"
-                      className="p-4 rounded-xl bg-emerald-950/35 border border-emerald-400/60 space-y-2.5"
-                    >
-                      <div className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
-                        Propuestas de Alianza Recibidas Pendientes de tu Aceptación ({incomingProposalUsers.length})
-                      </div>
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                        {incomingProposalUsers.map((requester) => {
-                          const reqBase = world.bases.find((b) => b.id === requester.baseId);
-                          return (
-                            <div
-                              key={requester.id}
-                              data-testid={`incoming-alliance-request-${requester.id}`}
-                              className="p-3 rounded-lg bg-slate-950/90 border border-emerald-500/50 flex items-center justify-between gap-2"
-                            >
-                              <div className="min-w-0">
-                                <div className="text-xs font-bold text-white truncate">
-                                  {requester.username}
-                                </div>
-                                <div className="text-[11px] text-slate-400 truncate">
-                                  {reqBase ? `${reqBase.name} (Nv ${reqBase.level})` : 'Sin Base'}
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <button
-                                  type="button"
-                                  data-testid={`accept-alliance-btn-${requester.id}`}
-                                  onClick={() =>
-                                    onAction('accept_alliance', { targetPlayerId: requester.id })
-                                  }
-                                  className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold cursor-pointer"
-                                >
-                                  Aceptar Alianza
-                                </button>
-                                <button
-                                  type="button"
-                                  data-testid={`reject-alliance-btn-${requester.id}`}
-                                  onClick={() =>
-                                    onAction('reject_alliance', { targetPlayerId: requester.id })
-                                  }
-                                  className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
-                                >
-                                  Rechazar
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
                   <div
                     data-testid="diplomacy-all-users-grid"
                     className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 max-h-[52vh] overflow-y-auto pr-1"
@@ -3645,7 +3592,7 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                     {filteredOtherUsers.length === 0 && (
                       <div className="col-span-full py-8 px-4 rounded-xl bg-slate-900/70 border border-slate-800 text-center text-xs text-slate-400">
                         {diplomacyFilter === 'allies'
-                          ? 'No hay miembros de la alianza que coincidan con el filtro actual.'
+                          ? 'No hay aliados de tu Clan que coincidan con el filtro actual.'
                           : diplomacyFilter === 'enemies'
                           ? 'No tienes enemigos en guerra que coincidan con el filtro actual.'
                           : diplomacyFilter === 'neutral'
@@ -3667,12 +3614,11 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                       const iDeclaredWar = (currentPlayer.declaredWarOnIds || []).includes(
                         other.id
                       );
-                      const theyProposedToMe = (
-                        currentPlayer.pendingAllianceRequestsFrom || []
-                      ).includes(other.id);
-                      const iProposedToThem = (
-                        other.pendingAllianceRequestsFrom || []
-                      ).includes(currentPlayer.id);
+                      const otherClan = (world.clans || []).find(
+                        (c) =>
+                          (other.clanId && c.id === other.clanId) ||
+                          (Array.isArray(c.memberIds) && c.memberIds.includes(other.id))
+                      );
                       const otherBase = world.bases.find((b) => b.id === other.baseId);
                       return (
                         <div
@@ -3690,22 +3636,14 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                   isAtWar
                                     ? 'text-rose-400'
                                     : isAllied
-                                    ? 'text-sky-400'
-                                    : theyProposedToMe
                                     ? 'text-emerald-400'
-                                    : iProposedToThem
-                                    ? 'text-amber-300'
                                     : 'text-slate-400'
                                 }`}
                               >
                                 {isAtWar
                                   ? 'EN GUERRA'
                                   : isAllied
-                                  ? 'ALIADO ACTIVO'
-                                  : theyProposedToMe
-                                  ? 'TE PROPUSO ALIANZA'
-                                  : iProposedToThem
-                                  ? 'PROPUESTA ENVIADA'
+                                  ? 'ALIADO DE CLAN'
                                   : 'NEUTRAL'}
                               </span>
                             </div>
@@ -3713,58 +3651,18 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                               Base:{' '}
                               {otherBase ? `${otherBase.name} (Nv ${otherBase.level})` : 'Sin Base'}
                             </div>
+                            {otherClan && (
+                              <div className="text-[11px] font-bold text-violet-300 mt-1">
+                                🛡 Clan: {otherClan.name}
+                              </div>
+                            )}
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2">
-                            {!isAtWar && (
-                              <>
-                                {isAllied ? (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onAction('toggle_alliance', { targetPlayerId: other.id })
-                                    }
-                                    className="flex-1 py-1.5 px-3 rounded text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer bg-rose-900/70 hover:bg-rose-800 text-rose-200"
-                                  >
-                                    Quitar Alianza
-                                  </button>
-                                ) : theyProposedToMe ? (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        onAction('accept_alliance', { targetPlayerId: other.id })
-                                      }
-                                      className="flex-1 py-1.5 px-3 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold whitespace-nowrap cursor-pointer"
-                                    >
-                                      Aceptar Alianza
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        onAction('reject_alliance', { targetPlayerId: other.id })
-                                      }
-                                      className="py-1.5 px-2.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold whitespace-nowrap cursor-pointer"
-                                    >
-                                      Rechazar
-                                    </button>
-                                  </>
-                                ) : iProposedToThem ? (
-                                  <span className="flex-1 py-1.5 px-3 rounded bg-sky-950/80 border border-sky-500/40 text-sky-300 text-xs font-bold text-center whitespace-nowrap">
-                                    Propuesta Enviada (Esperando)
-                                  </span>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onAction('propose_alliance', { targetPlayerId: other.id })
-                                    }
-                                    className="flex-1 py-1.5 px-3 rounded text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer bg-sky-600 hover:bg-sky-500 text-white"
-                                  >
-                                    Proponer Alianza
-                                  </button>
-                                )}
-                              </>
+                            {isAllied && (
+                              <span className="flex-1 py-1.5 px-3 rounded bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 text-xs font-bold text-center whitespace-nowrap">
+                                🛡 Compañero de Clan
+                              </span>
                             )}
                             {otherBase && !isAllied && !isAtWar && (
                               <button
@@ -3775,7 +3673,7 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                     targetPlayerId: other.id,
                                   });
                                 }}
-                                className="py-1.5 px-3 rounded bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                                className="flex-1 py-1.5 px-3 rounded bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
                               >
                                 Atacar (Declarar Guerra)
                               </button>
@@ -5199,57 +5097,7 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                     </div>
                   </div>
 
-                  {incomingAlliancePlayers.length > 0 && (
-                    <div
-                      data-testid="war-allies-incoming-proposals"
-                      className="p-4 rounded-xl bg-emerald-950/35 border border-emerald-400/60 space-y-2.5"
-                    >
-                      <h4 className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
-                        Solicitudes de Alianza Pendientes de tu Aceptación ({incomingAlliancePlayers.length})
-                      </h4>
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                        {incomingAlliancePlayers.map((reqPlayer) => {
-                          const reqBase = world.bases.find((b) => b.id === reqPlayer.baseId);
-                          return (
-                            <div
-                              key={reqPlayer.id}
-                              className="p-3 rounded-lg bg-slate-950 border border-emerald-500/50 flex items-center justify-between gap-2"
-                            >
-                              <div className="min-w-0">
-                                <div className="text-xs font-bold text-white truncate">
-                                  {reqPlayer.username}
-                                </div>
-                                <div className="text-[10px] text-slate-400 truncate">
-                                  {reqBase ? `${reqBase.name} (Nv ${reqBase.level})` : 'Sin Base'}
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                <button
-                                  type="button"
-                                  data-testid={`war-allies-accept-btn-${reqPlayer.id}`}
-                                  onClick={() =>
-                                    onAction('accept_alliance', { targetPlayerId: reqPlayer.id })
-                                  }
-                                  className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-extrabold cursor-pointer"
-                                >
-                                  Aceptar Alianza
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    onAction('reject_alliance', { targetPlayerId: reqPlayer.id })
-                                  }
-                                  className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-bold cursor-pointer"
-                                >
-                                  Rechazar
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
+                  {/* Las alianzas se establecen exclusivamente perteneciendo a un mismo Clan */}
 
                   {/* Barra de Filtros: Todos, Miembros de la Alianza, Enemigos en Guerra y Estados Neutrales */}
                   <div
@@ -5490,16 +5338,9 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                         Ver
                                       </button>
                                     )}
-                                    <button
-                                      type="button"
-                                      data-testid={`remove-ally-btn-${ally.id}`}
-                                      onClick={() =>
-                                        onAction('toggle_alliance', { targetPlayerId: ally.id })
-                                      }
-                                      className="px-3 py-1.5 rounded bg-rose-800 hover:bg-rose-700 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
-                                    >
-                                      Quitar Alianza
-                                    </button>
+                                    <span className="px-2.5 py-1 rounded bg-emerald-950 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold whitespace-nowrap">
+                                      🛡 Aliado de Clan
+                                    </span>
                                   </div>
                                 </div>
                               );
@@ -5507,7 +5348,7 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
 
                             {alliedPlayers.length === 0 && (
                               <div className="py-6 text-center text-xs text-slate-400">
-                                No tienes aliados activos en este momento. Puedes proponer alianzas con todos los comandantes abajo.
+                                No tienes aliados de Clan activos en este momento. Únete o crea un Clan en la sección Clanes para tener aliados.
                               </div>
                             )}
                           </div>
@@ -5516,7 +5357,7 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                     </div>
                   )}
 
-                  {/* Directorio Completo de Todos los Usuarios Neutrales sin Excepción para Proponer Alianza o Declarar Guerra */}
+                  {/* Directorio Completo de Todos los Usuarios Neutrales sin Excepción para Declarar Guerra */}
                   {(diplomacyFilter === 'all' || diplomacyFilter === 'neutral') && (
                     <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-2.5">
                       <h4 className="text-xs font-bold text-sky-300 uppercase tracking-wider">
@@ -5534,12 +5375,11 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                   .minCenterDistance
                               )
                             : 4633;
-                          const theyProposed = (
-                            currentPlayer.pendingAllianceRequestsFrom || []
-                          ).includes(neutral.id);
-                          const iProposed = (
-                            neutral.pendingAllianceRequestsFrom || []
-                          ).includes(currentPlayer.id);
+                          const neutralClan = (world.clans || []).find(
+                            (c) =>
+                              (neutral.clanId && c.id === neutral.clanId) ||
+                              (Array.isArray(c.memberIds) && c.memberIds.includes(neutral.id))
+                          );
                           return (
                             <div
                               key={neutral.id}
@@ -5555,35 +5395,13 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                     ? `${nBase.name} · Dist mín guerra: ${minDist}u`
                                     : 'Sin Base'}
                                 </div>
+                                {neutralClan && (
+                                  <div className="text-[10px] font-bold text-violet-300 truncate">
+                                    🛡 Clan: {neutralClan.name}
+                                  </div>
+                                )}
                               </div>
                               <div className="flex items-center gap-1 shrink-0">
-                                {theyProposed ? (
-                                  <button
-                                    type="button"
-                                    data-testid={`accept-alliance-neutral-btn-${neutral.id}`}
-                                    onClick={() =>
-                                      onAction('accept_alliance', { targetPlayerId: neutral.id })
-                                    }
-                                    className="px-2 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-extrabold cursor-pointer"
-                                  >
-                                    Aceptar Alianza
-                                  </button>
-                                ) : iProposed ? (
-                                  <span className="px-2 py-1 rounded bg-sky-950 border border-sky-500/40 text-sky-300 text-[10px] font-bold">
-                                    Enviada
-                                  </span>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    data-testid={`propose-alliance-btn-${neutral.id}`}
-                                    onClick={() =>
-                                      onAction('propose_alliance', { targetPlayerId: neutral.id })
-                                    }
-                                    className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold cursor-pointer"
-                                  >
-                                    Proponer Alianza
-                                  </button>
-                                )}
                                 {nBase && (
                                   <button
                                     type="button"
@@ -5810,43 +5628,7 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                               {activeMessage.body}
                             </p>
 
-                            {activeMessage.category === 'alliance_request' &&
-                              activeMessage.senderId &&
-                              (currentPlayer.pendingAllianceRequestsFrom || []).includes(
-                                activeMessage.senderId
-                              ) && (
-                                <div className="p-3 rounded-lg bg-emerald-950/40 border border-emerald-500/50 flex flex-wrap items-center justify-between gap-2">
-                                  <span className="text-xs font-bold text-emerald-200">
-                                    ¿Aceptar propuesta de alianza de {activeMessage.senderName}?
-                                  </span>
-                                  <div className="flex items-center gap-2">
-                                    <button
-                                      type="button"
-                                      data-testid="message-accept-alliance-btn"
-                                      onClick={() =>
-                                        onAction('accept_alliance', {
-                                          targetPlayerId: activeMessage.senderId,
-                                        })
-                                      }
-                                      className="px-3 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold cursor-pointer"
-                                    >
-                                      Aceptar Alianza
-                                    </button>
-                                    <button
-                                      type="button"
-                                      data-testid="message-reject-alliance-btn"
-                                      onClick={() =>
-                                        onAction('reject_alliance', {
-                                          targetPlayerId: activeMessage.senderId,
-                                        })
-                                      }
-                                      className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold cursor-pointer"
-                                    >
-                                      Rechazar
-                                    </button>
-                                  </div>
-                                </div>
-                              )}
+                            {/* Las alianzas se establecen exclusivamente mediante Clanes */}
 
                             {typeof activeMessage.relatedBaseX === 'number' &&
                               typeof activeMessage.relatedBaseY === 'number' && (
@@ -6047,15 +5829,21 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                       <div className="text-xs font-extrabold text-emerald-300 uppercase tracking-wide flex items-center gap-2">
                         <span>🛡️ {lang === 'en' ? `Clan Ranking (Zone ${effectiveZoneId})` : `Ranking por Clanes (Zona ${effectiveZoneId})`}</span>
                         <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-[10.5px] font-mono-num text-emerald-200">
-                          {lang === 'en'
-                            ? 'Bless 2 Top 3: 150 / 100 / 50 BLOCK'
-                            : 'Premio Bless 2 Top 3: 1º 150 · 2º 100 · 3º 50 BLOCK'}
+                          {(() => {
+                            const clanRew = getEffectiveBless2ClanRankingRewardsByPlace();
+                            return lang === 'en'
+                              ? `Bless 2 Top 3: ${clanRew[0]} / ${clanRew[1]} / ${clanRew[2]} BLOCK`
+                              : `Premio Bless 2 Top 3: 1º ${clanRew[0]} · 2º ${clanRew[1]} · 3º ${clanRew[2]} BLOCK`;
+                          })()}
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-300 mt-1">
-                        {lang === 'en'
-                          ? `Each clan earns the sum of Battle Points gained by all its members after forming the clan, plus +${CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS[0]} to +${CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS[6]} bonus points for members ranked #1–#7 in Zone Destroyed Ships & Defenses. When Bless 2 appears, 1st (${BLESS2_CLAN_RANKING_REWARDS_BY_PLACE[0]} Block), 2nd (${BLESS2_CLAN_RANKING_REWARDS_BY_PLACE[1]} Block) and 3rd (${BLESS2_CLAN_RANKING_REWARDS_BY_PLACE[2]} Block) clans automatically distribute their Block equitably according to each member's position in the clan (including the creator).`
-                          : `Cada clan suma los Puntos de Batalla que ganen todos sus integrantes después de formar el clan + entre ${CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS[0]} y ${CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS[6]} puntos por integrantes ubicados entre las posiciones 1 y 7 de Naves y Defensas Destruidas de la zona (1º +10 pts ... 7º +1 pt). Cuando Bless 2 aparece, premia al 1er (${BLESS2_CLAN_RANKING_REWARDS_BY_PLACE[0]} Block), 2do (${BLESS2_CLAN_RANKING_REWARDS_BY_PLACE[1]} Block) y 3er lugar (${BLESS2_CLAN_RANKING_REWARDS_BY_PLACE[2]} Block), distribuidos automáticamente y equitativamente de acuerdo a la posición de cada miembro en el clan incluyendo al creador.`}
+                        {(() => {
+                          const clanRew = getEffectiveBless2ClanRankingRewardsByPlace();
+                          return lang === 'en'
+                            ? `Each clan earns the sum of Battle Points gained by all its members after forming the clan, plus +${CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS[0]} to +${CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS[6]} bonus points for members ranked #1–#7 in Zone Destroyed Ships & Defenses. When Bless 2 appears, 1st (${clanRew[0]} Block), 2nd (${clanRew[1]} Block) and 3rd (${clanRew[2]} Block) clans automatically distribute their Block equitably according to each member's position in the clan (including the creator).`
+                            : `Cada clan suma los Puntos de Batalla que ganen todos sus integrantes después de formar el clan + entre ${CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS[0]} y ${CLAN_DESTROYED_UNITS_TOP7_BONUS_POINTS[6]} puntos por integrantes ubicados entre las posiciones 1 y 7 de Naves y Defensas Destruidas de la zona (1º +10 pts ... 7º +1 pt). Cuando Bless 2 aparece, premia al 1er (${clanRew[0]} Block), 2do (${clanRew[1]} Block) y 3er lugar (${clanRew[2]} Block), distribuidos automáticamente y equitativamente de acuerdo a la posición de cada miembro en el clan incluyendo al creador.`;
+                        })()}
                       </p>
                     </div>
                     <span className="px-2.5 py-0.5 rounded bg-emerald-950 border border-emerald-500/40 text-[11px] font-mono-num text-emerald-300 shrink-0">

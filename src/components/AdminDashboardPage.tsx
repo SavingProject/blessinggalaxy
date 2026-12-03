@@ -6087,6 +6087,135 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   </span>
                 </div>
               </div>
+
+              {/* Cantidades que Bless 2 reparte (Ranking Individual 1.º al 7.º y Ranking de Clanes 1.º al 3.º) */}
+              <div
+                data-testid="admin-bless2-rewards-config"
+                className="mt-2 rounded-lg border border-fuchsia-500/30 bg-slate-900/80 p-3 space-y-3"
+              >
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                    <h4 className="text-[11px] font-extrabold uppercase tracking-wider text-fuchsia-300">
+                      Cantidades que Bless 2 reparte · Ranking Individual (1.º al 7.º Lugar por Sección)
+                    </h4>
+                    <span className="text-[10px] font-mono text-fuchsia-200/80">
+                      Se aplica a cada una de las 4 secciones de Ranking (Block)
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2">
+                    {[0, 1, 2, 3, 4, 5, 6].map((idx) => {
+                      const defaultVals = [15, 12, 10, 7, 5, 3, 1];
+                      const currentArr = Array.isArray(
+                        specialShipsSchedule.bless2.rankingRewardsByPlace
+                      )
+                        ? specialShipsSchedule.bless2.rankingRewardsByPlace
+                        : defaultVals;
+                      const placeVal =
+                        typeof currentArr[idx] === 'number' && Number.isFinite(currentArr[idx])
+                          ? currentArr[idx]
+                          : defaultVals[idx];
+                      return (
+                        <div key={`bless2-rank-place-${idx + 1}`}>
+                          <label className="block text-[10px] font-bold text-slate-300 mb-0.5">
+                            {idx + 1}.º Lugar (Block)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100000000}
+                            step={1}
+                            data-testid={`admin-bless2-rank-reward-input-${idx + 1}`}
+                            value={placeVal}
+                            onChange={(e) => {
+                              const val = Math.max(0, Math.round(Number(e.target.value) || 0));
+                              setSpecialShipsSchedule((prev) => {
+                                const baseArr = Array.isArray(prev.bless2.rankingRewardsByPlace)
+                                  ? [...prev.bless2.rankingRewardsByPlace]
+                                  : [...defaultVals];
+                                while (baseArr.length < 7) {
+                                  baseArr.push(defaultVals[baseArr.length] ?? 0);
+                                }
+                                baseArr[idx] = val;
+                                return {
+                                  ...prev,
+                                  bless2: {
+                                    ...prev.bless2,
+                                    rankingRewardsByPlace: baseArr,
+                                  },
+                                };
+                              });
+                            }}
+                            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs font-mono font-bold text-emerald-300 focus:border-fuchsia-400 focus:outline-none"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="border-t border-slate-800 pt-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                    <h4 className="text-[11px] font-extrabold uppercase tracking-wider text-fuchsia-300">
+                      Cantidades que Bless 2 reparte · Ranking de Clanes (1.º, 2.º y 3.º Lugar)
+                    </h4>
+                    <span className="text-[10px] font-mono text-fuchsia-200/80">
+                      Se reparte en partes iguales entre los miembros del Clan ganador (Block)
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    {[0, 1, 2].map((idx) => {
+                      const defaultClanVals = [150, 100, 50];
+                      const currentClanArr = Array.isArray(
+                        specialShipsSchedule.bless2.clanRankingRewardsByPlace
+                      )
+                        ? specialShipsSchedule.bless2.clanRankingRewardsByPlace
+                        : defaultClanVals;
+                      const clanPlaceVal =
+                        typeof currentClanArr[idx] === 'number' &&
+                        Number.isFinite(currentClanArr[idx])
+                          ? currentClanArr[idx]
+                          : defaultClanVals[idx];
+                      return (
+                        <div key={`bless2-clan-place-${idx + 1}`}>
+                          <label className="block text-[10px] font-bold text-slate-300 mb-0.5">
+                            {idx + 1}.º Lugar de Clan (Block Total)
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100000000}
+                            step={1}
+                            data-testid={`admin-bless2-clan-reward-input-${idx + 1}`}
+                            value={clanPlaceVal}
+                            onChange={(e) => {
+                              const val = Math.max(0, Math.round(Number(e.target.value) || 0));
+                              setSpecialShipsSchedule((prev) => {
+                                const baseClanArr = Array.isArray(
+                                  prev.bless2.clanRankingRewardsByPlace
+                                )
+                                  ? [...prev.bless2.clanRankingRewardsByPlace]
+                                  : [...defaultClanVals];
+                                while (baseClanArr.length < 3) {
+                                  baseClanArr.push(defaultClanVals[baseClanArr.length] ?? 0);
+                                }
+                                baseClanArr[idx] = val;
+                                return {
+                                  ...prev,
+                                  bless2: {
+                                    ...prev.bless2,
+                                    clanRankingRewardsByPlace: baseClanArr,
+                                  },
+                                };
+                              });
+                            }}
+                            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs font-mono font-bold text-amber-300 focus:border-fuchsia-400 focus:outline-none"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>

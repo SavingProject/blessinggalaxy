@@ -6424,6 +6424,9 @@ import {
   selectNextClanOwnerByWealth,
   calculateClanEquitableBaseRestoreContributions,
   reconcileClansAndSyncAlliances,
+  propagateWarToTargetClanMembers,
+  getEffectiveBless2RankingRewardsByPlace,
+  getEffectiveBless2ClanRankingRewardsByPlace,
   computeUnobstructedFleetArrangement,
   getUnnecessaryLocalStorageKeysToPurge,
 } from './rules';
@@ -10099,6 +10102,139 @@ test('battle scenario removes all base defense perimeter impediments (allied or 
   );
 });
 
+test('Clan-only alliances, automatic clan-wide enemy status on war, and Admin configurable Bless 2 rewards', () => {
+  const players: Record<
+    string,
+    {
+      id: string;
+      username: string;
+      blocks: number;
+      crystals: number;
+      clanId?: string | null;
+      alliedPlayerIds: string[];
+      declaredWarOnIds?: string[];
+      pendingAllianceRequestsFrom?: string[];
+    }
+  > = {
+    'p-attacker': {
+      id: 'p-attacker',
+      username: 'AttackerSolo',
+      blocks: 5000,
+      crystals: 2000,
+      clanId: null,
+      alliedPlayerIds: ['p-old-individual-ally'],
+      declaredWarOnIds: [],
+      pendingAllianceRequestsFrom: ['p-old-proposer'],
+    },
+    'p-old-individual-ally': {
+      id: 'p-old-individual-ally',
+      username: 'OldIndividualAlly',
+      blocks: 5000,
+      crystals: 2000,
+      clanId: null,
+      alliedPlayerIds: ['p-attacker'],
+      declaredWarOnIds: [],
+      pendingAllianceRequestsFrom: [],
+    },
+    'p-clan-1': {
+      id: 'p-clan-1',
+      username: 'ClanLeader',
+      blocks: 12000,
+      crystals: 5000,
+      clanId: 'clan-alpha',
+      alliedPlayerIds: [],
+      declaredWarOnIds: [],
+    },
+    'p-clan-2': {
+      id: 'p-clan-2',
+      username: 'ClanMemberTwo',
+      blocks: 8000,
+      crystals: 3000,
+      clanId: 'clan-alpha',
+      alliedPlayerIds: ['p-old-individual-ally'],
+      declaredWarOnIds: [],
+    },
+    'p-clan-3': {
+      id: 'p-clan-3',
+      username: 'ClanMemberThree',
+      blocks: 7000,
+      crystals: 2500,
+      clanId: 'clan-alpha',
+      alliedPlayerIds: [],
+      declaredWarOnIds: [],
+    },
+  };
 
+  const clans = [
+    {
+      id: 'clan-alpha',
+      name: 'Alpha Guardians',
+      zoneId: 1,
+      ownerId: 'p-clan-1',
+      ownerName: 'ClanLeader',
+      memberIds: ['p-clan-1', 'p-clan-2', 'p-clan-3'],
+      pendingJoinRequestPlayerIds: [],
+      pendingInvitePlayerIds: [],
+      memberRestoreAuthorizations: {
+        'p-clan-1': true,
+        'p-clan-2': true,
+        'p-clan-3': true,
+      },
+      createdAt: 1000,
+      updatedAt: 1000,
+    },
+  ];
 
+  // 1. Reconcile clans: individual non-clan alliances and pending alliance requests are removed; only clanmates are allies
+  reconcileClansAndSyncAlliances({ clans, players });
+  assert.deepEqual(players['p-attacker'].alliedPlayerIds, []);
+  assert.deepEqual(players['p-attacker'].pendingAllianceRequestsFrom, []);
+  assert.deepEqual(players['p-old-individual-ally'].alliedPlayerIds, []);
+  assert.deepEqual(players['p-clan-1'].alliedPlayerIds.sort(), ['p-clan-2', 'p-clan-3']);
+  assert.deepEqual(players['p-clan-2'].alliedPlayerIds.sort(), ['p-clan-1', 'p-clan-3']);
+  assert.deepEqual(players['p-clan-3'].alliedPlayerIds.sort(), ['p-clan-1', 'p-clan-2']);
 
+  // 2. When p-attacker attacks or declares war on p-clan-2, p-attacker automatically becomes an enemy of ALL members of clan-alpha
+  const warProp = propagateWarToTargetClanMembers({
+    attackerId: 'p-attacker',
+    targetPlayerId: 'p-clan-2',
+    clans,
+    players,
+    bidirectional: true,
+  });
+  assert.deepEqual(
+    warProp.affectedEnemyPlayerIds.sort(),
+    ['p-clan-1', 'p-clan-2', 'p-clan-3']
+  );
+  assert.deepEqual(
+    (players['p-attacker'].declaredWarOnIds || []).sort(),
+    ['p-clan-1', 'p-clan-2', 'p-clan-3']
+  );
+  assert.equal((players['p-clan-1'].declaredWarOnIds || []).includes('p-attacker'), true);
+  assert.equal((players['p-clan-2'].declaredWarOnIds || []).includes('p-attacker'), true);
+  assert.equal((players['p-clan-3'].declaredWarOnIds || []).includes('p-attacker'), true);
+
+  // 3. Admin configurable Bless 2 reward amounts
+  const customSchedule = normalizeAdminSpecialShipsScheduleConfig({
+    bless2: {
+      appearancesCount: 2,
+      intervalMinutes: 720,
+      activeDurationMinutes: 4,
+      rankingRewardsByPlace: [50, 40, 30, 20, 15, 10, 5],
+      clanRankingRewardsByPlace: [300, 200, 100],
+    },
+  });
+  setGlobalAdminSpecialShipsSchedule(customSchedule);
+  assert.deepEqual(getEffectiveBless2RankingRewardsByPlace(), [50, 40, 30, 20, 15, 10, 5]);
+  assert.deepEqual(getEffectiveBless2ClanRankingRewardsByPlace(), [300, 200, 100]);
+  assert.equal(getBless2RewardForRankPlace(1), 50);
+  assert.equal(getBless2RewardForRankPlace(7), 5);
+  assert.equal(getBless2ClanRewardForRankPlace(1), 300);
+  assert.equal(getBless2ClanRewardForRankPlace(2), 200);
+  assert.equal(getBless2ClanRewardForRankPlace(3), 100);
+
+  // Reset global schedule to default so subsequent tests remain unaffected
+  setGlobalAdminSpecialShipsSchedule(createDefaultAdminSpecialShipsScheduleConfig());
+  assert.equal(getBless2RewardForRankPlace(1), 15);
+  assert.equal(getBless2ClanRewardForRankPlace(1), 150);
+});

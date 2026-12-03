@@ -6319,11 +6319,16 @@ export interface AdminSpecialShipEntitySchedule {
   activeDurationMinutes: number; // Qué tiempo de duración tiene durante sus apariciones (en minutos)
 }
 
+export interface AdminBless2ShipScheduleConfig extends AdminSpecialShipEntitySchedule {
+  rankingRewardsByPlace?: number[]; // Cantidades en Block que Bless 2 reparte por posición 1º a 7º en las 4 secciones de Ranking (por defecto: [15, 12, 10, 7, 5, 3, 1])
+  clanRankingRewardsByPlace?: number[]; // Cantidades en Block que Bless 2 reparte a los Clanes en 1º, 2º y 3er lugar (por defecto: [150, 100, 50])
+}
+
 export interface AdminSpecialShipsScheduleConfig {
   titanus: AdminSpecialShipEntitySchedule;
   pirates: AdminSpecialShipEntitySchedule;
   bless: AdminSpecialShipEntitySchedule;
-  bless2: AdminSpecialShipEntitySchedule;
+  bless2: AdminBless2ShipScheduleConfig;
 }
 
 export const DEFAULT_TITANUS_APPEARANCES_COUNT = 2;
@@ -7451,12 +7456,19 @@ export interface Bless2WinnerDispatchPlan {
   awards: Bless2SectionPlaceAward[];
 }
 
-export function getBless2RewardForRankPlace(rankPlace: number): number {
+export function getBless2RewardForRankPlace(
+  rankPlace: number,
+  customRewardsByPlace?: readonly number[] | null
+): number {
   const idx = Math.floor(rankPlace) - 1;
-  if (idx < 0 || idx >= BLESS2_RANKING_REWARDS_BY_PLACE.length) {
+  const activeRewards =
+    Array.isArray(customRewardsByPlace) && customRewardsByPlace.length >= 7
+      ? customRewardsByPlace
+      : getEffectiveBless2RankingRewardsByPlace();
+  if (idx < 0 || idx >= activeRewards.length) {
     return 0;
   }
-  return BLESS2_RANKING_REWARDS_BY_PLACE[idx];
+  return Math.max(0, Math.floor(Number(activeRewards[idx]) || 0));
 }
 
 /**
@@ -13471,7 +13483,7 @@ export function reconcileClansAndSyncAlliances<
     });
   }
 
-  // Sincronizar clanId y alianzas automáticas entre compañeros de clan
+  // Sincronizar clanId, alianzas EXCLUSIVAMENTE a través de Clanes y propagación de guerra a todo el Clan
   for (const p of Object.values(players)) {
     if (!p || !p.id) continue;
     const expectedClanId = assignedClanByPlayer.get(p.id) || null;
@@ -13479,34 +13491,144 @@ export function reconcileClansAndSyncAlliances<
       p.clanId = expectedClanId;
       changed = true;
     }
+    // Eliminar propuestas de alianza individuales (solo se es aliado si pertenecen al mismo Clan)
+    if (
+      Array.isArray((p as { pendingAllianceRequestsFrom?: string[] }).pendingAllianceRequestsFrom) &&
+      (p as { pendingAllianceRequestsFrom?: string[] }).pendingAllianceRequestsFrom!.length > 0
+    ) {
+      (p as { pendingAllianceRequestsFrom?: string[] }).pendingAllianceRequestsFrom = [];
+      changed = true;
+    }
+    const curAllies = Array.isArray(p.alliedPlayerIds) ? p.alliedPlayerIds : [];
     if (expectedClanId) {
       const myClan = activeClans.find((c) => c.id === expectedClanId);
-      if (myClan) {
-        const clanmates = myClan.memberIds.filter((id) => id !== p.id);
-        const curAllies = Array.isArray(p.alliedPlayerIds) ? p.alliedPlayerIds : [];
-        // Todos los miembros del clan son aliados entre sí
-        const mergedAllies = Array.from(new Set([...curAllies, ...clanmates])).filter(
-          (id) => id !== p.id && Boolean(players[id])
-        );
-        if (
-          mergedAllies.length !== curAllies.length ||
-          mergedAllies.some((id, idx) => curAllies[idx] !== id)
-        ) {
-          p.alliedPlayerIds = mergedAllies;
-          changed = true;
-        }
-        // Los miembros de un mismo clan nunca se atacan entre sí
-        if (Array.isArray(p.declaredWarOnIds) && p.declaredWarOnIds.some((id) => clanmates.includes(id))) {
-          p.declaredWarOnIds = p.declaredWarOnIds.filter((id) => !clanmates.includes(id));
-          changed = true;
+      const clanmates = myClan
+        ? myClan.memberIds.filter((id) => id !== p.id && Boolean(players[id]))
+        : [];
+      if (
+        clanmates.length !== curAllies.length ||
+        clanmates.some((id, idx) => curAllies[idx] !== id)
+      ) {
+        p.alliedPlayerIds = clanmates;
+        changed = true;
+      }
+      // Los miembros de un mismo clan nunca están en guerra entre sí
+      if (
+        Array.isArray(p.declaredWarOnIds) &&
+        p.declaredWarOnIds.some((id) => clanmates.includes(id))
+      ) {
+        p.declaredWarOnIds = p.declaredWarOnIds.filter((id) => !clanmates.includes(id));
+        changed = true;
+      }
+    } else if (curAllies.length > 0) {
+      // Si no pertenece a ningún Clan, no tiene aliados
+      p.alliedPlayerIds = [];
+      changed = true;
+    }
+  }
+
+  // Regla: Cuando alguien ataca o está en guerra con un jugador que pertenece a un Clan,
+  // automáticamente es enemigo (está en guerra) de todos los integrantes que pertenecen a ese Clan.
+  for (const p of Object.values(players)) {
+    if (!p || !p.id) continue;
+    const curWars = Array.isArray(p.declaredWarOnIds) ? p.declaredWarOnIds : [];
+    if (curWars.length === 0) continue;
+    const myClanId = assignedClanByPlayer.get(p.id) || null;
+    const expandedWars = new Set<string>(curWars);
+    for (const targetId of curWars) {
+      const targetClanId = assignedClanByPlayer.get(targetId) || null;
+      if (targetClanId && targetClanId !== myClanId) {
+        const targetClan = activeClans.find((c) => c.id === targetClanId);
+        if (targetClan) {
+          for (const memberId of targetClan.memberIds) {
+            if (memberId && memberId !== p.id && players[memberId]) {
+              expandedWars.add(memberId);
+            }
+          }
         }
       }
+    }
+    if (expandedWars.size !== curWars.length) {
+      p.declaredWarOnIds = Array.from(expandedWars);
+      changed = true;
     }
   }
 
   return {
     clans: activeClans,
     changed,
+  };
+}
+
+/**
+ * Propaga automáticamente el estado de guerra hacia todos los integrantes del Clan del objetivo
+ * (y si ambos están en guerra, asegura que todos los miembros del clan sean enemigos del atacante).
+ * Retorna la lista de IDs de todos los miembros del clan enemigo afectados (incluyendo al objetivo).
+ */
+export function propagateWarToTargetClanMembers<
+  P extends {
+    id: string;
+    clanId?: string | null;
+    declaredWarOnIds?: string[];
+  }
+>(params: {
+  attackerId: string;
+  targetPlayerId: string;
+  clans?: GalaxyClan[] | null;
+  players: Record<string, P>;
+  bidirectional?: boolean;
+}): {
+  affectedEnemyPlayerIds: string[];
+  targetClan: GalaxyClan | null;
+} {
+  const { attackerId, targetPlayerId, players, bidirectional = false } = params;
+  const attacker = players[attackerId];
+  const target = players[targetPlayerId];
+  if (!attacker || !target || attackerId === targetPlayerId) {
+    return { affectedEnemyPlayerIds: [], targetClan: null };
+  }
+  const clans = Array.isArray(params.clans) ? params.clans : [];
+  const targetClan =
+    clans.find(
+      (c) =>
+        c &&
+        ((target.clanId && c.id === target.clanId) ||
+          (Array.isArray(c.memberIds) && c.memberIds.includes(targetPlayerId)))
+    ) || null;
+
+  if (targetClan && Array.isArray(targetClan.memberIds) && targetClan.memberIds.includes(attackerId)) {
+    return { affectedEnemyPlayerIds: [], targetClan };
+  }
+
+  const enemyIds = targetClan
+    ? Array.from(new Set([targetPlayerId, ...targetClan.memberIds])).filter(
+        (id) => id && id !== attackerId && Boolean(players[id])
+      )
+    : [targetPlayerId];
+
+  if (!Array.isArray(attacker.declaredWarOnIds)) {
+    attacker.declaredWarOnIds = [];
+  }
+  for (const eid of enemyIds) {
+    if (!attacker.declaredWarOnIds.includes(eid)) {
+      attacker.declaredWarOnIds.push(eid);
+    }
+    if (bidirectional) {
+      const enemyPlayer = players[eid];
+      if (enemyPlayer) {
+        if (!Array.isArray(enemyPlayer.declaredWarOnIds)) {
+          enemyPlayer.declaredWarOnIds = [];
+        }
+        if (!enemyPlayer.declaredWarOnIds.includes(attackerId)) {
+          enemyPlayer.declaredWarOnIds.push(attackerId);
+        }
+      }
+    }
+  }
+
+  return {
+    affectedEnemyPlayerIds: enemyIds,
+    targetClan,
   };
 }
 
@@ -13531,16 +13653,23 @@ export function getClanDestroyedUnitsRankBonusPoints(rankPlace: number): number 
 
 /**
  * Recompensa en Block que entrega Bless 2 a los clanes que estén en 1.º, 2.º y 3.er lugar de la zona:
- * - 1.er lugar: 150 Block
- * - 2.º lugar: 100 Block
- * - 3.er lugar: 50 Block
+ * - 1.er lugar: 150 Block (o el monto configurado por Admin)
+ * - 2.º lugar: 100 Block (o el monto configurado por Admin)
+ * - 3.er lugar: 50 Block (o el monto configurado por Admin)
  */
-export function getBless2ClanRewardForRankPlace(rankPlace: number): number {
+export function getBless2ClanRewardForRankPlace(
+  rankPlace: number,
+  customClanRewardsByPlace?: readonly number[] | null
+): number {
   const idx = Math.floor(rankPlace) - 1;
-  if (idx < 0 || idx >= BLESS2_CLAN_RANKING_REWARDS_BY_PLACE.length) {
+  const activeClanRewards =
+    Array.isArray(customClanRewardsByPlace) && customClanRewardsByPlace.length >= 3
+      ? customClanRewardsByPlace
+      : getEffectiveBless2ClanRankingRewardsByPlace();
+  if (idx < 0 || idx >= activeClanRewards.length) {
     return 0;
   }
-  return BLESS2_CLAN_RANKING_REWARDS_BY_PLACE[idx];
+  return Math.max(0, Math.floor(Number(activeClanRewards[idx]) || 0));
 }
 
 /**
@@ -16311,6 +16440,8 @@ export function createDefaultAdminSpecialShipsScheduleConfig(): AdminSpecialShip
       appearancesCount: DEFAULT_BLESS2_APPEARANCES_COUNT,
       intervalMinutes: DEFAULT_BLESS2_INTERVAL_MINUTES,
       activeDurationMinutes: DEFAULT_BLESS2_ACTIVE_DURATION_MINUTES,
+      rankingRewardsByPlace: [...BLESS2_RANKING_REWARDS_BY_PLACE],
+      clanRankingRewardsByPlace: [...BLESS2_CLAN_RANKING_REWARDS_BY_PLACE],
     },
   };
 }
@@ -16348,10 +16479,43 @@ function normalizeSingleSpecialShipSchedule(
   };
 }
 
+function normalizeBless2RewardArray(
+  rawList: unknown,
+  fallbackList: readonly number[]
+): number[] {
+  const src = Array.isArray(rawList) ? rawList : [];
+  return fallbackList.map((defaultVal, idx) => {
+    const parsed = Number(src[idx]);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Math.max(0, Math.min(100_000_000, Math.floor(parsed)));
+    }
+    return defaultVal;
+  });
+}
+
+function normalizeBless2SpecialShipSchedule(
+  raw: Partial<AdminBless2ShipScheduleConfig> | null | undefined,
+  fallback: AdminBless2ShipScheduleConfig,
+  maxAppearances: number = 50
+): AdminBless2ShipScheduleConfig {
+  const base = normalizeSingleSpecialShipSchedule(raw, fallback, maxAppearances);
+  return {
+    ...base,
+    rankingRewardsByPlace: normalizeBless2RewardArray(
+      raw?.rankingRewardsByPlace,
+      fallback.rankingRewardsByPlace || BLESS2_RANKING_REWARDS_BY_PLACE
+    ),
+    clanRankingRewardsByPlace: normalizeBless2RewardArray(
+      raw?.clanRankingRewardsByPlace,
+      fallback.clanRankingRewardsByPlace || BLESS2_CLAN_RANKING_REWARDS_BY_PLACE
+    ),
+  };
+}
+
 /**
  * Normaliza la configuración editable en el Admin para las veces que deben aparecer
  * Titanus, las Naves Piratas, la Nave Bless y la Nave Bless 2, así como cada qué tiempo
- * aparecen y qué tiempo de duración tienen durante sus apariciones.
+ * aparecen, qué tiempo de duración tienen y las cantidades que Bless 2 reparte.
  */
 export function normalizeAdminSpecialShipsScheduleConfig(
   raw?: Partial<AdminSpecialShipsScheduleConfig> | null
@@ -16364,7 +16528,7 @@ export function normalizeAdminSpecialShipsScheduleConfig(
     titanus: normalizeSingleSpecialShipSchedule(raw.titanus, defaults.titanus, 100),
     pirates: normalizeSingleSpecialShipSchedule(raw.pirates, defaults.pirates, 100),
     bless: normalizeSingleSpecialShipSchedule(raw.bless, defaults.bless, 50),
-    bless2: normalizeSingleSpecialShipSchedule(raw.bless2, defaults.bless2, 50),
+    bless2: normalizeBless2SpecialShipSchedule(raw.bless2, defaults.bless2, 50),
   };
 }
 
@@ -16379,7 +16543,17 @@ export function setGlobalAdminSpecialShipsSchedule(
     titanus: { ...globalAdminSpecialShipsSchedule.titanus },
     pirates: { ...globalAdminSpecialShipsSchedule.pirates },
     bless: { ...globalAdminSpecialShipsSchedule.bless },
-    bless2: { ...globalAdminSpecialShipsSchedule.bless2 },
+    bless2: {
+      ...globalAdminSpecialShipsSchedule.bless2,
+      rankingRewardsByPlace: [
+        ...(globalAdminSpecialShipsSchedule.bless2.rankingRewardsByPlace ||
+          BLESS2_RANKING_REWARDS_BY_PLACE),
+      ],
+      clanRankingRewardsByPlace: [
+        ...(globalAdminSpecialShipsSchedule.bless2.clanRankingRewardsByPlace ||
+          BLESS2_CLAN_RANKING_REWARDS_BY_PLACE),
+      ],
+    },
   };
 }
 
@@ -16388,8 +16562,32 @@ export function getGlobalAdminSpecialShipsSchedule(): AdminSpecialShipsScheduleC
     titanus: { ...globalAdminSpecialShipsSchedule.titanus },
     pirates: { ...globalAdminSpecialShipsSchedule.pirates },
     bless: { ...globalAdminSpecialShipsSchedule.bless },
-    bless2: { ...globalAdminSpecialShipsSchedule.bless2 },
+    bless2: {
+      ...globalAdminSpecialShipsSchedule.bless2,
+      rankingRewardsByPlace: [
+        ...(globalAdminSpecialShipsSchedule.bless2.rankingRewardsByPlace ||
+          BLESS2_RANKING_REWARDS_BY_PLACE),
+      ],
+      clanRankingRewardsByPlace: [
+        ...(globalAdminSpecialShipsSchedule.bless2.clanRankingRewardsByPlace ||
+          BLESS2_CLAN_RANKING_REWARDS_BY_PLACE),
+      ],
+    },
   };
+}
+
+export function getEffectiveBless2RankingRewardsByPlace(): number[] {
+  const list = globalAdminSpecialShipsSchedule.bless2.rankingRewardsByPlace;
+  return Array.isArray(list) && list.length >= 7
+    ? [...list]
+    : [...BLESS2_RANKING_REWARDS_BY_PLACE];
+}
+
+export function getEffectiveBless2ClanRankingRewardsByPlace(): number[] {
+  const list = globalAdminSpecialShipsSchedule.bless2.clanRankingRewardsByPlace;
+  return Array.isArray(list) && list.length >= 3
+    ? [...list]
+    : [...BLESS2_CLAN_RANKING_REWARDS_BY_PLACE];
 }
 
 export function getEffectiveTitanusAppearancesCount(): number {

@@ -845,38 +845,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
             }
           }
 
-          // 2. Check ship hit (supports single selection, double-click same-type selection, and clicking Bless Carrier)
-          const clickedShip = findShipAtWorldPt(worldPt.x, worldPt.y);
-          if (clickedShip) {
-            if (clickedShip.isBlessCarrier) {
-              propsRef.current.onClickBlessShip?.(clickedShip);
-              return;
-            }
-            const now = performance.now();
-            if (
-              clickedShip.ownerId === myId &&
-              now - lastShipClickAt <= 380 &&
-              lastClickedShipId !== null
-            ) {
-              // Double-click on an owned ship: select all owned ships of this exact same type!
-              const sameTypeShips = world.ships.filter(
-                (s) =>
-                  s.energy > 0 &&
-                  s.ownerId === myId &&
-                  s.typeId === clickedShip.typeId
-              );
-              lastShipClickAt = 0;
-              lastClickedShipId = null;
-              propsRef.current.onSelectShips(sameTypeShips, 'same_type');
-              return;
-            }
-            lastShipClickAt = now;
-            lastClickedShipId = clickedShip.id;
-            propsRef.current.onSelectShips([clickedShip], 'single');
-            return;
-          }
-
-          // 3. Check 2x Star Base hit (scaled so bases remain easily clickable even when zoomed out to full universe)
+          // 2 & 3. Check Star Base hit and Ship hit
           const myBattleRoomForHit = findPlayerActiveWarModeBattleRoom(
             myId,
             world.activeBattleRooms
@@ -906,12 +875,52 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
               clickedBase = b;
             }
           }
+
+          // At zoomed-out macro view (e.g. 0.14x in War Mode), prioritize clicking a Star Base over tiny orbiting ships at the base center
+          if (clickedBase && cameraRef.current.zoom < 0.3) {
+            propsRef.current.onSelectBase(clickedBase);
+            return;
+          }
+
+          // Check ship hit (supports single selection, double-click same-type selection, and clicking Bless Carrier)
+          const clickedShip = findShipAtWorldPt(worldPt.x, worldPt.y);
+          if (clickedShip) {
+            if (clickedShip.isBlessCarrier) {
+              propsRef.current.onClickBlessShip?.(clickedShip);
+              return;
+            }
+            propsRef.current.onSelectBase(null);
+            const now = performance.now();
+            if (
+              clickedShip.ownerId === myId &&
+              now - lastShipClickAt <= 380 &&
+              lastClickedShipId !== null
+            ) {
+              // Double-click on an owned ship: select all owned ships of this exact same type!
+              const sameTypeShips = world.ships.filter(
+                (s) =>
+                  s.energy > 0 &&
+                  s.ownerId === myId &&
+                  s.typeId === clickedShip.typeId
+              );
+              lastShipClickAt = 0;
+              lastClickedShipId = null;
+              propsRef.current.onSelectShips(sameTypeShips, 'same_type');
+              return;
+            }
+            lastShipClickAt = now;
+            lastClickedShipId = clickedShip.id;
+            propsRef.current.onSelectShips([clickedShip], 'single');
+            return;
+          }
+
           if (clickedBase) {
             propsRef.current.onSelectBase(clickedBase);
             return;
           }
 
-          // 4. Clicked on empty space: clear ship selection and defense selection
+          // 4. Clicked on empty space: clear base selection, ship selection, and defense selection
+          propsRef.current.onSelectBase(null);
           propsRef.current.onSelectDefense(null);
           propsRef.current.onSelectShips([], 'single');
         }
@@ -2059,6 +2068,31 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
           }
 
           const showFullMapSignal = isFullMapWarAllySignalVisible(cam.zoom);
+          const macroClanNameByOwnerId = new Map<string, string>();
+          if (Array.isArray(world.clans)) {
+            for (const c of world.clans) {
+              if (!c || !c.name || !Array.isArray(c.memberIds)) continue;
+              for (const mid of c.memberIds) {
+                macroClanNameByOwnerId.set(mid, c.name);
+              }
+            }
+          }
+          for (const [pid, pObj] of Object.entries(world.players)) {
+            if (pObj.clanId && !macroClanNameByOwnerId.has(pid)) {
+              const foundClan = (world.clans || []).find((c) => c.id === pObj.clanId);
+              if (foundClan?.name) {
+                macroClanNameByOwnerId.set(pid, foundClan.name);
+              }
+            }
+          }
+          let selectedMacroBaseForFloatingCard: {
+            base: StarBaseInstance;
+            isMine: boolean;
+            isAlly: boolean;
+            isAtWar: boolean;
+            clanName: string | null;
+            markerRadius: number;
+          } | null = null;
 
           for (const base of world.bases) {
             if (
@@ -2087,6 +2121,9 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
               areOwnersAtWar(myId, base.ownerId, wars);
             const isSelected = selBaseId === base.id;
             const isDestroyed = Boolean(base.isDestroyed || base.energy <= 0);
+            const baseClanName = base.ownerId
+              ? macroClanNameByOwnerId.get(base.ownerId) || null
+              : null;
             const ringColor = isDestroyed
               ? '#64748b'
               : isMine
@@ -2125,6 +2162,43 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
             ctx.arc(base.x, base.y, markerRadius, 0, Math.PI * 2);
             ctx.fill();
             ctx.stroke();
+
+            // Si la base pertenece a un Clan, mostrar identificación de Clan debajo del marcador macro
+            if (baseClanName && cam.zoom >= 0.05) {
+              ctx.save();
+              const invZoom = 1 / Math.max(0.05, cam.zoom);
+              ctx.translate(base.x, base.y + markerRadius + 10 * invZoom);
+              ctx.scale(invZoom, invZoom);
+              const clanTag = `🛡 ${baseClanName}`;
+              ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+              const tagW = Math.max(58, ctx.measureText(clanTag).width + 12);
+              ctx.fillStyle = isMine
+                ? 'rgba(6, 78, 59, 0.9)'
+                : isAlly
+                ? 'rgba(12, 74, 110, 0.9)'
+                : 'rgba(49, 46, 129, 0.9)';
+              ctx.strokeStyle = isMine ? '#34d399' : isAlly ? '#38bdf8' : '#a78bfa';
+              ctx.lineWidth = 1.1;
+              ctx.beginPath();
+              ctx.roundRect(-tagW / 2, -7, tagW, 15, 4);
+              ctx.fill();
+              ctx.stroke();
+              ctx.fillStyle = isMine ? '#a7f3d0' : isAlly ? '#bae6fd' : '#ede9fe';
+              ctx.textAlign = 'center';
+              ctx.fillText(clanTag, 0, 4);
+              ctx.restore();
+            }
+
+            if (isSelected) {
+              selectedMacroBaseForFloatingCard = {
+                base,
+                isMine,
+                isAlly,
+                isAtWar,
+                clanName: baseClanName,
+                markerRadius,
+              };
+            }
 
             if (isDestroyed) {
               // Red cross mark over destroyed base in macro universe view
@@ -2190,6 +2264,79 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
               }
               ctx.restore();
             }
+          }
+
+          // Información flotante encima arriba de la base seleccionada cuando se hace zoom (ej. 0.14x en Modo Guerra)
+          if (selectedMacroBaseForFloatingCard) {
+            const {
+              base: selB,
+              isMine: selMine,
+              isAlly: selAlly,
+              clanName: selClanName,
+              markerRadius: selRad,
+            } = selectedMacroBaseForFloatingCard;
+            ctx.save();
+            const invZoom = 1 / Math.max(0.008, cam.zoom);
+            ctx.translate(selB.x, selB.y - selRad * 1.85 - 12 * invZoom);
+            ctx.scale(invZoom, invZoom);
+
+            const baseTitleLine = selB.name || `Base ${selB.id}`;
+            const ownerLine = selB.ownerName
+              ? `Comandante: ${selB.ownerName}${selMine ? ' (Tu Base)' : selAlly ? ' (Aliado de Clan)' : ''}`
+              : 'Base Sin Reclamar';
+            const clanLine = selClanName ? `🛡 Clan: ${selClanName}` : null;
+
+            ctx.font = '800 13px "Plus Jakarta Sans", sans-serif';
+            const w1 = ctx.measureText(baseTitleLine).width;
+            ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
+            const w2 = ctx.measureText(ownerLine).width;
+            ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
+            const w3 = clanLine ? ctx.measureText(clanLine).width : 0;
+
+            const cardW = Math.max(176, Math.max(w1, w2, w3) + 28);
+            const cardH = clanLine ? 62 : 46;
+            const cardY = -cardH - 8;
+
+            // Sombra y tarjeta flotante
+            ctx.fillStyle = 'rgba(2, 6, 23, 0.94)';
+            ctx.strokeStyle = selMine
+              ? '#22c55e'
+              : selAlly
+              ? '#38bdf8'
+              : selClanName
+              ? '#a78bfa'
+              : '#f8fafc';
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.roundRect(-cardW / 2, cardY, cardW, cardH, 8);
+            ctx.fill();
+            ctx.stroke();
+
+            // Puntero triangular inferior apuntando hacia la base
+            ctx.beginPath();
+            ctx.moveTo(-7, cardY + cardH);
+            ctx.lineTo(7, cardY + cardH);
+            ctx.lineTo(0, cardY + cardH + 8);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.textAlign = 'center';
+            ctx.fillStyle = '#ffffff';
+            ctx.font = '800 13px "Plus Jakarta Sans", sans-serif';
+            ctx.fillText(baseTitleLine, 0, cardY + 18);
+
+            ctx.fillStyle = selMine ? '#4ade80' : selAlly ? '#7dd3fc' : '#cbd5e1';
+            ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
+            ctx.fillText(ownerLine, 0, cardY + 34);
+
+            if (clanLine) {
+              ctx.fillStyle = selMine ? '#6ee7b7' : selAlly ? '#38bdf8' : '#c4b5fd';
+              ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
+              ctx.fillText(clanLine, 0, cardY + 50);
+            }
+
+            ctx.restore();
           }
 
           if (
@@ -2685,6 +2832,16 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
                 nowMs,
                 brTrack.clientRebuildStartMs
               );
+              const baseOwnerClanName = (() => {
+                if (!b.ownerId) return null;
+                const ownerPlayer = world.players[b.ownerId];
+                const foundClan = (world.clans || []).find(
+                  (c) =>
+                    (ownerPlayer?.clanId && c.id === ownerPlayer.clanId) ||
+                    (Array.isArray(c.memberIds) && c.memberIds.includes(b.ownerId!))
+                );
+                return foundClan?.name || null;
+              })();
               draw25DStarBase(
                 ctx,
                 b,
@@ -2694,7 +2851,8 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
                 nowMs,
                 distFromMyBase,
                 isMine ? selDefId : null,
-                hitFlashIntensity
+                hitFlashIntensity,
+                baseOwnerClanName
               );
               // Lógica de animación de 3 segundos de aparición de las Super Armas (combinación de rayos, destellos y plasma)
               // y efecto visual de disipación cuando termina el minuto de uso

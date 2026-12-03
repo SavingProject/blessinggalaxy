@@ -660,7 +660,8 @@ export function draw25DStarBase(
   nowMs: number,
   distanceFromMyBase?: number | null,
   selectedDefenseId?: string | null,
-  hitFlashIntensity = 0
+  hitFlashIntensity = 0,
+  clanName?: string | null
 ) {
   const isDestroyed = Boolean(base.isDestroyed || base.energy <= 0);
   const ringColor = isDestroyed
@@ -1580,7 +1581,34 @@ export function draw25DStarBase(
     ctx.restore();
   }
 
-  // 9. Overhead Level & Health Bar + Base Name Plate (positioned cleanly above & below the 2x Star Base)
+  // 9. Overhead Level & Health Bar + Clan Identification + Base Name Plate (positioned cleanly above & below the 2x Star Base)
+  const normalizedClanName = clanName && clanName.trim().length > 0 ? clanName.trim() : null;
+  if (normalizedClanName) {
+    const clanTagText = `🛡 CLAN: ${normalizedClanName.toUpperCase()}`;
+    ctx.save();
+    ctx.font = '800 10.5px "Plus Jakarta Sans", sans-serif';
+    const textW = ctx.measureText(clanTagText).width;
+    const tagW = Math.max(128, textW + 24);
+    const tagH = 20;
+    const tagY = -188;
+    ctx.fillStyle = isMine
+      ? 'rgba(6, 78, 59, 0.94)'
+      : isAlly
+      ? 'rgba(12, 74, 110, 0.94)'
+      : 'rgba(49, 46, 129, 0.94)';
+    ctx.strokeStyle = isMine ? '#34d399' : isAlly ? '#38bdf8' : '#a78bfa';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(-tagW / 2, tagY, tagW, tagH, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = isMine ? '#a7f3d0' : isAlly ? '#bae6fd' : '#ede9fe';
+    ctx.textAlign = 'center';
+    ctx.fillText(clanTagText, 0, tagY + 13.5);
+    ctx.restore();
+  }
+
   draw25DOverheadBadge(
     ctx,
     0,
@@ -1594,7 +1622,8 @@ export function draw25DStarBase(
   );
 
   const showDistLine = isSelected && !isMine && typeof distanceFromMyBase === 'number';
-  const plaqueH = showDistLine ? 46 : 34;
+  const extraClanLineH = normalizedClanName ? 13 : 0;
+  const plaqueH = (showDistLine ? 46 : 34) + extraClanLineH;
   const plaqueY = 152;
 
   // Dark metallic name plaque below 2x base
@@ -1603,6 +1632,8 @@ export function draw25DStarBase(
     ? '#ef4444'
     : isSelected
     ? '#ffffff'
+    : normalizedClanName
+    ? 'rgba(167, 139, 250, 0.65)'
     : 'rgba(148, 163, 184, 0.4)';
   ctx.lineWidth = 1.4;
   ctx.beginPath();
@@ -1644,16 +1675,26 @@ export function draw25DStarBase(
       : isDestroyed
       ? 'DESTRUIDA · RECONSTRUIR: 100,000 BLOCK (3D)'
       : base.ownerName
-      ? `${base.ownerName}${isMine ? ' (TU BASE)' : isAlly ? ' (ALIADO)' : ''}`
+      ? `${base.ownerName}${isMine ? ' (TU BASE)' : isAlly ? ' (ALIADO DE CLAN)' : ''}`
       : `SIN RECLAMAR · ${(base.acquireCostBlocks || 300000).toLocaleString()} BLOCK`,
     0,
     plaqueY + 26
   );
 
+  if (normalizedClanName) {
+    ctx.fillStyle = isMine ? '#6ee7b7' : isAlly ? '#7dd3fc' : '#c4b5fd';
+    ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(`🛡 CLAN: ${normalizedClanName}`, 0, plaqueY + 38);
+  }
+
   if (showDistLine) {
     ctx.fillStyle = '#38bdf8';
     ctx.font = '700 10px "JetBrains Mono", monospace';
-    ctx.fillText(`DISTANCIA A TU BASE: ${distanceFromMyBase.toLocaleString()} U`, 0, plaqueY + 38);
+    ctx.fillText(
+      `DISTANCIA A TU BASE: ${distanceFromMyBase.toLocaleString()} U`,
+      0,
+      plaqueY + 38 + extraClanLineH
+    );
   }
 
   ctx.restore();

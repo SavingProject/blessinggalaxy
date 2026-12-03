@@ -5331,7 +5331,7 @@ export default function App() {
                 </div>
               )}
 
-              {/* Cuando Quitar Tutorial e Info está activo pero se selecciona una base ajena, mantener visible el botón de Guerra y Proponer Alianza sin restricción */}
+              {/* Cuando Quitar Tutorial e Info está activo pero se selecciona una base ajena, mantener visible el botón de Guerra e identificación de Clan */}
               {hideTutorialInfo &&
                 selectedBase &&
                 selectedBase.ownerId &&
@@ -5345,73 +5345,40 @@ export default function App() {
                     <span className="font-bold text-white">
                       {selectedBase.name} · {selectedBase.ownerName}
                     </span>
+                    {(() => {
+                      const sbOwner = world.players[selectedBase.ownerId!];
+                      const sbClan = (world.clans || []).find(
+                        (c) =>
+                          (sbOwner?.clanId && c.id === sbOwner.clanId) ||
+                          (Array.isArray(c.memberIds) && c.memberIds.includes(selectedBase.ownerId!))
+                      );
+                      return sbClan ? (
+                        <span
+                          data-testid="selected-base-clan-badge"
+                          className="px-2 py-0.5 rounded bg-violet-950/90 border border-violet-400/60 text-violet-200 font-bold whitespace-nowrap"
+                        >
+                          🛡 Clan: {sbClan.name}
+                        </span>
+                      ) : null;
+                    })()}
                     {areOwnersAllied(currentPlayer.id, selectedBase.ownerId, alliancesMap) ? (
+                      <span className="px-2.5 py-0.5 rounded bg-emerald-950/85 border border-emerald-400/60 text-emerald-300 font-bold whitespace-nowrap">
+                        🛡 Aliado de Clan
+                      </span>
+                    ) : !areOwnersAtWar(currentPlayer.id, selectedBase.ownerId, warsMap) ? (
                       <button
                         type="button"
-                        data-testid="top-center-remove-alliance-btn"
+                        data-testid="top-center-declare-war-btn"
                         onClick={() =>
-                          sendAction('toggle_alliance', {
+                          sendAction('declare_war', {
+                            targetBaseId: selectedBase.id,
                             targetPlayerId: selectedBase.ownerId,
                           })
                         }
-                        className="px-3 py-1 rounded bg-rose-800 hover:bg-rose-700 text-white font-bold whitespace-nowrap cursor-pointer"
+                        className="px-3.5 py-1 rounded-lg bg-gradient-to-b from-rose-500 to-rose-700 hover:from-rose-400 hover:to-rose-600 border-t border-rose-300 border-b-2 border-rose-950 text-white font-extrabold whitespace-nowrap shadow-[0_0_14px_rgba(244,63,94,0.55)] cursor-pointer"
                       >
-                        Quitar Alianza
+                        Atacar
                       </button>
-                    ) : !areOwnersAtWar(currentPlayer.id, selectedBase.ownerId, warsMap) ? (
-                      <>
-                        {(currentPlayer.pendingAllianceRequestsFrom || []).includes(
-                          selectedBase.ownerId
-                        ) ? (
-                          <button
-                            type="button"
-                            data-testid="top-center-accept-alliance-btn"
-                            onClick={() =>
-                              sendAction('accept_alliance', {
-                                targetPlayerId: selectedBase.ownerId,
-                              })
-                            }
-                            className="px-3.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold whitespace-nowrap cursor-pointer"
-                          >
-                            Aceptar Alianza
-                          </button>
-                        ) : (
-                            world.players[selectedBase.ownerId]?.pendingAllianceRequestsFrom || []
-                          ).includes(currentPlayer.id) ? (
-                          <span
-                            data-testid="top-center-pending-alliance-badge"
-                            className="px-2.5 py-1 rounded bg-sky-950/90 border border-sky-400/50 text-sky-300 font-bold whitespace-nowrap"
-                          >
-                            Propuesta Enviada
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            data-testid="top-center-propose-alliance-btn"
-                            onClick={() =>
-                              sendAction('propose_alliance', {
-                                targetPlayerId: selectedBase.ownerId,
-                              })
-                            }
-                            className="px-3.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 border-t border-sky-300 border-b-2 border-sky-950 text-white font-extrabold whitespace-nowrap cursor-pointer"
-                          >
-                            Proponer Alianza
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          data-testid="top-center-declare-war-btn"
-                          onClick={() =>
-                            sendAction('declare_war', {
-                              targetBaseId: selectedBase.id,
-                              targetPlayerId: selectedBase.ownerId,
-                            })
-                          }
-                          className="px-3.5 py-1 rounded-lg bg-gradient-to-b from-rose-500 to-rose-700 hover:from-rose-400 hover:to-rose-600 border-t border-rose-300 border-b-2 border-rose-950 text-white font-extrabold whitespace-nowrap shadow-[0_0_14px_rgba(244,63,94,0.55)] cursor-pointer"
-                        >
-                          Atacar
-                        </button>
-                      </>
                     ) : (
                       <>
                         <span className="px-2 py-0.5 rounded bg-rose-950/90 border border-rose-500/60 text-[10px] font-extrabold uppercase text-rose-300">
@@ -5467,6 +5434,24 @@ export default function App() {
                           · {selectedBase.ownerName}
                         </span>
                       )}
+                      {selectedBase.ownerId &&
+                        (() => {
+                          const sbOwner = world.players[selectedBase.ownerId];
+                          const sbClan = (world.clans || []).find(
+                            (c) =>
+                              (sbOwner?.clanId && c.id === sbOwner.clanId) ||
+                              (Array.isArray(c.memberIds) &&
+                                c.memberIds.includes(selectedBase.ownerId!))
+                          );
+                          return sbClan ? (
+                            <span
+                              data-testid="selected-base-clan-badge"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-violet-500/20 border border-violet-400/60 text-violet-200 font-bold ml-2"
+                            >
+                              🛡 Clan: {sbClan.name}
+                            </span>
+                          ) : null;
+                        })()}
                       {selectedBase.isDestroyed || selectedBase.energy <= 0 ? (
                         (() => {
                           const rebuildSt = getDestroyedBaseReconstructionStatus({
@@ -5624,84 +5609,27 @@ export default function App() {
                         const iDeclaredWar = (
                           currentPlayer.declaredWarOnIds || []
                         ).includes(selectedBase.ownerId);
-                        const minWarDist = Math.round(
+                         const minWarDist = Math.round(
                           getMinWarDeclarationDistanceFromBase(selectedBase.level)
                             .minCenterDistance
                         );
-                        const theyProposedToMe = (
-                          currentPlayer.pendingAllianceRequestsFrom || []
-                        ).includes(selectedBase.ownerId);
-                        const iProposedToThem = (
-                          world.players[selectedBase.ownerId]?.pendingAllianceRequestsFrom || []
-                        ).includes(currentPlayer.id);
                         return (
                           <div className="flex flex-wrap items-center gap-2">
                             {!isAtWar ? (
-                              <>
-                                {theyProposedToMe ? (
-                                  <>
-                                    <button
-                                      type="button"
-                                      data-testid="top-center-accept-alliance-btn"
-                                      onClick={() =>
-                                        sendAction('accept_alliance', {
-                                          targetPlayerId: selectedBase.ownerId,
-                                        })
-                                      }
-                                      className="px-3.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold whitespace-nowrap cursor-pointer shadow-md"
-                                    >
-                                      Aceptar Alianza
-                                    </button>
-                                    <button
-                                      type="button"
-                                      data-testid="top-center-reject-alliance-btn"
-                                      onClick={() =>
-                                        sendAction('reject_alliance', {
-                                          targetPlayerId: selectedBase.ownerId,
-                                        })
-                                      }
-                                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold whitespace-nowrap cursor-pointer"
-                                    >
-                                      Rechazar
-                                    </button>
-                                  </>
-                                ) : iProposedToThem ? (
-                                  <span
-                                    data-testid="top-center-pending-alliance-badge"
-                                    className="px-3 py-1 rounded-lg bg-sky-950/90 border border-sky-400/50 text-sky-300 font-bold whitespace-nowrap"
-                                  >
-                                    Propuesta de Alianza Enviada
-                                  </span>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    data-testid="top-center-propose-alliance-btn"
-                                    onClick={() =>
-                                      sendAction('propose_alliance', {
-                                        targetPlayerId: selectedBase.ownerId,
-                                      })
-                                    }
-                                    title={`Enviar propuesta de alianza a ${selectedBase.ownerName} (debe aceptarla para ejecutarse)`}
-                                    className="px-3.5 py-1 rounded-lg bg-gradient-to-b from-sky-500 to-sky-700 hover:from-sky-400 hover:to-sky-600 border-t border-sky-300 border-b-2 border-sky-950 text-white font-extrabold whitespace-nowrap shadow-[0_0_12px_rgba(56,189,248,0.45)] cursor-pointer"
-                                  >
-                                    Proponer Alianza
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  data-testid="top-center-declare-war-btn"
-                                  onClick={() =>
-                                    sendAction('declare_war', {
-                                      targetBaseId: selectedBase.id,
-                                      targetPlayerId: selectedBase.ownerId,
-                                    })
-                                  }
-                                  title={`Declarar la guerra a ${selectedBase.ownerName} (distancia mín. flota: ${minWarDist} u)`}
-                                  className="px-3.5 py-1 rounded-lg bg-gradient-to-b from-rose-500 to-rose-700 hover:from-rose-400 hover:to-rose-600 border-t border-rose-300 border-b-2 border-rose-950 text-white font-extrabold whitespace-nowrap shadow-[0_0_14px_rgba(244,63,94,0.55)] cursor-pointer"
-                                >
-                                  Atacar
-                                </button>
-                              </>
+                              <button
+                                type="button"
+                                data-testid="top-center-declare-war-btn"
+                                onClick={() =>
+                                  sendAction('declare_war', {
+                                    targetBaseId: selectedBase.id,
+                                    targetPlayerId: selectedBase.ownerId,
+                                  })
+                                }
+                                title={`Declarar la guerra a ${selectedBase.ownerName} (distancia mín. flota: ${minWarDist} u)`}
+                                className="px-3.5 py-1 rounded-lg bg-gradient-to-b from-rose-500 to-rose-700 hover:from-rose-400 hover:to-rose-600 border-t border-rose-300 border-b-2 border-rose-950 text-white font-extrabold whitespace-nowrap shadow-[0_0_14px_rgba(244,63,94,0.55)] cursor-pointer"
+                              >
+                                Atacar
+                              </button>
                             ) : (
                               <>
                                 <span className="px-2 py-0.5 rounded bg-rose-950/90 border border-rose-500/60 text-[10px] font-extrabold uppercase text-rose-300">
@@ -5762,20 +5690,8 @@ export default function App() {
                       areOwnersAllied(currentPlayer.id, selectedBase.ownerId, alliancesMap) && (
                         <div className="flex items-center gap-2">
                           <span className="px-2.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-500/50 text-emerald-300 font-bold">
-                            Base Aliada
+                            🛡 Base Aliada de Clan
                           </span>
-                          <button
-                            type="button"
-                            data-testid="top-center-remove-alliance-btn"
-                            onClick={() =>
-                              sendAction('toggle_alliance', {
-                                targetPlayerId: selectedBase.ownerId,
-                              })
-                            }
-                            className="px-3 py-1 rounded bg-rose-800 hover:bg-rose-700 text-white font-bold whitespace-nowrap cursor-pointer"
-                          >
-                            Quitar Alianza
-                          </button>
                         </div>
                       )}
                   </div>
@@ -6242,75 +6158,7 @@ export default function App() {
                   </div>
                 );
               })()}
-            {/* VENTANITAS A LA DERECHA: Propuestas de Alianza e Invitaciones a Clan pendientes */}
-            {currentPlayer &&
-              !isAdminObserving &&
-              (currentPlayer.pendingAllianceRequestsFrom || [])
-                .filter(
-                  (proposerId) =>
-                    proposerId &&
-                    proposerId !== currentPlayer.id &&
-                    !(currentPlayer.alliedPlayerIds || []).includes(proposerId)
-                )
-                .map((proposerId) => {
-                  const proposerPlayer = world.players[proposerId];
-                  const fallbackSenderName = (world.messages || []).find(
-                    (m) => m.senderId === proposerId && m.senderName
-                  )?.senderName;
-                  const proposerName =
-                    proposerPlayer?.username || fallbackSenderName || proposerId;
-                  return (
-                    <div
-                      key={`right-alliance-req-${proposerId}`}
-                      data-testid="right-alliance-proposal-box"
-                      className="pointer-events-auto w-72 rounded-xl bg-[#091820]/95 backdrop-blur-md border-2 border-emerald-400/90 border-b-[4px] border-b-emerald-700 shadow-[0_12px_32px_rgba(16,185,129,0.38)] px-3.5 py-2.5 text-[11px]"
-                    >
-                      <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-emerald-400/30">
-                        <div className="flex items-center gap-1.5">
-                          <span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping shrink-0" />
-                          <span className="font-black uppercase tracking-wide text-emerald-300">
-                            {lang === 'en' ? '🤝 Alliance Proposal' : '🤝 Propuesta de Alianza'}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="mt-2 space-y-2">
-                        <p className="text-slate-100 leading-snug">
-                          {lang === 'en' ? (
-                            <>
-                              Commander <strong className="text-emerald-300">{proposerName}</strong> wants to form an alliance with you.
-                            </>
-                          ) : (
-                            <>
-                              El comandante <strong className="text-emerald-300">{proposerName}</strong> te propone formar una alianza.
-                            </>
-                          )}
-                        </p>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            data-testid="right-accept-alliance-btn"
-                            onClick={() =>
-                              sendAction('accept_alliance', { targetPlayerId: proposerId })
-                            }
-                            className="flex-1 px-2.5 py-1.5 rounded-lg bg-gradient-to-b from-emerald-500 to-emerald-700 hover:from-emerald-400 hover:to-emerald-600 border-b-2 border-emerald-950 text-white font-extrabold text-[11px] cursor-pointer shadow"
-                          >
-                            {lang === 'en' ? '✓ Accept' : '✓ Aceptar'}
-                          </button>
-                          <button
-                            type="button"
-                            data-testid="right-reject-alliance-btn"
-                            onClick={() =>
-                              sendAction('reject_alliance', { targetPlayerId: proposerId })
-                            }
-                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-bold text-[11px] cursor-pointer"
-                          >
-                            {lang === 'en' ? 'Decline' : 'Rechazar'}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
+            {/* VENTANITA A LA DERECHA: Invitaciones a Clan pendientes */}
             {currentPlayer &&
               !isAdminObserving &&
               !currentPlayer.clanId &&
