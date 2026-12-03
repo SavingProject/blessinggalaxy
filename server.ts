@@ -548,6 +548,10 @@ import {
   updateAdminBlockchainDashboardConfig,
   updateSingleAdminProfile,
   verifyAdminSessionToken,
+  revealSystemGameWalletsForAdmin,
+  listGameProjectBackupTree,
+  readSelectedGameProjectBackupFiles,
+  buildTarArchiveFromBackupFiles,
 } from './src/game/securityVault';
 
 const PORT = 3000;
@@ -13781,6 +13785,154 @@ async function startServer() {
         error:
           (err as Error)?.message ||
           'No se pudieron consultar los saldos de la wallet del juego.',
+      });
+    }
+  });
+
+  // Revela exclusivamente la(s) clave(s) privada(s) de la(s) dirección(es) propia(s) del juego
+  // (nunca de ningún usuario o jugador), exigiendo sesión de admin activa + clave de acceso a admin.
+  app.post('/api/admin/game-wallets-reveal', (req, res) => {
+    try {
+      const authHeader = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+      const tokenHeader = String(req.headers['x-admin-token'] || '').trim();
+      const sessionToken =
+        authHeader || tokenHeader || String(req.body?.sessionToken || '').trim();
+      const adminPassword =
+        typeof req.body?.adminPassword === 'string'
+          ? req.body.adminPassword
+          : typeof req.body?.password === 'string'
+          ? req.body.password
+          : '';
+
+      const result = revealSystemGameWalletsForAdmin({
+        dataDir: DATA_DIR,
+        sessionToken,
+        adminPassword,
+      });
+
+      if (!result.ok) {
+        res.status(401).json({
+          ok: false,
+          error:
+            result.error ||
+            'Clave de acceso a admin incorrecta. No se mostrará la clave privada.',
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        wallets: result.wallets || [],
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error:
+          (err as Error)?.message ||
+          'No se pudo verificar la clave de administrador.',
+      });
+    }
+  });
+
+  // Lista el árbol de carpetas y archivos del juego para seleccionar qué incluir en el backup a la PC
+  app.get('/api/admin/backup/tree', (req, res) => {
+    try {
+      const authHeader = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+      const tokenHeader = String(req.headers['x-admin-token'] || '').trim();
+      const sessionToken = authHeader || tokenHeader;
+      if (!verifyAdminSessionToken(DATA_DIR, sessionToken)) {
+        res.status(401).json({
+          ok: false,
+          error: 'Sesión de administrador no válida o expirada.',
+        });
+        return;
+      }
+
+      const entries = listGameProjectBackupTree(process.cwd());
+      res.json({
+        ok: true,
+        entries,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error:
+          (err as Error)?.message ||
+          'No se pudo obtener la lista de carpetas y archivos para el backup.',
+      });
+    }
+  });
+
+  // Descarga los archivos y carpetas seleccionados por el administrador hacia su PC
+  app.post('/api/admin/backup/download', (req, res) => {
+    try {
+      const authHeader = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+      const tokenHeader = String(req.headers['x-admin-token'] || '').trim();
+      const sessionToken =
+        authHeader || tokenHeader || String(req.body?.sessionToken || '').trim();
+      if (!verifyAdminSessionToken(DATA_DIR, sessionToken)) {
+        res.status(401).json({
+          ok: false,
+          error: 'Sesión de administrador no válida o expirada.',
+        });
+        return;
+      }
+
+      const rawSelected = Array.isArray(req.body?.selectedPaths)
+        ? req.body.selectedPaths
+        : [];
+      const selectedPaths = rawSelected
+        .filter((p: unknown): p is string => typeof p === 'string')
+        .map((p: string) => p.trim())
+        .filter(Boolean);
+
+      if (selectedPaths.length === 0) {
+        res.status(400).json({
+          ok: false,
+          error: 'Selecciona al menos una carpeta o archivo para descargar el backup.',
+        });
+        return;
+      }
+
+      const files = readSelectedGameProjectBackupFiles(process.cwd(), selectedPaths);
+      if (files.length === 0) {
+        res.status(400).json({
+          ok: false,
+          error: 'No se encontraron archivos válidos dentro de la selección.',
+        });
+        return;
+      }
+
+      const format = req.body?.format === 'tar' ? 'tar' : 'json';
+      const folderName =
+        typeof req.body?.folderName === 'string' && req.body.folderName.trim()
+          ? req.body.folderName.trim()
+          : 'bless-galaxy-backup';
+
+      if (format === 'tar') {
+        const tarBuffer = buildTarArchiveFromBackupFiles(files, folderName);
+        const safeFileName =
+          folderName.replace(/[^a-zA-Z0-9._-]/g, '-') || 'bless-galaxy-backup';
+        res.setHeader('Content-Type', 'application/x-tar');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${safeFileName}.tar"`
+        );
+        res.send(tarBuffer);
+        return;
+      }
+
+      res.json({
+        ok: true,
+        fileCount: files.length,
+        files,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error:
+          (err as Error)?.message ||
+          'No se pudo preparar la descarga del backup seleccionado.',
       });
     }
   });

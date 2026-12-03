@@ -450,6 +450,10 @@ import {
   processEmptyPlayersWarningAndAutoPurge,
   autoDisableExpiredAdminAccessCountdownIfNeeded,
   processDueAdminBroadcastMessagesInVault,
+  revealSystemGameWalletsForAdmin,
+  listGameProjectBackupTree,
+  readSelectedGameProjectBackupFiles,
+  buildTarArchiveFromBackupFiles,
 } from './securityVault';
 
 test('galaxy constants match specification (180 bases across 6 zones, 0 initial Block coin, 5000 crystals, 5 min regen, 7s harvester mining, 2s close-up deposit, max 5 orbiting warships)', () => {
@@ -10238,3 +10242,110 @@ test('Clan-only alliances, automatic clan-wide enemy status on war, and Admin co
   assert.equal(getBless2RewardForRankPlace(1), 15);
   assert.equal(getBless2ClanRewardForRankPlace(1), 150);
 });
+
+test('admin game wallet private key reveal requires valid admin password, never exposes player wallets, and PC backup selector lists/reads selected folders and files safely', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bless-admin-wallet-backup-test-'));
+  try {
+    const dataDir = path.join(tmpDir, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+
+    // Initialize system game wallet and a player wallet to ensure player wallets are NEVER exposed
+    const gameWallet = initOrLoadInvisibleBlessingWallet(dataDir);
+    const world = createInitialGalaxyWorld();
+    const samplePlayer = Object.values(world.players)[0];
+    const playerWallet = createOrGetUniquePlayerInGameWallet({
+      player: samplePlayer,
+      allPlayers: world.players,
+      dataDir,
+    });
+
+    // Setup single admin password
+    const adminSetup = setupOrAuthenticateSingleAdmin({
+      dataDir,
+      password: 'AdminSecretKey2026!',
+      username: 'commander_admin',
+    });
+    assert.equal(adminSetup.authenticated, true);
+    assert.ok(adminSetup.sessionToken);
+
+    // 1. Empty password or wrong admin password fails to reveal any private key
+    const emptyPassAttempt = revealSystemGameWalletsForAdmin({
+      dataDir,
+      sessionToken: adminSetup.sessionToken!,
+      adminPassword: '',
+    });
+    assert.equal(emptyPassAttempt.ok, false);
+    assert.equal(emptyPassAttempt.wallets, undefined);
+
+    const wrongPassAttempt = revealSystemGameWalletsForAdmin({
+      dataDir,
+      sessionToken: adminSetup.sessionToken!,
+      adminPassword: 'WrongPassword123',
+    });
+    assert.equal(wrongPassAttempt.ok, false);
+    assert.equal(wrongPassAttempt.wallets, undefined);
+
+    // 2. Correct admin password reveals ONLY the game's system wallet(s), NEVER the player's wallet
+    const validReveal = revealSystemGameWalletsForAdmin({
+      dataDir,
+      sessionToken: adminSetup.sessionToken!,
+      adminPassword: 'AdminSecretKey2026!',
+    });
+    assert.equal(validReveal.ok, true);
+    assert.ok(Array.isArray(validReveal.wallets));
+    assert.ok(validReveal.wallets!.length >= 1);
+
+    const primaryRevealed = validReveal.wallets![0];
+    assert.equal(
+      primaryRevealed.address.toLowerCase(),
+      gameWallet.address.toLowerCase()
+    );
+    assert.ok(primaryRevealed.privateKey.startsWith('0x'));
+    assert.equal(primaryRevealed.isPrimary, true);
+
+    // Verify player wallet is strictly excluded
+    const containsPlayerWallet = validReveal.wallets!.some(
+      (w) => w.address.toLowerCase() === playerWallet.address.toLowerCase()
+    );
+    assert.equal(containsPlayerWallet, false);
+
+    // 3. Test project backup tree listing and selective file/folder download
+    const srcSubDir = path.join(tmpDir, 'src', 'components');
+    fs.mkdirSync(srcSubDir, { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), '{"name":"bless-galaxy"}', 'utf8');
+    fs.writeFileSync(path.join(srcSubDir, 'Widget.tsx'), 'export const Widget = () => null;', 'utf8');
+
+    const tree = listGameProjectBackupTree(tmpDir);
+    const filePaths = tree.filter((e) => !e.isDirectory).map((e) => e.relativePath);
+    assert.ok(filePaths.includes('package.json'));
+    assert.ok(filePaths.includes('src/components/Widget.tsx'));
+    // Player private key vault must never be included in the backup tree
+    assert.equal(filePaths.includes('data/player-ingame-wallets.enc'), false);
+
+    // Select a single file one by one
+    const singleSelected = readSelectedGameProjectBackupFiles(tmpDir, ['package.json']);
+    assert.equal(singleSelected.length, 1);
+    assert.equal(singleSelected[0].relativePath, 'package.json');
+    assert.equal(
+      Buffer.from(singleSelected[0].contentBase64, 'base64').toString('utf8'),
+      '{"name":"bless-galaxy"}'
+    );
+
+    // Select an entire folder ('src') and verify path traversal ('../outside.txt') is blocked
+    const folderSelected = readSelectedGameProjectBackupFiles(tmpDir, [
+      'src',
+      '../outside.txt',
+      'data/player-ingame-wallets.enc',
+    ]);
+    assert.equal(folderSelected.length, 1);
+    assert.equal(folderSelected[0].relativePath, 'src/components/Widget.tsx');
+
+    // Build TAR archive from selected files
+    const tarBuf = buildTarArchiveFromBackupFiles(folderSelected, 'my-pc-backup');
+    assert.ok(tarBuf.length >= 1536);
+    assert.ok(tarBuf.toString('utf8').includes('my-pc-backup/src/components/Widget.tsx'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

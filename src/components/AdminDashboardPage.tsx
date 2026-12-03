@@ -580,6 +580,386 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     }
   };
 
+  // Estado para visualizar la(s) clave(s) privada(s) de la(s) dirección(es) propia(s) del juego
+  // (NUNCA de jugadores/usuarios), exigiendo introducir la clave de acceso a admin.
+  const [revealWalletPasswordInput, setRevealWalletPasswordInput] = useState<string>('');
+  const [revealedGameWallets, setRevealedGameWallets] = useState<
+    Array<{
+      id: string;
+      label: string;
+      address: string;
+      privateKey: string;
+      chainId: number;
+      networkName: string;
+      createdAt: number;
+      isPrimary: boolean;
+    }>
+  >([]);
+  const [revealWalletLoading, setRevealWalletLoading] = useState<boolean>(false);
+  const [revealWalletError, setRevealWalletError] = useState<string | null>(null);
+  const [copiedPrivateKeyWalletId, setCopiedPrivateKeyWalletId] = useState<string | null>(null);
+
+  const handleRevealGameWallets = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!sessionToken) return;
+    setRevealWalletError(null);
+    const trimmedPass = revealWalletPasswordInput.trim();
+    if (!trimmedPass) {
+      setRevealWalletError(
+        'Debes introducir la clave de acceso a admin para visualizar la clave privada de la dirección del juego.'
+      );
+      setRevealedGameWallets([]);
+      return;
+    }
+    setRevealWalletLoading(true);
+    try {
+      const res = await fetch('/api/admin/game-wallets-reveal', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          adminPassword: trimmedPass,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setRevealWalletError(
+          data.error ||
+            'Clave de acceso a admin incorrecta. No se mostrará la clave privada.'
+        );
+        setRevealedGameWallets([]);
+        return;
+      }
+      setRevealedGameWallets(Array.isArray(data.wallets) ? data.wallets : []);
+      setRevealWalletPasswordInput('');
+    } catch (err) {
+      setRevealWalletError(
+        (err as Error)?.message ||
+          'No se pudo verificar la clave de acceso a admin.'
+      );
+      setRevealedGameWallets([]);
+    } finally {
+      setRevealWalletLoading(false);
+    }
+  };
+
+  const handleHideRevealedGameWallets = () => {
+    setRevealedGameWallets([]);
+    setRevealWalletPasswordInput('');
+    setRevealWalletError(null);
+  };
+
+  const handleCopyGameWalletPrivateKey = async (walletId: string, privateKey: string) => {
+    if (!privateKey) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(privateKey);
+      }
+      setCopiedPrivateKeyWalletId(walletId);
+      window.setTimeout(() => setCopiedPrivateKeyWalletId(null), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  // Estado para la sección de Backup del Juego en PC (selección de carpetas y archivos)
+  const [backupTreeEntries, setBackupTreeEntries] = useState<
+    Array<{
+      relativePath: string;
+      name: string;
+      parentFolder: string;
+      isDirectory: boolean;
+      sizeBytes: number;
+    }>
+  >([]);
+  const [backupSelectedFilePaths, setBackupSelectedFilePaths] = useState<string[]>([]);
+  const [backupTreeLoading, setBackupTreeLoading] = useState<boolean>(false);
+  const [backupDownloadBusy, setBackupDownloadBusy] = useState<boolean>(false);
+  const [backupStatusMsg, setBackupStatusMsg] = useState<string | null>(null);
+  const [backupErrorMsg, setBackupErrorMsg] = useState<string | null>(null);
+  const [backupTargetFolderName, setBackupTargetFolderName] = useState<string>(
+    'bless-galaxy-backup'
+  );
+
+  const fetchBackupTree = useCallback(
+    async (tokOverride?: string | null) => {
+      const activeSession = tokOverride ?? sessionToken;
+      if (!activeSession) return;
+      setBackupTreeLoading(true);
+      setBackupErrorMsg(null);
+      try {
+        const res = await fetch('/api/admin/backup/tree', {
+          headers: {
+            Authorization: `Bearer ${activeSession}`,
+          },
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          setBackupErrorMsg(
+            data.error || 'No se pudo cargar la lista de carpetas y archivos para el backup.'
+          );
+          return;
+        }
+        const entries = Array.isArray(data.entries) ? data.entries : [];
+        setBackupTreeEntries(entries);
+        // Por defecto seleccionar todos los archivos al cargar por primera vez
+        const allFiles = entries
+          .filter((item: { isDirectory: boolean }) => !item.isDirectory)
+          .map((item: { relativePath: string }) => item.relativePath);
+        setBackupSelectedFilePaths((prev) => (prev.length > 0 ? prev : allFiles));
+      } catch (err) {
+        setBackupErrorMsg(
+          (err as Error)?.message || 'Error al consultar archivos para backup.'
+        );
+      } finally {
+        setBackupTreeLoading(false);
+      }
+    },
+    [sessionToken]
+  );
+
+  const handleBackupSelectAll = () => {
+    const allFiles = backupTreeEntries
+      .filter((item) => !item.isDirectory)
+      .map((item) => item.relativePath);
+    setBackupSelectedFilePaths(allFiles);
+    setBackupErrorMsg(null);
+  };
+
+  const handleBackupDeselectAll = () => {
+    setBackupSelectedFilePaths([]);
+    setBackupErrorMsg(null);
+  };
+
+  const handleBackupToggleFile = (fileRelativePath: string) => {
+    setBackupSelectedFilePaths((prev) =>
+      prev.includes(fileRelativePath)
+        ? prev.filter((p) => p !== fileRelativePath)
+        : [...prev, fileRelativePath]
+    );
+  };
+
+  const handleBackupToggleFolder = (folderRelativePath: string) => {
+    const prefix = folderRelativePath === '' ? '' : `${folderRelativePath}/`;
+    const folderFiles = backupTreeEntries
+      .filter(
+        (item) =>
+          !item.isDirectory &&
+          (folderRelativePath === ''
+            ? item.parentFolder === ''
+            : item.relativePath.startsWith(prefix))
+      )
+      .map((item) => item.relativePath);
+
+    if (folderFiles.length === 0) return;
+
+    setBackupSelectedFilePaths((prev) => {
+      const prevSet = new Set(prev);
+      const allSelected = folderFiles.every((f) => prevSet.has(f));
+      if (allSelected) {
+        return prev.filter((p) => !folderFiles.includes(p));
+      } else {
+        for (const f of folderFiles) {
+          prevSet.add(f);
+        }
+        return Array.from(prevSet);
+      }
+    });
+  };
+
+  const handleDownloadBackupPackageToPc = async () => {
+    if (!sessionToken) return;
+    if (backupSelectedFilePaths.length === 0) {
+      setBackupErrorMsg('Selecciona al menos una carpeta o archivo para descargar el backup.');
+      return;
+    }
+    setBackupDownloadBusy(true);
+    setBackupErrorMsg(null);
+    setBackupStatusMsg(null);
+    try {
+      const cleanFolderName =
+        backupTargetFolderName.trim().replace(/[^a-zA-Z0-9._-]/g, '-') ||
+        'bless-galaxy-backup';
+
+      if (backupSelectedFilePaths.length === 1) {
+        const res = await fetch('/api/admin/backup/download', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${sessionToken}`,
+          },
+          body: JSON.stringify({
+            selectedPaths: backupSelectedFilePaths,
+            format: 'json',
+            folderName: cleanFolderName,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok || !Array.isArray(data.files) || data.files.length === 0) {
+          setBackupErrorMsg(data.error || 'No se pudo descargar el archivo seleccionado.');
+          return;
+        }
+        const fileObj = data.files[0];
+        const binStr = window.atob(fileObj.contentBase64);
+        const bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) {
+          bytes[i] = binStr.charCodeAt(i);
+        }
+        const blob = new Blob([bytes], { type: 'application/octet-stream' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const baseName = fileObj.relativePath.split('/').pop() || 'backup-file';
+        a.href = url;
+        a.download = baseName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        setBackupStatusMsg(
+          `Archivo "${fileObj.relativePath}" descargado correctamente a tu PC.`
+        );
+        return;
+      }
+
+      const res = await fetch('/api/admin/backup/download', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          selectedPaths: backupSelectedFilePaths,
+          format: 'tar',
+          folderName: cleanFolderName,
+        }),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        setBackupErrorMsg(
+          errData.error || 'No se pudo generar el paquete de backup para descargar.'
+        );
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${cleanFolderName}.tar`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setBackupStatusMsg(
+        `Backup descargado a tu PC (${backupSelectedFilePaths.length} archivos en "${cleanFolderName}.tar").`
+      );
+    } catch (err) {
+      setBackupErrorMsg(
+        (err as Error)?.message || 'Error al descargar el backup seleccionado.'
+      );
+    } finally {
+      setBackupDownloadBusy(false);
+    }
+  };
+
+  const handleSaveBackupToChosenPcFolder = async () => {
+    if (!sessionToken) return;
+    if (backupSelectedFilePaths.length === 0) {
+      setBackupErrorMsg('Selecciona al menos una carpeta o archivo para hacer el backup.');
+      return;
+    }
+    setBackupErrorMsg(null);
+    setBackupStatusMsg(null);
+
+    const winWithPicker = window as Window & {
+      showDirectoryPicker?: (options?: { mode?: 'read' | 'readwrite' }) => Promise<any>;
+    };
+
+    if (typeof winWithPicker.showDirectoryPicker !== 'function') {
+      await handleDownloadBackupPackageToPc();
+      return;
+    }
+
+    let rootDirHandle: any = null;
+    try {
+      rootDirHandle = await winWithPicker.showDirectoryPicker({ mode: 'readwrite' });
+    } catch (pickerErr: any) {
+      if (pickerErr && pickerErr.name === 'AbortError') {
+        return;
+      }
+      // Si el navegador o contenedor iframe restringe showDirectoryPicker, usar descarga directa a la PC
+      await handleDownloadBackupPackageToPc();
+      return;
+    }
+
+    setBackupDownloadBusy(true);
+    try {
+      const cleanFolderName =
+        backupTargetFolderName.trim().replace(/[^a-zA-Z0-9._-]/g, '-') ||
+        'bless-galaxy-backup';
+      const res = await fetch('/api/admin/backup/download', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sessionToken}`,
+        },
+        body: JSON.stringify({
+          selectedPaths: backupSelectedFilePaths,
+          format: 'json',
+          folderName: cleanFolderName,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok || !Array.isArray(data.files)) {
+        setBackupErrorMsg(
+          data.error || 'No se pudieron obtener los archivos seleccionados para guardar en tu PC.'
+        );
+        return;
+      }
+
+      const targetSubDirHandle = await rootDirHandle.getDirectoryHandle(cleanFolderName, {
+        create: true,
+      });
+
+      let savedCount = 0;
+      for (const fileObj of data.files) {
+        const parts = String(fileObj.relativePath || '')
+          .split('/')
+          .filter(Boolean);
+        if (parts.length === 0) continue;
+
+        let currentDir = targetSubDirHandle;
+        for (let i = 0; i < parts.length - 1; i++) {
+          currentDir = await currentDir.getDirectoryHandle(parts[i], { create: true });
+        }
+
+        const fileName = parts[parts.length - 1];
+        const fileHandle = await currentDir.getFileHandle(fileName, { create: true });
+        const writable = await fileHandle.createWritable();
+
+        const binStr = window.atob(fileObj.contentBase64);
+        const bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) {
+          bytes[i] = binStr.charCodeAt(i);
+        }
+        await writable.write(bytes);
+        await writable.close();
+        savedCount++;
+      }
+
+      setBackupStatusMsg(
+        `Backup completado en la carpeta seleccionada de tu PC: ${savedCount} archivos guardados dentro de "${cleanFolderName}".`
+      );
+    } catch (err) {
+      setBackupErrorMsg(
+        (err as Error)?.message || 'Error al escribir los archivos de backup en la carpeta seleccionada.'
+      );
+    } finally {
+      setBackupDownloadBusy(false);
+    }
+  };
+
   const fetchAdminZoneSummaries = useCallback(async () => {
     setZonesLoading(true);
     try {
@@ -1571,6 +1951,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               void fetchGameWalletBalances(sessionToken, 'all');
               void fetchAdminZoneSummaries();
               void handleRefreshHttpsDiagnostics(sessionToken);
+              void fetchBackupTree(sessionToken);
             }
           } else {
             sessionStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
@@ -1588,7 +1969,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [fetchAdminZoneSummaries, fetchGameWalletBalances, sessionToken]);
+  }, [fetchAdminZoneSummaries, fetchBackupTree, fetchGameWalletBalances, sessionToken]);
 
   const handleLoginOrInitialKeySetup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1628,6 +2009,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       void fetchGameWalletBalances(data.sessionToken, 'all');
       void fetchAdminZoneSummaries();
       void handleRefreshHttpsDiagnostics(data.sessionToken);
+      void fetchBackupTree(data.sessionToken);
       if (data.isInitialSetup) {
         setFeedbackMsg(
           'Clave del único administrador creada y guardada cifrada en disco correctamente.'
@@ -6543,6 +6925,134 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </div>
           </div>
 
+          {/* Visualización protegida de Clave Privada de la Dirección del Juego (y otras direcciones del juego si existen, NUNCA de usuarios/jugadores) */}
+          <div
+            data-testid="admin-game-wallet-private-key-section"
+            className="rounded-xl border border-amber-500/35 bg-slate-950/85 p-3.5 space-y-3"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
+                    Clave Privada de la Dirección del Juego (Protegida con Clave de Admin)
+                  </span>
+                </div>
+                <p className="text-[0.73rem] text-slate-300 mt-1">
+                  Muestra únicamente la clave privada de la dirección actual del juego y otras direcciones propias del sistema si existen.{' '}
+                  <strong className="text-amber-200">
+                    Nunca muestra ni accede a ninguna dirección o clave de jugadores/usuarios.
+                  </strong>
+                </p>
+              </div>
+              {revealedGameWallets.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="admin-hide-game-wallet-private-key-btn"
+                  onClick={handleHideRevealedGameWallets}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs font-bold text-slate-200 cursor-pointer shrink-0"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  Ocultar Clave Privada
+                </button>
+              )}
+            </div>
+
+            <form
+              onSubmit={(e) => void handleRevealGameWallets(e)}
+              className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+            >
+              <input
+                type="password"
+                data-testid="admin-reveal-wallet-password-input"
+                value={revealWalletPasswordInput}
+                onChange={(e) => setRevealWalletPasswordInput(e.target.value)}
+                placeholder="Introduce la clave de acceso a admin para ver la clave privada del juego..."
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-900/90 px-3 py-2 text-xs text-white placeholder-slate-400 focus:border-amber-400 focus:outline-none"
+              />
+              <button
+                type="submit"
+                data-testid="admin-reveal-wallet-private-key-btn"
+                disabled={revealWalletLoading}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 disabled:opacity-50 px-4 py-2 text-xs font-extrabold text-slate-950 cursor-pointer shrink-0"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                {revealWalletLoading
+                  ? 'Verificando Clave...'
+                  : 'Ver Clave Privada del Juego'}
+              </button>
+            </form>
+
+            {revealWalletError && (
+              <div
+                data-testid="admin-reveal-wallet-error"
+                className="rounded-lg border border-rose-500/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-200 flex items-center gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+                <span>{revealWalletError}</span>
+              </div>
+            )}
+
+            {revealedGameWallets.length > 0 && (
+              <div
+                data-testid="admin-revealed-game-wallets-list"
+                className="space-y-2.5 pt-1"
+              >
+                {revealedGameWallets.map((gw) => (
+                  <div
+                    key={gw.id}
+                    data-testid={`admin-revealed-game-wallet-item-${gw.id}`}
+                    className="rounded-lg border border-amber-500/40 bg-amber-950/20 p-3 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-amber-200">
+                        {gw.label}
+                      </span>
+                      <span className="text-[0.68rem] uppercase font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/30">
+                        {gw.isPrimary ? 'Dirección Actual del Juego' : 'Dirección del Sistema'}
+                      </span>
+                    </div>
+                    <div className="text-[0.72rem] text-slate-300 font-mono break-all">
+                      <span className="text-slate-400 font-sans font-semibold">Dirección Pública: </span>
+                      {gw.address}
+                    </div>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-slate-950/90 p-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[0.66rem] uppercase tracking-wider font-bold text-amber-400">
+                          Clave Privada (Exclusiva del Juego)
+                        </div>
+                        <div
+                          data-testid={`admin-revealed-game-wallet-privkey-${gw.id}`}
+                          className="font-mono text-xs font-bold text-emerald-300 break-all mt-0.5"
+                        >
+                          {gw.privateKey}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid={`admin-copy-game-wallet-privkey-btn-${gw.id}`}
+                        onClick={() => void handleCopyGameWalletPrivateKey(gw.id, gw.privateKey)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-900/40 hover:bg-amber-800/50 px-3 py-1.5 text-xs font-bold text-amber-100 cursor-pointer shrink-0"
+                      >
+                        {copiedPrivateKeyWalletId === gw.id ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            Copiada
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            Copiar Clave Privada
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {gameWalletError && (
             <div className="rounded-xl border border-rose-500/40 bg-rose-950/35 p-3 text-xs text-rose-200 flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
@@ -9404,7 +9914,251 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </button>
           </div>
         </div>
+
+        {/* SECCIÓN: BACKUP DEL JUEGO EN MI PC (SELECCIÓN DE CARPETAS Y ARCHIVOS) */}
+        <div
+          data-testid="admin-pc-backup-card"
+          className="rounded-2xl border border-cyan-500/35 bg-slate-900/80 p-5 shadow-xl space-y-4"
+        >
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 border-b border-slate-800 pb-3.5">
+            <div>
+              <div className="flex items-center gap-2">
+                <CheckSquare className="w-5 h-5 text-cyan-400" />
+                <h2 className="text-base font-extrabold tracking-wide text-white uppercase">
+                  Backup del Juego en mi PC (Selección de Carpetas y Archivos)
+                </h2>
+              </div>
+              <p className="text-xs text-slate-300 mt-1">
+                Selecciona las carpetas y archivos del juego que deseas respaldar en tu PC. Puedes{' '}
+                <strong className="text-cyan-300">Seleccionar Todo</strong>,{' '}
+                <strong className="text-cyan-300">Deseleccionar Todo</strong> o marcar/desmarcar carpetas y archivos{' '}
+                <strong className="text-cyan-300">uno por uno</strong> para descargarlos hacia la carpeta que indiques en tu PC.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-testid="admin-backup-select-all-btn"
+                onClick={handleBackupSelectAll}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-950/60 hover:bg-cyan-900/70 px-3 py-1.5 text-xs font-extrabold text-cyan-200 cursor-pointer"
+              >
+                <CheckSquare className="w-3.5 h-3.5" />
+                Seleccionar Todo
+              </button>
+              <button
+                type="button"
+                data-testid="admin-backup-deselect-all-btn"
+                onClick={handleBackupDeselectAll}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs font-bold text-slate-200 cursor-pointer"
+              >
+                Deseleccionar Todo
+              </button>
+              <button
+                type="button"
+                data-testid="admin-backup-refresh-tree-btn"
+                onClick={() => void fetchBackupTree()}
+                disabled={backupTreeLoading}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-300 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${backupTreeLoading ? 'animate-spin' : ''}`} />
+                Actualizar Lista
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/75 p-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2 flex-1">
+              <label className="text-xs font-bold text-slate-300 shrink-0">
+                Nombre de Carpeta de Destino:
+              </label>
+              <input
+                type="text"
+                data-testid="admin-backup-folder-name-input"
+                value={backupTargetFolderName}
+                onChange={(e) => setBackupTargetFolderName(e.target.value)}
+                placeholder="bless-galaxy-backup"
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white font-mono focus:border-cyan-400 focus:outline-none w-full sm:w-64"
+              />
+              <span className="text-xs text-slate-400">
+                Seleccionados:{' '}
+                <strong
+                  data-testid="admin-backup-selected-count"
+                  className="text-cyan-300"
+                >
+                  {backupSelectedFilePaths.length}
+                </strong>{' '}
+                de{' '}
+                {backupTreeEntries.filter((e) => !e.isDirectory).length} archivos
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="admin-backup-save-to-pc-folder-btn"
+                disabled={backupDownloadBusy || backupSelectedFilePaths.length === 0}
+                onClick={() => void handleSaveBackupToChosenPcFolder()}
+                className="inline-flex items-center gap-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 px-4 py-2 text-xs font-extrabold text-slate-950 cursor-pointer shadow-lg"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {backupDownloadBusy
+                  ? 'Procesando Backup...'
+                  : 'Elegir Carpeta en mi PC y Guardar Selección'}
+              </button>
+              <button
+                type="button"
+                data-testid="admin-backup-download-archive-btn"
+                disabled={backupDownloadBusy || backupSelectedFilePaths.length === 0}
+                onClick={() => void handleDownloadBackupPackageToPc()}
+                className="inline-flex items-center gap-2 rounded-lg border border-emerald-500/50 bg-emerald-600/90 hover:bg-emerald-500 disabled:opacity-50 px-4 py-2 text-xs font-extrabold text-white cursor-pointer shadow-lg"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {backupDownloadBusy
+                  ? 'Descargando...'
+                  : 'Descargar Selección a mi PC'}
+              </button>
+            </div>
+          </div>
+
+          {backupErrorMsg && (
+            <div
+              data-testid="admin-backup-error-msg"
+              className="rounded-xl border border-rose-500/40 bg-rose-950/40 p-3 text-xs text-rose-200 flex items-center gap-2"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+              <span>{backupErrorMsg}</span>
+            </div>
+          )}
+
+          {backupStatusMsg && (
+            <div
+              data-testid="admin-backup-status-msg"
+              className="rounded-xl border border-emerald-500/40 bg-emerald-950/40 p-3 text-xs text-emerald-200 flex items-center gap-2"
+            >
+              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+              <span>{backupStatusMsg}</span>
+            </div>
+          )}
+
+          {/* Lista interactiva de Carpetas y Archivos uno por uno */}
+          <div
+            data-testid="admin-backup-tree-container"
+            className="max-h-96 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/80 p-3 space-y-3"
+          >
+            {backupTreeLoading ? (
+              <div className="text-center py-6 text-xs text-slate-400">
+                Cargando carpetas y archivos del proyecto...
+              </div>
+            ) : backupTreeEntries.length === 0 ? (
+              <div className="text-center py-6 text-xs text-slate-400">
+                Pulsa &quot;Actualizar Lista&quot; para ver las carpetas y archivos disponibles para backup.
+              </div>
+            ) : (
+              (() => {
+                const filesOnly = backupTreeEntries.filter((e) => !e.isDirectory);
+                const folderNames = Array.from(
+                  new Set<string>(['', ...filesOnly.map((f) => f.parentFolder)])
+                ).sort((a, b) => {
+                  if (a === '') return -1;
+                  if (b === '') return 1;
+                  return a.localeCompare(b);
+                });
+
+                return folderNames.map((folderPath) => {
+                  const filesInFolder = filesOnly.filter(
+                    (f) => f.parentFolder === folderPath
+                  );
+                  if (filesInFolder.length === 0) return null;
+
+                  const prefix = folderPath === '' ? '' : `${folderPath}/`;
+                  const allDescendantFiles = filesOnly.filter((f) =>
+                    folderPath === ''
+                      ? f.parentFolder === ''
+                      : f.relativePath.startsWith(prefix)
+                  );
+                  const allFolderSelected =
+                    allDescendantFiles.length > 0 &&
+                    allDescendantFiles.every((f) =>
+                      backupSelectedFilePaths.includes(f.relativePath)
+                    );
+
+                  return (
+                    <div
+                      key={folderPath || '__root__'}
+                      data-testid={`admin-backup-folder-group-${folderPath || 'root'}`}
+                      className="rounded-lg border border-slate-800/90 bg-slate-900/60 p-2.5 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 pb-1.5">
+                        <label className="inline-flex items-center gap-2 text-xs font-extrabold text-cyan-300 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            data-testid={`admin-backup-folder-checkbox-${folderPath || 'root'}`}
+                            checked={allFolderSelected}
+                            onChange={() => handleBackupToggleFolder(folderPath)}
+                            className="rounded border-slate-600 text-cyan-500 focus:ring-cyan-500 cursor-pointer"
+                          />
+                          <span>
+                            📁 {folderPath === '' ? '(Archivos en Raíz del Juego)' : folderPath}
+                          </span>
+                        </label>
+                        <span className="text-[0.68rem] text-slate-400">
+                          {
+                            filesInFolder.filter((f) =>
+                              backupSelectedFilePaths.includes(f.relativePath)
+                            ).length
+                          }{' '}
+                          / {filesInFolder.length} archivos
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 pl-2">
+                        {filesInFolder.map((fileItem) => {
+                          const isChecked = backupSelectedFilePaths.includes(
+                            fileItem.relativePath
+                          );
+                          const kb = Math.max(0.1, fileItem.sizeBytes / 1024).toFixed(1);
+                          return (
+                            <label
+                              key={fileItem.relativePath}
+                              className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs cursor-pointer select-none transition-colors ${
+                                isChecked
+                                  ? 'border-cyan-500/40 bg-cyan-950/35 text-white'
+                                  : 'border-slate-800 bg-slate-950/40 text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  data-testid={`admin-backup-file-checkbox-${fileItem.relativePath}`}
+                                  checked={isChecked}
+                                  onChange={() =>
+                                    handleBackupToggleFile(fileItem.relativePath)
+                                  }
+                                  className="rounded border-slate-600 text-cyan-500 focus:ring-cyan-500 cursor-pointer shrink-0"
+                                />
+                                <span
+                                  className="font-mono text-[0.73rem] truncate"
+                                  title={fileItem.relativePath}
+                                >
+                                  {fileItem.name}
+                                </span>
+                              </div>
+                              <span className="text-[0.66rem] text-slate-400 shrink-0">
+                                {kb} KB
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                });
+              })()
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );
 };
+

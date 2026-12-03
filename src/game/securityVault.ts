@@ -4788,6 +4788,426 @@ export function processEmptyPlayersWarningAndAutoPurge(params: {
   };
 }
 
+export interface AdminGameSystemWalletRevealItem {
+  id: string;
+  label: string;
+  address: string;
+  privateKey: string;
+  chainId: number;
+  networkName: string;
+  createdAt: number;
+  isPrimary: boolean;
+}
+
+/**
+ * Revela EXCLUSIVAMENTE la clave privada de la dirección actual del juego (Fondo Común del Sistema)
+ * y cualquier otra dirección propia del sistema del juego si existiera.
+ * ESTRICTAMENTE NUNCA lee, desencripta ni expone direcciones o claves privadas de jugadores/usuarios.
+ * Requiere obligatoriamente sesión de administrador activa Y volver a introducir la clave de acceso a admin.
+ */
+export function revealSystemGameWalletsForAdmin(params: {
+  dataDir: string;
+  sessionToken: string;
+  adminPassword: string;
+}): {
+  ok: boolean;
+  error?: string;
+  wallets?: AdminGameSystemWalletRevealItem[];
+} {
+  if (!verifyAdminSessionToken(params.dataDir, params.sessionToken)) {
+    return {
+      ok: false,
+      error: 'Sesión de administrador inválida o expirada.',
+    };
+  }
+
+  const rawPassword = typeof params.adminPassword === 'string' ? params.adminPassword.trim() : '';
+  if (!rawPassword) {
+    return {
+      ok: false,
+      error: 'Debes introducir la clave de acceso a admin para visualizar la clave privada del juego.',
+    };
+  }
+
+  const adminVault = loadOrInitEncryptedAdminVault(params.dataDir);
+  if (!adminVault.passwordHash || !adminVault.passwordSalt) {
+    return {
+      ok: false,
+      error: 'El administrador aún no tiene una clave de acceso configurada.',
+    };
+  }
+  const candidateHash = hashAdminPassword(rawPassword, adminVault.passwordSalt);
+  const storedBuf = Buffer.from(adminVault.passwordHash, 'hex');
+  const candidateBuf = Buffer.from(candidateHash, 'hex');
+
+  if (
+    storedBuf.length !== candidateBuf.length ||
+    !crypto.timingSafeEqual(storedBuf, candidateBuf)
+  ) {
+    return {
+      ok: false,
+      error: 'Clave de acceso a admin incorrecta. No se mostrará la clave privada.',
+    };
+  }
+
+  // Asegurar que la billetera principal del juego esté inicializada
+  initOrLoadInvisibleBlessingWallet(params.dataDir);
+
+  const wallets: AdminGameSystemWalletRevealItem[] = [];
+  const seenAddresses = new Set<string>();
+
+  const tryReadGameWalletFile = (
+    filePath: string,
+    idPrefix: string,
+    defaultLabel: string,
+    isPrimaryCandidate: boolean
+  ) => {
+    if (!fs.existsSync(filePath)) return;
+    try {
+      const raw = fs.readFileSync(filePath, 'utf8').trim();
+      if (!raw) return;
+      const decrypted = decryptVaultString(raw, params.dataDir);
+      const parsed = JSON.parse(decrypted) as
+        | (SystemCommonWalletVaultRecord & {
+            additionalGameWallets?: Array<{
+              id?: string;
+              label?: string;
+              address?: string;
+              privateKey?: string;
+              chainId?: number;
+              networkName?: string;
+              createdAt?: number;
+            }>;
+          })
+        | Array<SystemCommonWalletVaultRecord>;
+
+      const records = Array.isArray(parsed) ? parsed : [parsed];
+      records.forEach((rec, idx) => {
+        if (rec && typeof rec.address === 'string' && typeof rec.privateKey === 'string') {
+          const normAddr = rec.address.trim().toLowerCase();
+          if (normAddr && !seenAddresses.has(normAddr)) {
+            seenAddresses.add(normAddr);
+            wallets.push({
+              id: `${idPrefix}-${idx + 1}`,
+              label:
+                isPrimaryCandidate && wallets.length === 0
+                  ? 'Dirección Actual del Juego (Fondo Común Principal)'
+                  : `${defaultLabel} #${wallets.length + 1}`,
+              address: rec.address.trim(),
+              privateKey: rec.privateKey.trim(),
+              chainId: Number(rec.chainId) || BLESSING_CHAIN_ID,
+              networkName: rec.networkName || 'Blessing',
+              createdAt: Number(rec.createdAt) || Date.now(),
+              isPrimary: isPrimaryCandidate && wallets.length === 0,
+            });
+          }
+        }
+        const extras = !Array.isArray(parsed) && Array.isArray(parsed.additionalGameWallets)
+          ? parsed.additionalGameWallets
+          : [];
+        extras.forEach((extra, extraIdx) => {
+          if (extra && typeof extra.address === 'string' && typeof extra.privateKey === 'string') {
+            const normAddr = extra.address.trim().toLowerCase();
+            if (normAddr && !seenAddresses.has(normAddr)) {
+              seenAddresses.add(normAddr);
+              wallets.push({
+                id: extra.id || `additional-game-wallet-${extraIdx + 1}`,
+                label: extra.label || `Dirección Adicional del Juego #${wallets.length + 1}`,
+                address: extra.address.trim(),
+                privateKey: extra.privateKey.trim(),
+                chainId: Number(extra.chainId) || BLESSING_CHAIN_ID,
+                networkName: extra.networkName || 'Blessing',
+                createdAt: Number(extra.createdAt) || Date.now(),
+                isPrimary: false,
+              });
+            }
+          }
+        });
+      });
+    } catch {
+      // Ignorar si un archivo secundario no tiene formato válido
+    }
+  };
+
+  // Solo archivos de wallet del propio sistema del juego (NUNCA player-ingame-wallets.enc)
+  tryReadGameWalletFile(
+    path.join(params.dataDir, 'bless-common-wallet.enc'),
+    'primary-game-wallet',
+    'Dirección del Juego (Fondo Común)',
+    true
+  );
+  tryReadGameWalletFile(
+    path.join(params.dataDir, 'bless-common-wallet.backup.enc'),
+    'backup-game-wallet',
+    'Dirección Histórica/Respaldo del Juego',
+    false
+  );
+  tryReadGameWalletFile(
+    path.join(params.dataDir, 'bless-system-wallets.enc'),
+    'secondary-game-wallet',
+    'Dirección Secundaria del Juego',
+    false
+  );
+
+  // Si la wallet en memoria ya estaba inicializada y el directorio aún no tenía el archivo en disco
+  if (wallets.length === 0 && cachedInvisibleWallet) {
+    const normAddr = cachedInvisibleWallet.address.trim().toLowerCase();
+    if (!seenAddresses.has(normAddr)) {
+      seenAddresses.add(normAddr);
+      wallets.push({
+        id: 'primary-game-wallet-1',
+        label: 'Dirección Actual del Juego (Fondo Común Principal)',
+        address: cachedInvisibleWallet.address,
+        privateKey: cachedInvisibleWallet.privateKey,
+        chainId: BLESSING_CHAIN_ID,
+        networkName: 'Blessing',
+        createdAt: Date.now(),
+        isPrimary: true,
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    wallets,
+  };
+}
+
+export interface GameBackupTreeEntry {
+  relativePath: string;
+  name: string;
+  parentFolder: string;
+  isDirectory: boolean;
+  sizeBytes: number;
+}
+
+export interface GameBackupDownloadedFile {
+  relativePath: string;
+  sizeBytes: number;
+  contentBase64: string;
+}
+
+const BACKUP_EXCLUDED_DIR_NAMES = new Set<string>([
+  'node_modules',
+  '.git',
+  'dist',
+  '.aistudio',
+  '.next',
+  '.cache',
+  'coverage',
+]);
+
+const BACKUP_EXCLUDED_FILE_NAMES = new Set<string>([
+  '.DS_Store',
+  // Nunca incluir bóvedas de claves privadas de jugadores en backups descargables
+  'player-ingame-wallets.enc',
+  'player-ingame-wallets.backup.enc',
+]);
+
+const MAX_SINGLE_BACKUP_FILE_BYTES = 15 * 1024 * 1024; // 15 MB por archivo
+
+/**
+ * Lista todas las carpetas y archivos del proyecto del juego disponibles para que el admin
+ * seleccione cuáles desea incluir en su backup en PC.
+ */
+export function listGameProjectBackupTree(rootDir: string): GameBackupTreeEntry[] {
+  const resolvedRoot = path.resolve(rootDir);
+  const entries: GameBackupTreeEntry[] = [];
+
+  const walk = (currentAbsDir: string, currentRelDir: string) => {
+    let dirEntries: fs.Dirent[] = [];
+    try {
+      dirEntries = fs.readdirSync(currentAbsDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    dirEntries.sort((a, b) => {
+      if (a.isDirectory() && !b.isDirectory()) return -1;
+      if (!a.isDirectory() && b.isDirectory()) return 1;
+      return a.name.localeCompare(b.name);
+    });
+
+    for (const dirent of dirEntries) {
+      if (dirent.isSymbolicLink()) continue;
+      const entryName = dirent.name;
+      if (dirent.isDirectory()) {
+        if (BACKUP_EXCLUDED_DIR_NAMES.has(entryName)) continue;
+        const relPath = currentRelDir ? `${currentRelDir}/${entryName}` : entryName;
+        const absPath = path.resolve(currentAbsDir, entryName);
+        if (!absPath.startsWith(resolvedRoot + path.sep)) continue;
+
+        entries.push({
+          relativePath: relPath,
+          name: entryName,
+          parentFolder: currentRelDir || '',
+          isDirectory: true,
+          sizeBytes: 0,
+        });
+        walk(absPath, relPath);
+      } else if (dirent.isFile()) {
+        if (BACKUP_EXCLUDED_FILE_NAMES.has(entryName)) continue;
+        const relPath = currentRelDir ? `${currentRelDir}/${entryName}` : entryName;
+        const absPath = path.resolve(currentAbsDir, entryName);
+        if (!absPath.startsWith(resolvedRoot + path.sep)) continue;
+
+        let sizeBytes = 0;
+        try {
+          const st = fs.statSync(absPath);
+          sizeBytes = st.size;
+        } catch {
+          continue;
+        }
+        if (sizeBytes > MAX_SINGLE_BACKUP_FILE_BYTES) continue;
+
+        entries.push({
+          relativePath: relPath,
+          name: entryName,
+          parentFolder: currentRelDir || '',
+          isDirectory: false,
+          sizeBytes,
+        });
+      }
+    }
+  };
+
+  walk(resolvedRoot, '');
+  return entries;
+}
+
+/**
+ * Lee de forma segura los archivos seleccionados por el admin para su backup en PC,
+ * aplicando validación estricta contra Path Traversal y exclusión de bóvedas de jugadores.
+ */
+export function readSelectedGameProjectBackupFiles(
+  rootDir: string,
+  selectedRelativePaths: string[]
+): GameBackupDownloadedFile[] {
+  const resolvedRoot = path.resolve(rootDir);
+  const availableEntries = listGameProjectBackupTree(resolvedRoot);
+  const availableFileMap = new Map<string, GameBackupTreeEntry>();
+
+  for (const entry of availableEntries) {
+    if (!entry.isDirectory) {
+      availableFileMap.set(entry.relativePath, entry);
+    }
+  }
+
+  const normalizedRequested = new Set<string>();
+  for (const rawPath of selectedRelativePaths) {
+    if (typeof rawPath !== 'string') continue;
+    const cleaned = rawPath.replace(/\\/g, '/').replace(/^\/+/, '').trim();
+    if (!cleaned || cleaned.includes('..')) continue;
+
+    if (availableFileMap.has(cleaned)) {
+      normalizedRequested.add(cleaned);
+    } else {
+      // Si seleccionó una carpeta, incluir todos los archivos dentro de esa carpeta
+      const prefix = `${cleaned}/`;
+      for (const fileRelPath of availableFileMap.keys()) {
+        if (fileRelPath.startsWith(prefix)) {
+          normalizedRequested.add(fileRelPath);
+        }
+      }
+    }
+  }
+
+  const results: GameBackupDownloadedFile[] = [];
+  for (const relPath of normalizedRequested) {
+    const baseName = path.posix.basename(relPath);
+    if (BACKUP_EXCLUDED_FILE_NAMES.has(baseName)) continue;
+
+    const absPath = path.resolve(resolvedRoot, relPath);
+    if (!absPath.startsWith(resolvedRoot + path.sep)) continue;
+
+    try {
+      const buf = fs.readFileSync(absPath);
+      results.push({
+        relativePath: relPath,
+        sizeBytes: buf.length,
+        contentBase64: buf.toString('base64'),
+      });
+    } catch {
+      // Omitir archivos que no se puedan leer
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Construye un archivo contenedor POSIX .tar estándar con la estructura exacta de carpetas
+ * y archivos seleccionados por el admin para su descarga directa a la PC.
+ */
+export function buildTarArchiveFromBackupFiles(
+  files: GameBackupDownloadedFile[],
+  rootFolderName = 'bless-galaxy-backup'
+): Buffer {
+  const cleanRoot =
+    (rootFolderName || 'bless-galaxy-backup')
+      .replace(/[^a-zA-Z0-9._-]/g, '-')
+      .replace(/^-+|-+$/g, '') || 'bless-galaxy-backup';
+
+  const chunks: Buffer[] = [];
+  const mtimeOctal = Math.floor(Date.now() / 1000)
+    .toString(8)
+    .padStart(11, '0');
+
+  for (const file of files) {
+    const contentBuf = Buffer.from(file.contentBase64, 'base64');
+    const fullTarPath = `${cleanRoot}/${file.relativePath.replace(/^\/+/, '')}`;
+
+    // Soportar nombres de hasta 255 bytes usando prefijo UStar si supera 100 bytes
+    let nameField = fullTarPath;
+    let prefixField = '';
+    if (Buffer.byteLength(fullTarPath, 'utf8') > 100) {
+      const lastSlash = fullTarPath.lastIndexOf('/');
+      if (lastSlash > 0) {
+        prefixField = fullTarPath.slice(0, lastSlash).slice(0, 155);
+        nameField = fullTarPath.slice(lastSlash + 1).slice(0, 100);
+      } else {
+        nameField = fullTarPath.slice(0, 100);
+      }
+    }
+
+    const header = Buffer.alloc(512, 0);
+    header.write(nameField, 0, Math.min(100, Buffer.byteLength(nameField)), 'utf8');
+    header.write('0000644\0', 100, 8, 'ascii'); // mode
+    header.write('0000000\0', 108, 8, 'ascii'); // uid
+    header.write('0000000\0', 116, 8, 'ascii'); // gid
+    const sizeOctal = contentBuf.length.toString(8).padStart(11, '0');
+    header.write(`${sizeOctal}\0`, 124, 12, 'ascii'); // size
+    header.write(`${mtimeOctal}\0`, 136, 12, 'ascii'); // mtime
+    header.write('        ', 148, 8, 'ascii'); // placeholder checksum
+    header.write('0', 156, 1, 'ascii'); // typeflag: regular file
+    header.write('ustar\0', 257, 6, 'ascii'); // magic
+    header.write('00', 263, 2, 'ascii'); // version
+    if (prefixField) {
+      header.write(prefixField, 345, Math.min(155, Buffer.byteLength(prefixField)), 'utf8');
+    }
+
+    let chksum = 0;
+    for (let i = 0; i < 512; i++) {
+      chksum += header[i];
+    }
+    const chksumOctal = chksum.toString(8).padStart(6, '0');
+    header.write(`${chksumOctal}\0 `, 148, 8, 'ascii');
+
+    chunks.push(header);
+    chunks.push(contentBuf);
+
+    const remainder = contentBuf.length % 512;
+    if (remainder > 0) {
+      chunks.push(Buffer.alloc(512 - remainder, 0));
+    }
+  }
+
+  // Dos bloques vacíos de 512 bytes marcan el final del archivo TAR
+  chunks.push(Buffer.alloc(1024, 0));
+  return Buffer.concat(chunks);
+}
+
+
 
 
 
