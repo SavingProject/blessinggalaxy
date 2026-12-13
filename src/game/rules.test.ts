@@ -302,6 +302,10 @@ import {
   WARSHIP_TYPE_IDS,
   ALL_DEFENSE_TYPE_IDS,
   rollInitialBasePurchaseKit,
+  rollFreeBaseStarterKit,
+  FREE_BASE_RANDOM_WARSHIP_COUNT,
+  FREE_BASE_RANDOM_DEFENSE_COUNT,
+  FREE_BASE_BONUS_BLOCKS,
   rollRebuiltBaseKit,
   getDestroyedBaseReconstructionStatus,
   BATTLE_RANKING_SOLO_DESTROY_POINTS,
@@ -454,6 +458,8 @@ import {
   listGameProjectBackupTree,
   readSelectedGameProjectBackupFiles,
   buildTarArchiveFromBackupFiles,
+  checkFreeBaseClaimEligibility,
+  recordFreeBaseClaim,
 } from './securityVault';
 
 test('galaxy constants match specification (180 bases across 6 zones, 0 initial Block coin, 5000 crystals, 5 min regen, 7s harvester mining, 2s close-up deposit, max 5 orbiting warships)', () => {
@@ -10348,4 +10354,158 @@ test('admin game wallet private key reveal requires valid admin password, never 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Free Base option grants 2 random ships, 2 defenses, 300 Block, blocks repeat claims by user/IP/device/cookie, and locks Exchange selling until first Block purchase', () => {
+  // 1. Starter kit verification
+  assert.equal(FREE_BASE_RANDOM_WARSHIP_COUNT, 2);
+  assert.equal(FREE_BASE_RANDOM_DEFENSE_COUNT, 2);
+  assert.equal(FREE_BASE_BONUS_BLOCKS, 300);
+
+  const freeKit = rollFreeBaseStarterKit();
+  assert.equal(freeKit.warshipTypeIds.length, 2);
+  assert.equal(freeKit.defenseTypeIds.length, 2);
+  for (const w of freeKit.warshipTypeIds) {
+    assert.ok(WARSHIP_TYPE_IDS.includes(w));
+  }
+  for (const d of freeKit.defenseTypeIds) {
+    assert.ok(ALL_DEFENSE_TYPE_IDS.includes(d));
+  }
+
+  // 2. Anti-repeat eligibility across user, IP, deviceId, fingerprint, and HttpOnly cookie
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bless-free-base-test-'));
+  try {
+    const initialCheck = checkFreeBaseClaimEligibility({
+      dataDir: tmpDir,
+      playerId: 'user-1',
+      playerHasClaimedFlag: false,
+      playerHasBase: false,
+      clientIp: '::ffff:203.0.113.45',
+      deviceId: 'dev-alpha-123456',
+      deviceFingerprint: 'Win32|es-ES|8|1920x1080x24|America/Bogota',
+      cookieToken: null,
+    });
+    assert.equal(initialCheck.eligible, true);
+
+    const recorded = recordFreeBaseClaim({
+      dataDir: tmpDir,
+      playerId: 'user-1',
+      baseId: 'base-1',
+      clientIp: '::ffff:203.0.113.45',
+      deviceId: 'dev-alpha-123456',
+      deviceFingerprint: 'Win32|es-ES|8|1920x1080x24|America/Bogota',
+      cookieToken: null,
+    });
+    assert.ok(recorded.cookieToken.length >= 32);
+
+    // Same user cannot claim again (even from new IP/device)
+    const sameUserRetry = checkFreeBaseClaimEligibility({
+      dataDir: tmpDir,
+      playerId: 'user-1',
+      playerHasClaimedFlag: true,
+      playerHasBase: false,
+      clientIp: '198.51.100.9',
+      deviceId: 'dev-other-999999',
+      deviceFingerprint: 'Linux|en-US|4|1280x720x24|UTC',
+      cookieToken: null,
+    });
+    assert.equal(sameUserRetry.eligible, false);
+    assert.equal(sameUserRetry.reason, 'user_already_claimed');
+
+    // Different user on SAME IP is blocked
+    const sameIpOtherUser = checkFreeBaseClaimEligibility({
+      dataDir: tmpDir,
+      playerId: 'user-2',
+      playerHasClaimedFlag: false,
+      playerHasBase: false,
+      clientIp: '203.0.113.45',
+      deviceId: 'dev-brand-new-222',
+      deviceFingerprint: 'MacIntel|en-US|8|1440x900x24|UTC',
+      cookieToken: null,
+    });
+    assert.equal(sameIpOtherUser.eligible, false);
+    assert.equal(sameIpOtherUser.reason, 'ip_already_claimed');
+
+    // Different user on different IP but SAME deviceId is blocked
+    const sameDeviceOtherUser = checkFreeBaseClaimEligibility({
+      dataDir: tmpDir,
+      playerId: 'user-3',
+      playerHasClaimedFlag: false,
+      playerHasBase: false,
+      clientIp: '198.51.100.77',
+      deviceId: 'dev-alpha-123456',
+      deviceFingerprint: 'MacIntel|en-US|8|1440x900x24|UTC',
+      cookieToken: null,
+    });
+    assert.equal(sameDeviceOtherUser.eligible, false);
+    assert.equal(sameDeviceOtherUser.reason, 'device_already_claimed');
+
+    // Different user on different IP/deviceId but SAME cookie is blocked
+    const sameCookieOtherUser = checkFreeBaseClaimEligibility({
+      dataDir: tmpDir,
+      playerId: 'user-4',
+      playerHasClaimedFlag: false,
+      playerHasBase: false,
+      clientIp: '198.51.100.88',
+      deviceId: 'dev-brand-new-444',
+      deviceFingerprint: 'Linux|fr-FR|12|2560x1440x24|Europe/Paris',
+      cookieToken: recorded.cookieToken,
+    });
+    assert.equal(sameCookieOtherUser.eligible, false);
+    assert.equal(sameCookieOtherUser.reason, 'cookie_already_claimed');
+
+    // Different user on completely different IP, device, fingerprint, and cookie IS eligible
+    const distinctUser = checkFreeBaseClaimEligibility({
+      dataDir: tmpDir,
+      playerId: 'user-5',
+      playerHasClaimedFlag: false,
+      playerHasBase: false,
+      clientIp: '198.51.100.99',
+      deviceId: 'dev-brand-new-555',
+      deviceFingerprint: 'Linux|fr-FR|12|2560x1440x24|Europe/Paris',
+      cookieToken: null,
+    });
+    assert.equal(distinctUser.eligible, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // 3. Exchange sell lock while exchangeSellBlocksLocked === true, buy remains allowed, and unlocked allows sell
+  const lockedSellCheck = canExecuteExchangeSwap({
+    walletMode: 'ingame',
+    isValidAmount: true,
+    nativeBlessBalance: 1,
+    wblessBalance: 10,
+    direction: 'block_to_wbless',
+    inputAmount: 25000,
+    playerBlocks: 50000,
+    exchangeSellBlocksLocked: true,
+  });
+  assert.equal(lockedSellCheck.allowed, false);
+  assert.ok(lockedSellCheck.reason?.includes('Base Gratis'));
+
+  const lockedBuyCheck = canExecuteExchangeSwap({
+    walletMode: 'ingame',
+    isValidAmount: true,
+    nativeBlessBalance: 1,
+    wblessBalance: 10,
+    direction: 'wbless_to_block',
+    inputAmount: 1,
+    playerBlocks: 300,
+    exchangeSellBlocksLocked: true,
+  });
+  assert.equal(lockedBuyCheck.allowed, true);
+
+  const unlockedSellCheck = canExecuteExchangeSwap({
+    walletMode: 'ingame',
+    isValidAmount: true,
+    nativeBlessBalance: 1,
+    wblessBalance: 10,
+    direction: 'block_to_wbless',
+    inputAmount: 25000,
+    playerBlocks: 50000,
+    exchangeSellBlocksLocked: false,
+  });
+  assert.equal(unlockedSellCheck.allowed, true);
+});
+
 

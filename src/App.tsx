@@ -2248,6 +2248,168 @@ export default function App() {
     [currentPlayerId, showNotice, buildZoneQuery, focusCameraOn, applyCoordinatedFullWorld]
   );
 
+  const [isFreeBaseEligible, setIsFreeBaseEligible] = useState<boolean>(false);
+  const [isClaimingFreeBase, setIsClaimingFreeBase] = useState<boolean>(false);
+
+  const getClientFreeBaseDeviceIdentity = useCallback(() => {
+    let deviceId = '';
+    try {
+      const stored = window.localStorage.getItem('bg_device_uid_v1');
+      if (stored && stored.trim().length >= 12) {
+        deviceId = stored.trim();
+      } else {
+        deviceId = `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`;
+        window.localStorage.setItem('bg_device_uid_v1', deviceId);
+      }
+    } catch {
+      deviceId = '';
+    }
+    const nav = typeof navigator !== 'undefined' ? navigator : null;
+    const scr = typeof screen !== 'undefined' ? screen : null;
+    const tz =
+      typeof Intl !== 'undefined' && Intl.DateTimeFormat
+        ? Intl.DateTimeFormat().resolvedOptions().timeZone || ''
+        : '';
+    const deviceFingerprint = [
+      nav?.platform || '',
+      nav?.language || '',
+      String(nav?.hardwareConcurrency || ''),
+      scr ? `${scr.width}x${scr.height}x${scr.colorDepth}` : '',
+      tz,
+    ].join('|');
+    return { deviceId, deviceFingerprint };
+  }, []);
+
+  useEffect(() => {
+    const player = currentPlayerId ? world.players[currentPlayerId] : null;
+    if (
+      !currentPlayerId ||
+      currentPlayerId === '__ADMIN_OBSERVER__' ||
+      !player ||
+      player.baseId ||
+      player.hasClaimedFreeBase
+    ) {
+      setIsFreeBaseEligible(false);
+      return;
+    }
+
+    let cancelled = false;
+    const { deviceId, deviceFingerprint } = getClientFreeBaseDeviceIdentity();
+    const params = new URLSearchParams({
+      playerId: currentPlayerId,
+      deviceId,
+      deviceFingerprint,
+    });
+    fetch(`/api/free-base/eligibility?${params.toString()}`, {
+      cache: 'no-store',
+      credentials: 'include',
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (!cancelled) {
+          setIsFreeBaseEligible(Boolean(data?.ok && data?.eligible));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setIsFreeBaseEligible(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    currentPlayerId,
+    world.players,
+    activeDockTab,
+    getClientFreeBaseDeviceIdentity,
+  ]);
+
+  const handleClaimFreeBase = useCallback(
+    async (baseId?: string) => {
+      if (!currentPlayerId || isClaimingFreeBase) return;
+      setIsClaimingFreeBase(true);
+      try {
+        const { deviceId, deviceFingerprint } = getClientFreeBaseDeviceIdentity();
+        const res = await fetch('/api/base/claim-free', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'BlessGalaxyClient',
+          },
+          body: JSON.stringify({
+            playerId: currentPlayerId,
+            baseId: baseId || undefined,
+            zoneId: activeZoneIdRef.current,
+            deviceId,
+            deviceFingerprint,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data?.ok) {
+          if (data?.eligible === false || res.status === 403) {
+            setIsFreeBaseEligible(false);
+          }
+          showNotice(
+            data?.error || 'No se pudo obtener la Base Gratis.',
+            true
+          );
+          return;
+        }
+        setIsFreeBaseEligible(false);
+        soundEngine.playUpgradeChime();
+        if (typeof data.zoneId === 'number') {
+          const nextZone = normalizeZoneId(data.zoneId, 1);
+          setSelectedZoneId(nextZone);
+          activeZoneIdRef.current = nextZone;
+          if (wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(
+              JSON.stringify({
+                type: 'auth:bind',
+                playerId: currentPlayerId,
+                zoneId: nextZone,
+              })
+            );
+          }
+        }
+        if (data.world && Array.isArray(data.world.bases)) {
+          applyCoordinatedFullWorld(
+            data.world,
+            'http_action',
+            data.world.lastSavedAt,
+            true
+          );
+          const claimedBase = data.world.bases.find(
+            (b: StarBaseInstance) =>
+              (data.baseId && b.id === data.baseId) || b.ownerId === currentPlayerId
+          );
+          if (claimedBase) {
+            setSelectedBaseId(claimedBase.id);
+            focusCameraOn(claimedBase.x, claimedBase.y, 1.0);
+          }
+        }
+        if (data.message) {
+          showNotice(data.message, true);
+        }
+        forceImmediateBackupRef.current?.();
+      } catch {
+        showNotice('Error de red al solicitar Base Gratis.', true);
+      } finally {
+        setIsClaimingFreeBase(false);
+      }
+    },
+    [
+      currentPlayerId,
+      isClaimingFreeBase,
+      getClientFreeBaseDeviceIdentity,
+      showNotice,
+      applyCoordinatedFullWorld,
+      focusCameraOn,
+    ]
+  );
+
   const isAdminObserving = adminObservingZoneId !== null;
 
   const enterAdminZoneObserver = useCallback(
@@ -7829,6 +7991,9 @@ export default function App() {
           activeZoneId={activeZoneId}
           onSelectZone={handleSelectZone}
           onAction={sendAction}
+          isFreeBaseEligible={isFreeBaseEligible}
+          isClaimingFreeBase={isClaimingFreeBase}
+          onClaimFreeBase={handleClaimFreeBase}
           onFocusCoords={focusCameraOn}
           onUpdateMenuPreferences={queueSaveMenuPreferences}
           onViewBaseLocation={(baseId, x, y) => {
@@ -8255,6 +8420,7 @@ export default function App() {
         mainMenuPurchaseRateBlocksPerToken={
           currentPlayer?.mainMenuPurchaseRateBlocksPerToken ?? 200
         }
+        exchangeSellBlocksLocked={Boolean(currentPlayer?.exchangeSellBlocksLocked)}
         onSwapCompleted={(updatedWorld, noticeMsg) => {
           const maybeWorld = updatedWorld as GalaxyWorldState | null;
           if (maybeWorld && Array.isArray(maybeWorld.bases)) {

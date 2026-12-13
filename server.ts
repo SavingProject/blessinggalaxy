@@ -233,6 +233,8 @@ import {
   getDestroyedBaseReconstructionStatus,
   getTestModeBotBehaviorProfile,
   rollInitialBasePurchaseKit,
+  rollFreeBaseStarterKit,
+  FREE_BASE_BONUS_BLOCKS,
   rollRebuiltBaseKit,
   TestModeBotDifficulty,
   enforceMarketHistoryLimitPerCase,
@@ -552,6 +554,9 @@ import {
   listGameProjectBackupTree,
   readSelectedGameProjectBackupFiles,
   buildTarArchiveFromBackupFiles,
+  checkFreeBaseClaimEligibility,
+  recordFreeBaseClaim,
+  normalizeClientIpForFreeBase,
 } from './src/game/securityVault';
 
 const PORT = 3000;
@@ -2279,7 +2284,7 @@ function completeDestroyedBaseReconstructionOnWorld(
 function assignBaseToPlayer(
   player: PlayerAccount,
   base: StarBaseInstance,
-  mode: 'purchase' | 'rebuild_complete' = 'purchase'
+  mode: 'purchase' | 'rebuild_complete' | 'free_base' = 'purchase'
 ): void {
   const now = Date.now();
   if (mode === 'rebuild_complete') {
@@ -2296,7 +2301,8 @@ function assignBaseToPlayer(
     player.truceBroken = false;
   }
 
-  const purchaseKit = rollInitialBasePurchaseKit();
+  const purchaseKit =
+    mode === 'free_base' ? rollFreeBaseStarterKit() : rollInitialBasePurchaseKit();
   base.ownerId = player.id;
   base.ownerName = player.username;
   base.isAiFaction = false;
@@ -14356,6 +14362,14 @@ async function startServer() {
         ? activeBc.currencySymbol
         : activeBc.tokenSymbol;
 
+      if (direction === 'block_to_wbless' && player.exchangeSellBlocksLocked) {
+        res.status(403).json({
+          error:
+            'Tu cuenta obtuvo una Base Gratis: vender Block en el Exchange está deshabilitado hasta que compres Block por primera vez. Al comprar Block se habilitará para siempre.',
+        });
+        return;
+      }
+
       if (hasConfirmedClientTx) {
         const cleanTx = clientConfirmedTxHash.trim();
         const existingLedger = loadEncryptedSwapLedger(DATA_DIR);
@@ -14394,6 +14408,7 @@ async function startServer() {
               ? 1
               : activeBc.minBlockToTokenSwap,
           minTokenToBlockSwap: activeBc.minTokenToBlockSwap,
+          exchangeSellBlocksLocked: Boolean(player.exchangeSellBlocksLocked),
         });
 
         if (!swapEligibility.allowed) {
@@ -14449,6 +14464,10 @@ async function startServer() {
         });
 
         player.blocks = Math.round(player.blocks + blocksCredited);
+        player.hasPurchasedBlocksInExchange = true;
+        if (player.exchangeSellBlocksLocked) {
+          player.exchangeSellBlocksLocked = false;
+        }
         if (isMainMenuWaitlistExchange) {
           const buyRate =
             Number((blocksCredited / numWbless).toFixed(4)) || activeBc.blocksPerToken;
@@ -14853,6 +14872,10 @@ async function startServer() {
       });
 
       player.blocks = Math.round(player.blocks + blocksCredited);
+      player.hasPurchasedBlocksInExchange = true;
+      if (player.exchangeSellBlocksLocked) {
+        player.exchangeSellBlocksLocked = false;
+      }
       if (isMainMenuWaitlistExchange) {
         const buyRate = Number((blocksCredited / numWbless).toFixed(4)) || activeBc.blocksPerToken;
         player.mainMenuPurchasedBlocks =
@@ -14929,6 +14952,13 @@ async function startServer() {
       const player = world.players[String(playerId || '')];
       if (!player) {
         res.status(404).json({ error: 'Comandante no encontrado.' });
+        return;
+      }
+      if (player.exchangeSellBlocksLocked) {
+        res.status(403).json({
+          error:
+            'Tu cuenta obtuvo una Base Gratis: vender Block en el Exchange está deshabilitado hasta que compres Block por primera vez. Al comprar Block se habilitará para siempre.',
+        });
         return;
       }
       const isExternalWalletAllowed =
@@ -15115,6 +15145,307 @@ async function startServer() {
       res.json({ ok: true, restored: result.restored });
     } catch {
       res.json({ ok: false });
+    }
+  });
+
+  const FREE_BASE_CLAIM_COOKIE_NAME = 'bg_free_base_claimed';
+
+  function extractClientIpForFreeBase(req: express.Request): string | null {
+    const xff = req.headers['x-forwarded-for'];
+    const rawXff = Array.isArray(xff) ? xff[0] : typeof xff === 'string' ? xff : '';
+    const realIp = typeof req.headers['x-real-ip'] === 'string' ? req.headers['x-real-ip'] : '';
+    const candidate = rawXff || realIp || req.ip || req.socket?.remoteAddress || '';
+    return normalizeClientIpForFreeBase(candidate);
+  }
+
+  function extractCookieValueFromReq(req: express.Request, cookieName: string): string | null {
+    const rawCookie = typeof req.headers.cookie === 'string' ? req.headers.cookie : '';
+    if (!rawCookie) return null;
+    const segments = rawCookie.split(';');
+    for (const seg of segments) {
+      const eqIdx = seg.indexOf('=');
+      if (eqIdx <= 0) continue;
+      const key = seg.slice(0, eqIdx).trim();
+      if (key === cookieName) {
+        try {
+          return decodeURIComponent(seg.slice(eqIdx + 1).trim());
+        } catch {
+          return seg.slice(eqIdx + 1).trim();
+        }
+      }
+    }
+    return null;
+  }
+
+  function isValidSameOriginFreeBasePost(req: express.Request): boolean {
+    const xrw = String(req.headers['x-requested-with'] || '').trim();
+    if (xrw === 'BlessGalaxyClient') return true;
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    if (!origin) return true;
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').trim().toLowerCase();
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      return Boolean(host && originHost === host);
+    } catch {
+      return false;
+    }
+  }
+
+  // Consulta si el usuario actual (y su equipo/IP/cookie) es elegible para ver y reclamar la opción Base Gratis
+  app.get('/api/free-base/eligibility', (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      const playerId = typeof req.query.playerId === 'string' ? req.query.playerId.trim() : '';
+      const deviceId = typeof req.query.deviceId === 'string' ? req.query.deviceId.trim() : '';
+      const deviceFingerprint =
+        typeof req.query.deviceFingerprint === 'string' ? req.query.deviceFingerprint.trim() : '';
+      const player = playerId ? world.players[playerId] : null;
+      if (!player) {
+        res.json({ ok: true, eligible: false, reason: 'player_not_found' });
+        return;
+      }
+
+      if (player.baseId) {
+        const currentBase = world.bases.find((b) => b.id === player.baseId);
+        if (currentBase && currentBase.isDestroyed) {
+          const rebuildSt = getDestroyedBaseReconstructionStatus({
+            isDestroyed: currentBase.isDestroyed,
+            destroyedAt: currentBase.destroyedAt,
+            rebuildStartedAt: currentBase.rebuildStartedAt,
+            rebuildCompletesAt: currentBase.rebuildCompletesAt,
+            nowMs: Date.now(),
+          });
+          if (rebuildSt.expiredThreeDayWindow) {
+            releaseExpiredDestroyedBaseToFreePool(world, currentBase);
+          }
+        }
+      }
+
+      const clientIp = extractClientIpForFreeBase(req);
+      const cookieToken = extractCookieValueFromReq(req, FREE_BASE_CLAIM_COOKIE_NAME);
+      const check = checkFreeBaseClaimEligibility({
+        dataDir: DATA_DIR,
+        playerId: player.id,
+        playerHasClaimedFlag: Boolean(player.hasClaimedFreeBase),
+        playerHasBase: Boolean(player.baseId),
+        clientIp,
+        deviceId,
+        deviceFingerprint,
+        cookieToken,
+      });
+
+      res.json({
+        ok: true,
+        eligible: check.eligible,
+        reason: check.reason || null,
+        message: check.message || null,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        eligible: false,
+        error: (err as Error)?.message || 'No se pudo verificar la elegibilidad de Base Gratis.',
+      });
+    }
+  });
+
+  // Reclama una única Base Estelar Gratis libre (1 sola vez por usuario/equipo/IP)
+  // Otorga: 2 naves al azar, 2 defensas, +300 Block y bloquea venta de Block en el Exchange hasta su primera compra de Block
+  app.post('/api/base/claim-free', (req, res) => {
+    try {
+      if (!isValidSameOriginFreeBasePost(req)) {
+        res.status(403).json({ error: 'Solicitud de origen no autorizado.' });
+        return;
+      }
+
+      const { playerId, baseId, zoneId, deviceId, deviceFingerprint } = req.body || {};
+      const player = world.players[String(playerId || '')];
+      if (!player) {
+        res.status(404).json({ error: 'Sesión de comandante no encontrada.' });
+        return;
+      }
+
+      if (player.baseId) {
+        const currentBase = world.bases.find((b) => b.id === player.baseId);
+        if (currentBase && currentBase.isDestroyed) {
+          const rebuildSt = getDestroyedBaseReconstructionStatus({
+            isDestroyed: currentBase.isDestroyed,
+            destroyedAt: currentBase.destroyedAt,
+            rebuildStartedAt: currentBase.rebuildStartedAt,
+            rebuildCompletesAt: currentBase.rebuildCompletesAt,
+            nowMs: Date.now(),
+          });
+          if (rebuildSt.expiredThreeDayWindow) {
+            releaseExpiredDestroyedBaseToFreePool(world, currentBase);
+          }
+        }
+      }
+
+      const clientIp = extractClientIpForFreeBase(req);
+      const cookieToken = extractCookieValueFromReq(req, FREE_BASE_CLAIM_COOKIE_NAME);
+      const eligibility = checkFreeBaseClaimEligibility({
+        dataDir: DATA_DIR,
+        playerId: player.id,
+        playerHasClaimedFlag: Boolean(player.hasClaimedFreeBase),
+        playerHasBase: Boolean(player.baseId),
+        clientIp,
+        deviceId: typeof deviceId === 'string' ? deviceId : null,
+        deviceFingerprint: typeof deviceFingerprint === 'string' ? deviceFingerprint : null,
+        cookieToken,
+      });
+
+      if (!eligibility.eligible) {
+        res.status(403).json({
+          ok: false,
+          eligible: false,
+          error:
+            eligibility.message ||
+            'La opción Base Gratis solo está disponible una vez por usuario, equipo o IP.',
+        });
+        return;
+      }
+
+      const now = Date.now();
+      processWorldBaseWaitlistOnServer(world, now);
+      const waitlistQueue = Array.isArray(world.baseWaitlistQueue) ? world.baseWaitlistQueue : [];
+      const occ = getGalaxyBaseOccupancyStatus({
+        bases: world.bases,
+        waitlistQueue,
+        nowMs: now,
+      });
+      if (occ.allBasesOwnedOrReserved || occ.unreservedFreeBasesCount <= occ.waitingQueueCount) {
+        res.status(400).json({
+          error:
+            'No hay bases estelares libres disponibles en este momento (las bases disponibles están comprometidas para la Lista de Espera).',
+        });
+        return;
+      }
+
+      const isBaseEligibleAsFree = (b: StarBaseInstance): boolean => {
+        if (b.isDestroyed) return false;
+        const ownedByHuman = Boolean(
+          b.ownerId && !b.isAiFaction && !b.ownerId.startsWith('faction-')
+        );
+        if (ownedByHuman) return false;
+        if (
+          b.reservedForWaitlistPlayerId &&
+          b.reservedForWaitlistPlayerId !== player.id &&
+          (!b.reservedForWaitlistExpiresAt || b.reservedForWaitlistExpiresAt > now)
+        ) {
+          return false;
+        }
+        const zCheck = canPurchaseBaseInZone(
+          world.bases,
+          getBaseZoneId(b),
+          now,
+          world.zoneActivationOverrides
+        );
+        return zCheck.allowed;
+      };
+
+      let targetBase: StarBaseInstance | undefined;
+      if (typeof baseId === 'string' && baseId.trim()) {
+        const candidate = world.bases.find((b) => b.id === baseId.trim());
+        if (!candidate) {
+          res.status(404).json({ error: 'Base Estelar no encontrada.' });
+          return;
+        }
+        if (candidate.isDestroyed && !candidate.isAiFaction) {
+          const targetSt = getDestroyedBaseReconstructionStatus({
+            isDestroyed: candidate.isDestroyed,
+            destroyedAt: candidate.destroyedAt,
+            rebuildStartedAt: candidate.rebuildStartedAt,
+            rebuildCompletesAt: candidate.rebuildCompletesAt,
+            nowMs: now,
+          });
+          if (targetSt.expiredThreeDayWindow) {
+            releaseExpiredDestroyedBaseToFreePool(world, candidate);
+          }
+        }
+        if (!isBaseEligibleAsFree(candidate)) {
+          res.status(400).json({
+            error: 'Esta Base Estelar no está libre o su zona aún no está habilitada.',
+          });
+          return;
+        }
+        targetBase = candidate;
+      } else {
+        const preferredZoneId =
+          typeof zoneId === 'number' || typeof zoneId === 'string'
+            ? normalizeZoneId(Number(zoneId), 1)
+            : null;
+        if (preferredZoneId !== null) {
+          targetBase = world.bases.find(
+            (b) => getBaseZoneId(b) === preferredZoneId && isBaseEligibleAsFree(b)
+          );
+        }
+        if (!targetBase) {
+          targetBase = world.bases.find((b) => isBaseEligibleAsFree(b));
+        }
+      }
+
+      if (!targetBase) {
+        res.status(400).json({
+          error: 'No se encontró ninguna Base Estelar libre disponible para reclamar gratis.',
+        });
+        return;
+      }
+
+      if (
+        targetBase.isAiFaction ||
+        (targetBase.ownerId && targetBase.ownerId.startsWith('faction-'))
+      ) {
+        purgeBotAndClearAchievementsOnBasePurchase(world, targetBase);
+      }
+
+      assignBaseToPlayer(player, targetBase, 'free_base');
+      player.blocks = Math.round((player.blocks || 0) + FREE_BASE_BONUS_BLOCKS);
+      player.hasClaimedFreeBase = true;
+      if (!player.hasPurchasedBlocksInExchange) {
+        player.exchangeSellBlocksLocked = true;
+      }
+
+      const recorded = recordFreeBaseClaim({
+        dataDir: DATA_DIR,
+        playerId: player.id,
+        baseId: targetBase.id,
+        clientIp,
+        deviceId: typeof deviceId === 'string' ? deviceId : null,
+        deviceFingerprint: typeof deviceFingerprint === 'string' ? deviceFingerprint : null,
+        cookieToken,
+      });
+
+      res.setHeader(
+        'Set-Cookie',
+        `${FREE_BASE_CLAIM_COOKIE_NAME}=${encodeURIComponent(recorded.cookieToken)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=315360000`
+      );
+
+      processWorldBaseWaitlistOnServer(world, now);
+      sealPlayerAccountResources(player, DATA_DIR);
+      savePlayerIndividualDataFile({
+        world,
+        playerId: player.id,
+        dataDir: DATA_DIR,
+        activityAction: 'claim_free_base',
+        activityDetails: `Reclamó Base Gratis ${targetBase.name} (+${FREE_BASE_BONUS_BLOCKS} Block, 2 naves al azar y 2 defensas).`,
+      });
+      saveWorldToDisk(world);
+      broadcastStateSnapshot(true);
+
+      const acquiredZoneId = getBaseZoneId(targetBase);
+      res.json({
+        ok: true,
+        eligible: false,
+        zoneId: acquiredZoneId,
+        baseId: targetBase.id,
+        world: buildFullWorldObject(acquiredZoneId, player.id),
+        message: `¡Base Gratis ${targetBase.name} (Zona ${acquiredZoneId}) asignada! Empiezas con 2 naves al azar, 2 defensas y +${FREE_BASE_BONUS_BLOCKS} Block. La venta de Block en el Exchange se habilitará para siempre cuando realices tu primera compra de Block.`,
+      });
+    } catch (err) {
+      console.error('Free base claim error:', err);
+      res.status(500).json({
+        error: 'Error interno al procesar la obtención de Base Gratis.',
+      });
     }
   });
 

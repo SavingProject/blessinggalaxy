@@ -583,6 +583,10 @@ export interface PlayerAccount {
   awayModeScheduled?: AwayModeScheduleConfig | null;
   // Preferencias del menú y ajustes de interfaz guardados en la cuenta del jugador para persistir en cualquier dispositivo
   menuPreferences?: PlayerMenuPreferences | null;
+  // Base Gratis (1 sola vez por usuario/equipo/IP) y bloqueo temporal de venta de Block en el Exchange hasta su primera compra de Block
+  hasClaimedFreeBase?: boolean;
+  exchangeSellBlocksLocked?: boolean;
+  hasPurchasedBlocksInExchange?: boolean;
 }
 
 export interface CombatEventFX {

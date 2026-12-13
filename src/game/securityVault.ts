@@ -5207,6 +5207,248 @@ export function buildTarArchiveFromBackupFiles(
   return Buffer.concat(chunks);
 }
 
+export interface FreeBaseClaimRegistryRecord {
+  claimedPlayerIds: string[];
+  claimedIpHashes: string[];
+  claimedDeviceIdHashes: string[];
+  claimedFingerprintHashes: string[];
+  claimedCookieTokenHashes: string[];
+  claims: Array<{
+    playerId: string;
+    baseId: string;
+    claimedAt: number;
+  }>;
+}
+
+const FREE_BASE_CLAIMS_FILE = 'free-base-claims.enc';
+
+export function normalizeClientIpForFreeBase(rawIp: string | null | undefined): string | null {
+  if (typeof rawIp !== 'string') return null;
+  const first = rawIp.split(',')[0]?.trim().toLowerCase() || '';
+  if (!first) return null;
+  // Normalizar prefijo IPv4 mapeado en IPv6 (::ffff:1.2.3.4 -> 1.2.3.4) y loopback
+  const stripped = first.startsWith('::ffff:') ? first.slice(7) : first;
+  if (stripped === '::1') return '127.0.0.1';
+  return stripped.slice(0, 128);
+}
+
+export function hashFreeBaseIdentifier(
+  kind: 'ip' | 'device' | 'fingerprint' | 'cookie',
+  rawValue: string | null | undefined
+): string | null {
+  if (typeof rawValue !== 'string') return null;
+  const normalized =
+    kind === 'ip'
+      ? normalizeClientIpForFreeBase(rawValue)
+      : rawValue.trim().slice(0, 256);
+  if (!normalized || normalized.length < 3) return null;
+  return crypto
+    .createHmac('sha256', PERMANENT_VAULT_MASTER_SECRET)
+    .update(`free-base:${kind}:${normalized}`)
+    .digest('hex');
+}
+
+function createEmptyFreeBaseClaimRegistry(): FreeBaseClaimRegistryRecord {
+  return {
+    claimedPlayerIds: [],
+    claimedIpHashes: [],
+    claimedDeviceIdHashes: [],
+    claimedFingerprintHashes: [],
+    claimedCookieTokenHashes: [],
+    claims: [],
+  };
+}
+
+export function loadFreeBaseClaimRegistry(dataDir: string): FreeBaseClaimRegistryRecord {
+  const filePath = path.join(dataDir, FREE_BASE_CLAIMS_FILE);
+  if (!fs.existsSync(filePath)) {
+    return createEmptyFreeBaseClaimRegistry();
+  }
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8').trim();
+    if (!raw) return createEmptyFreeBaseClaimRegistry();
+    const decrypted = decryptVaultString(raw, dataDir);
+    const parsed = JSON.parse(decrypted) as Partial<FreeBaseClaimRegistryRecord>;
+    return {
+      claimedPlayerIds: Array.isArray(parsed.claimedPlayerIds)
+        ? parsed.claimedPlayerIds.filter((v): v is string => typeof v === 'string')
+        : [],
+      claimedIpHashes: Array.isArray(parsed.claimedIpHashes)
+        ? parsed.claimedIpHashes.filter((v): v is string => typeof v === 'string')
+        : [],
+      claimedDeviceIdHashes: Array.isArray(parsed.claimedDeviceIdHashes)
+        ? parsed.claimedDeviceIdHashes.filter((v): v is string => typeof v === 'string')
+        : [],
+      claimedFingerprintHashes: Array.isArray(parsed.claimedFingerprintHashes)
+        ? parsed.claimedFingerprintHashes.filter((v): v is string => typeof v === 'string')
+        : [],
+      claimedCookieTokenHashes: Array.isArray(parsed.claimedCookieTokenHashes)
+        ? parsed.claimedCookieTokenHashes.filter((v): v is string => typeof v === 'string')
+        : [],
+      claims: Array.isArray(parsed.claims) ? parsed.claims : [],
+    };
+  } catch {
+    return createEmptyFreeBaseClaimRegistry();
+  }
+}
+
+function saveFreeBaseClaimRegistry(
+  dataDir: string,
+  record: FreeBaseClaimRegistryRecord
+): void {
+  if (!fs.existsSync(dataDir)) {
+    fs.mkdirSync(dataDir, { recursive: true });
+  }
+  const filePath = path.join(dataDir, FREE_BASE_CLAIMS_FILE);
+  const encrypted = encryptVaultString(JSON.stringify(record), dataDir);
+  fs.writeFileSync(filePath, encrypted, { encoding: 'utf8', mode: 0o600 });
+}
+
+/**
+ * Verifica si un jugador + su equipo/IP/cookie puede reclamar su única Base Gratis.
+ * Impide repetir la obtención de Base Gratis tanto en el mismo usuario como creando
+ * otro usuario desde el mismo equipo o dirección IP.
+ */
+export function checkFreeBaseClaimEligibility(params: {
+  dataDir: string;
+  playerId: string;
+  playerHasClaimedFlag?: boolean;
+  playerHasBase?: boolean;
+  clientIp?: string | null;
+  deviceId?: string | null;
+  deviceFingerprint?: string | null;
+  cookieToken?: string | null;
+}): {
+  eligible: boolean;
+  reason?:
+    | 'already_owns_base'
+    | 'user_already_claimed'
+    | 'ip_already_claimed'
+    | 'device_already_claimed'
+    | 'cookie_already_claimed';
+  message?: string;
+} {
+  if (params.playerHasBase) {
+    return {
+      eligible: false,
+      reason: 'already_owns_base',
+      message: 'Ya posees una Base Estelar.',
+    };
+  }
+  if (params.playerHasClaimedFlag) {
+    return {
+      eligible: false,
+      reason: 'user_already_claimed',
+      message: 'Este usuario ya obtuvo su única Base Gratis permitida.',
+    };
+  }
+
+  const registry = loadFreeBaseClaimRegistry(params.dataDir);
+  if (params.playerId && registry.claimedPlayerIds.includes(params.playerId)) {
+    return {
+      eligible: false,
+      reason: 'user_already_claimed',
+      message: 'Este usuario ya obtuvo su única Base Gratis permitida.',
+    };
+  }
+
+  const cookieHash = hashFreeBaseIdentifier('cookie', params.cookieToken);
+  if (cookieHash && registry.claimedCookieTokenHashes.includes(cookieHash)) {
+    return {
+      eligible: false,
+      reason: 'cookie_already_claimed',
+      message:
+        'Ya se reclamó una Base Gratis desde este equipo/navegador. No se puede repetir con otro usuario.',
+    };
+  }
+
+  const deviceHash = hashFreeBaseIdentifier('device', params.deviceId);
+  if (deviceHash && registry.claimedDeviceIdHashes.includes(deviceHash)) {
+    return {
+      eligible: false,
+      reason: 'device_already_claimed',
+      message:
+        'Ya se reclamó una Base Gratis desde este equipo. No se puede repetir con otro usuario.',
+    };
+  }
+
+  const fpHash = hashFreeBaseIdentifier('fingerprint', params.deviceFingerprint);
+  if (fpHash && registry.claimedFingerprintHashes.includes(fpHash)) {
+    return {
+      eligible: false,
+      reason: 'device_already_claimed',
+      message:
+        'Ya se reclamó una Base Gratis desde este equipo. No se puede repetir con otro usuario.',
+    };
+  }
+
+  const ipHash = hashFreeBaseIdentifier('ip', params.clientIp);
+  if (ipHash && registry.claimedIpHashes.includes(ipHash)) {
+    return {
+      eligible: false,
+      reason: 'ip_already_claimed',
+      message:
+        'Ya se reclamó una Base Gratis desde esta dirección IP. No se puede repetir con otro usuario.',
+    };
+  }
+
+  return { eligible: true };
+}
+
+/**
+ * Registra de forma permanente y cifrada la obtención de una Base Gratis vinculada
+ * al usuario, su IP, su identificador de equipo, su huella de equipo y un token de cookie HttpOnly.
+ */
+export function recordFreeBaseClaim(params: {
+  dataDir: string;
+  playerId: string;
+  baseId: string;
+  clientIp?: string | null;
+  deviceId?: string | null;
+  deviceFingerprint?: string | null;
+  cookieToken?: string | null;
+}): { cookieToken: string } {
+  const registry = loadFreeBaseClaimRegistry(params.dataDir);
+  const effectiveCookieToken =
+    typeof params.cookieToken === 'string' && params.cookieToken.trim().length >= 16
+      ? params.cookieToken.trim()
+      : crypto.randomBytes(24).toString('hex');
+
+  if (params.playerId && !registry.claimedPlayerIds.includes(params.playerId)) {
+    registry.claimedPlayerIds.push(params.playerId);
+  }
+
+  const ipHash = hashFreeBaseIdentifier('ip', params.clientIp);
+  if (ipHash && !registry.claimedIpHashes.includes(ipHash)) {
+    registry.claimedIpHashes.push(ipHash);
+  }
+
+  const deviceHash = hashFreeBaseIdentifier('device', params.deviceId);
+  if (deviceHash && !registry.claimedDeviceIdHashes.includes(deviceHash)) {
+    registry.claimedDeviceIdHashes.push(deviceHash);
+  }
+
+  const fpHash = hashFreeBaseIdentifier('fingerprint', params.deviceFingerprint);
+  if (fpHash && !registry.claimedFingerprintHashes.includes(fpHash)) {
+    registry.claimedFingerprintHashes.push(fpHash);
+  }
+
+  const cookieHash = hashFreeBaseIdentifier('cookie', effectiveCookieToken);
+  if (cookieHash && !registry.claimedCookieTokenHashes.includes(cookieHash)) {
+    registry.claimedCookieTokenHashes.push(cookieHash);
+  }
+
+  registry.claims.push({
+    playerId: params.playerId,
+    baseId: params.baseId,
+    claimedAt: Date.now(),
+  });
+
+  saveFreeBaseClaimRegistry(params.dataDir, registry);
+  return { cookieToken: effectiveCookieToken };
+}
+
+
 
 
 

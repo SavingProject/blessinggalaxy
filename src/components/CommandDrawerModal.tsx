@@ -131,6 +131,9 @@ import {
   calculateClanEquitableBaseRestoreContributions,
   GALAXY_ZONE_COUNT,
   BASES_PER_ZONE,
+  FREE_BASE_RANDOM_WARSHIP_COUNT,
+  FREE_BASE_RANDOM_DEFENSE_COUNT,
+  FREE_BASE_BONUS_BLOCKS,
 } from '../game/rules';
 import {
   GalaxyWorldState,
@@ -203,6 +206,9 @@ interface CommandDrawerModalProps {
   lang?: GameLanguage;
   onChangeLang?: (lang: GameLanguage) => void;
   onUpdateMenuPreferences?: (patch: Partial<PlayerMenuPreferences>) => void;
+  isFreeBaseEligible?: boolean;
+  isClaimingFreeBase?: boolean;
+  onClaimFreeBase?: (baseId?: string) => Promise<void>;
 }
 
 export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
@@ -243,6 +249,9 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
   lang = 'en',
   onChangeLang,
   onUpdateMenuPreferences,
+  isFreeBaseEligible = false,
+  isClaimingFreeBase = false,
+  onClaimFreeBase,
 }) => {
   const savedPrefs = currentPlayer.menuPreferences;
   const [newBaseName, setNewBaseName] = useState('');
@@ -676,6 +685,80 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                     </p>
                   </div>
 
+                  {/* Opción Base Gratis: visible únicamente 1 vez por usuario/equipo/IP si todavía no ha obtenido una */}
+                  {isFreeBaseEligible && !currentPlayer.hasClaimedFreeBase && onClaimFreeBase && (
+                    <div
+                      data-testid="free-base-option-card"
+                      className="p-4 rounded-xl bg-gradient-to-r from-emerald-950/90 via-teal-950/85 to-slate-900 border border-emerald-400/50 shadow-[0_0_20px_rgba(16,185,129,0.2)] flex flex-col md:flex-row md:items-center justify-between gap-3"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="px-2 py-0.5 rounded bg-emerald-400 text-slate-950 text-[10px] font-extrabold uppercase tracking-wider">
+                            {lang === 'en' ? 'Free Base · 1x Only' : 'Base Gratis · 1 Sola Vez'}
+                          </span>
+                          <h4 className="text-sm font-extrabold text-white">
+                            {lang === 'en'
+                              ? 'Claim a Free Available Star Base'
+                              : 'Obtener Base Gratis (Cualquier Base Libre)'}
+                          </h4>
+                        </div>
+                        <p className="text-xs text-emerald-100/90 leading-relaxed">
+                          {lang === 'en' ? (
+                            <>
+                              Claim one free available Star Base (once per user, device, and IP). You start with{' '}
+                              <strong className="text-emerald-300">
+                                {FREE_BASE_RANDOM_WARSHIP_COUNT} random ships
+                              </strong>
+                              ,{' '}
+                              <strong className="text-amber-300">
+                                {FREE_BASE_RANDOM_DEFENSE_COUNT} defenses
+                              </strong>
+                              , and{' '}
+                              <strong className="text-sky-300">
+                                {FREE_BASE_BONUS_BLOCKS} Block
+                              </strong>
+                              . Selling Block in the Exchange stays disabled until you buy Block once (then unlocked permanently).
+                            </>
+                          ) : (
+                            <>
+                              Obtén una única Base Estelar libre totalmente gratis (una sola vez por usuario, equipo o IP). Comenzarás con{' '}
+                              <strong className="text-emerald-300">
+                                {FREE_BASE_RANDOM_WARSHIP_COUNT} naves al azar
+                              </strong>
+                              ,{' '}
+                              <strong className="text-amber-300">
+                                {FREE_BASE_RANDOM_DEFENSE_COUNT} defensas
+                              </strong>{' '}
+                              y{' '}
+                              <strong className="text-sky-300">
+                                {FREE_BASE_BONUS_BLOCKS} Block
+                              </strong>
+                              . El Exchange permanecerá deshabilitado para vender Block (solo habilitado para comprar Block) hasta que compres Block por primera vez; luego podrás vender Block para siempre.
+                            </>
+                          )}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="claim-free-base-quick-btn"
+                        disabled={
+                          isClaimingFreeBase ||
+                          world.bases.filter((b) => !b.ownerId && !b.isDestroyed).length === 0
+                        }
+                        onClick={() => void onClaimFreeBase()}
+                        className="shrink-0 py-2.5 px-4 rounded-lg bg-gradient-to-b from-emerald-400 to-teal-600 hover:from-emerald-300 hover:to-teal-500 disabled:opacity-45 text-slate-950 text-xs font-extrabold uppercase tracking-wide border-t border-emerald-100 border-b-[3px] border-b-teal-950 shadow-lg cursor-pointer whitespace-nowrap"
+                      >
+                        {isClaimingFreeBase
+                          ? lang === 'en'
+                            ? 'Assigning Free Base...'
+                            : 'Asignando Base Gratis...'
+                          : lang === 'en'
+                          ? 'Base Gratis (Claim Now)'
+                          : 'Base Gratis'}
+                      </button>
+                    </div>
+                  )}
+
                   {/* Selector de las 6 Zonas Galácticas para nuevos usuarios sin base */}
                   <div
                     data-testid="new-player-zone-selector"
@@ -786,7 +869,24 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                               {b.crystalNode.remaining}/{b.crystalNode.maxCapacity || 5000}
                             </p>
                           </div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            {isFreeBaseEligible && !currentPlayer.hasClaimedFreeBase && onClaimFreeBase && (
+                              <button
+                                type="button"
+                                data-testid={`claim-free-base-btn-${b.id}`}
+                                disabled={isClaimingFreeBase}
+                                onClick={() => void onClaimFreeBase(b.id)}
+                                className="flex-1 py-2 px-3 rounded-md bg-emerald-500 hover:bg-emerald-400 disabled:opacity-45 text-slate-950 text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer"
+                              >
+                                {isClaimingFreeBase
+                                  ? lang === 'en'
+                                    ? 'Claiming...'
+                                    : 'Procesando...'
+                                  : lang === 'en'
+                                  ? 'Base Gratis'
+                                  : 'Base Gratis'}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() =>

@@ -4001,6 +4001,7 @@ export function canExecuteExchangeSwap(params: {
   tokenSymbol?: string;
   minBlockToTokenSwap?: number;
   minTokenToBlockSwap?: number;
+  exchangeSellBlocksLocked?: boolean;
 }): {
   allowed: boolean;
   hasNativeDeposit: boolean;
@@ -4050,6 +4051,19 @@ export function canExecuteExchangeSwap(params: {
       minBlockToTokenSwap,
       minTokenToBlockSwap,
       reason: 'Procesando transacción...',
+    };
+  }
+
+  if (params.exchangeSellBlocksLocked && params.direction === 'block_to_wbless') {
+    return {
+      allowed: false,
+      hasNativeDeposit,
+      hasWblessDeposit,
+      hasBothRequiredDeposits,
+      minBlockToTokenSwap,
+      minTokenToBlockSwap,
+      reason:
+        'Tu cuenta obtuvo una Base Gratis: vender Block en el Exchange está deshabilitado hasta que compres Block por primera vez. Al comprar Block se habilitará para siempre.',
     };
   }
 
@@ -5611,6 +5625,42 @@ export function rollInitialBasePurchaseKit(rng: () => number = Math.random): Bas
 
   return {
     harvesterTypeIds: Array.from({ length: BASE_PURCHASE_HARVESTER_COUNT }, () => 'recolector'),
+    warshipTypeIds,
+    defenseTypeIds,
+  };
+}
+
+export const FREE_BASE_RANDOM_WARSHIP_COUNT = 2;
+export const FREE_BASE_RANDOM_DEFENSE_COUNT = 2;
+export const FREE_BASE_BONUS_BLOCKS = 300;
+
+/**
+ * Kit al obtener una Base Estelar Gratis (1 sola vez por usuario/equipo/IP):
+ * - 2 naves de batalla al azar
+ * - 2 defensas al azar
+ * - 300 Block (otorgados al jugador con venta de Block bloqueada en el Exchange hasta su primera compra de Block)
+ */
+export function rollFreeBaseStarterKit(rng: () => number = Math.random): BaseStarterKitRoll {
+  const warshipTypeIds: ShipTypeId[] = [];
+  for (let i = 0; i < FREE_BASE_RANDOM_WARSHIP_COUNT; i++) {
+    const idx = Math.min(
+      WARSHIP_TYPE_IDS.length - 1,
+      Math.max(0, Math.floor(rng() * WARSHIP_TYPE_IDS.length))
+    );
+    warshipTypeIds.push(WARSHIP_TYPE_IDS[idx]);
+  }
+
+  const defenseTypeIds: DefenseTypeId[] = [];
+  for (let i = 0; i < FREE_BASE_RANDOM_DEFENSE_COUNT; i++) {
+    const idx = Math.min(
+      ALL_DEFENSE_TYPE_IDS.length - 1,
+      Math.max(0, Math.floor(rng() * ALL_DEFENSE_TYPE_IDS.length))
+    );
+    defenseTypeIds.push(ALL_DEFENSE_TYPE_IDS[idx]);
+  }
+
+  return {
+    harvesterTypeIds: [],
     warshipTypeIds,
     defenseTypeIds,
   };

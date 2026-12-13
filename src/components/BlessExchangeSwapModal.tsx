@@ -65,6 +65,7 @@ interface BlessExchangeSwapModalProps {
   isMainMenuWaitlistExchange?: boolean;
   mainMenuPurchasedBlocks?: number;
   mainMenuPurchaseRateBlocksPerToken?: number;
+  exchangeSellBlocksLocked?: boolean;
 }
 
 export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
@@ -78,9 +79,16 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
   isMainMenuWaitlistExchange = false,
   mainMenuPurchasedBlocks = 0,
   mainMenuPurchaseRateBlocksPerToken = WBLESS_TO_BLOCK_BUY_RATE,
+  exchangeSellBlocksLocked = false,
 }) => {
   const t = GAME_TRANSLATIONS[lang];
   const [direction, setDirection] = useState<SwapDirection>('wbless_to_block');
+
+  useEffect(() => {
+    if (exchangeSellBlocksLocked && direction === 'block_to_wbless') {
+      setDirection('wbless_to_block');
+    }
+  }, [exchangeSellBlocksLocked, direction]);
   const [inputAmount, setInputAmount] = useState<string>('1');
   const [walletMode, setWalletMode] = useState<PlayerWalletMode>(null);
   const [walletAddress, setWalletAddress] = useState<string | null>(null);
@@ -1489,6 +1497,7 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
     tokenSymbol: activeTokenSymbol,
     minBlockToTokenSwap: effectiveMinBlockToTokenSwap,
     minTokenToBlockSwap,
+    exchangeSellBlocksLocked,
   });
 
   const numericWithdrawAmount = Number(withdrawAmount);
@@ -1935,6 +1944,7 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
           tokenSymbol: activeTokenSymbol,
           minBlockToTokenSwap: effectiveMinBlockToTokenSwap,
           minTokenToBlockSwap,
+          exchangeSellBlocksLocked,
         });
 
         if (!preTxSwapCheck.allowed) {
@@ -2116,6 +2126,13 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
           lang === 'en'
             ? `The minimum ${activeExchangeAssetSymbol} to exchange for Block is ${minTokenToBlockSwap} ${activeExchangeAssetSymbol}.`
             : `El mínimo de ${activeExchangeAssetSymbol} para intercambiar por Block es de ${minTokenToBlockSwap} ${activeExchangeAssetSymbol}.`
+        );
+      }
+      if (direction === 'block_to_wbless' && exchangeSellBlocksLocked) {
+        throw new Error(
+          lang === 'en'
+            ? 'Your account claimed a Free Base: selling Block is disabled until you buy Block for the first time. Once you buy Block, selling is unlocked permanently.'
+            : 'Tu cuenta obtuvo una Base Gratis: vender Block en el Exchange está deshabilitado hasta que compres Block por primera vez. Al comprar Block se habilitará para siempre.'
         );
       }
       if (direction === 'block_to_wbless' && numericAmount + 1e-9 < effectiveMinBlockToTokenSwap) {
@@ -3176,6 +3193,22 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
             </div>
           )}
 
+          {exchangeSellBlocksLocked && (
+            <div
+              data-testid="exchange-sell-locked-notice"
+              className="p-3 rounded-xl bg-amber-950/50 border border-amber-400/45 text-xs text-amber-100 leading-relaxed"
+            >
+              <strong className="text-amber-300">
+                {lang === 'en'
+                  ? '🔒 Sell Block Disabled (Free Base Account): '
+                  : '🔒 Venta de Block Deshabilitada (Base Gratis): '}
+              </strong>
+              {lang === 'en'
+                ? 'Because you claimed a Free Base, selling Block is disabled and only buying Block is enabled. As soon as you buy Block once, selling Block will be unlocked permanently.'
+                : 'Al obtener Base Gratis, el Exchange solo está habilitado para comprar Block. Cuando compres Block por primera vez, se habilitará la venta de Block para siempre.'}
+            </div>
+          )}
+
           {/* Selector Tipo Swap: Comprar Block con WBLESS vs Cambiar Block por WBLESS */}
           <div className="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-[#070d1e] border border-sky-500/30">
             <button
@@ -3208,7 +3241,16 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
             <button
               type="button"
               data-testid="swap-tab-sell-block"
+              disabled={exchangeSellBlocksLocked}
+              title={
+                exchangeSellBlocksLocked
+                  ? lang === 'en'
+                    ? 'Buy Block first to unlock selling Block permanently'
+                    : 'Compra Block primero para habilitar la venta de Block para siempre'
+                  : undefined
+              }
               onClick={() => {
+                if (exchangeSellBlocksLocked) return;
                 setDirection('block_to_wbless');
                 const defaultSellAmt =
                   isMainMenuWaitlistExchange && eligibleSamePriceBlocks > 0
@@ -3218,15 +3260,21 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
                 setErrorMsg(null);
                 setSuccessMsg(null);
               }}
-              className={`py-2.5 px-3 rounded-xl font-extrabold text-xs transition-all cursor-pointer border-t border-b-[3px] flex items-center justify-center gap-2 ${
-                direction === 'block_to_wbless'
-                  ? 'bg-gradient-to-b from-emerald-400 to-teal-600 text-slate-950 border-t-emerald-100 border-b-teal-950 shadow'
-                  : 'bg-[#0d1730] text-slate-300 border-t-transparent border-b-[#040812] hover:text-white'
+              className={`py-2.5 px-3 rounded-xl font-extrabold text-xs transition-all border-t border-b-[3px] flex items-center justify-center gap-2 ${
+                exchangeSellBlocksLocked
+                  ? 'bg-slate-900/70 text-slate-500 border-t-transparent border-b-slate-950 opacity-55 cursor-not-allowed'
+                  : direction === 'block_to_wbless'
+                  ? 'bg-gradient-to-b from-emerald-400 to-teal-600 text-slate-950 border-t-emerald-100 border-b-teal-950 shadow cursor-pointer'
+                  : 'bg-[#0d1730] text-slate-300 border-t-transparent border-b-[#040812] hover:text-white cursor-pointer'
               }`}
             >
               <BlockCoinIcon className="w-4 h-4" />
               <span>
-                {isMainMenuWaitlistExchange && eligibleSamePriceBlocks > 0
+                {exchangeSellBlocksLocked
+                  ? lang === 'en'
+                    ? '🔒 Sell Block Locked'
+                    : '🔒 Vender Block (Bloqueado)'
+                  : isMainMenuWaitlistExchange && eligibleSamePriceBlocks > 0
                   ? lang === 'en'
                     ? `Return Block for ${activeExchangeAssetSymbol} (Same Price)`
                     : `Devolver Block por ${activeExchangeAssetSymbol} (Mismo Precio)`
@@ -3310,7 +3358,9 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
               <button
                 type="button"
                 data-testid="swap-flip-direction-btn"
+                disabled={exchangeSellBlocksLocked}
                 onClick={() => {
+                  if (exchangeSellBlocksLocked) return;
                   if (direction === 'wbless_to_block') {
                     setDirection('block_to_wbless');
                     const defaultSellAmt =
@@ -3323,8 +3373,16 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
                     setInputAmount(String(minTokenToBlockSwap));
                   }
                 }}
-                className="w-9 h-9 rounded-xl bg-gradient-to-b from-sky-400 to-blue-600 hover:from-sky-300 hover:to-blue-500 text-white font-extrabold border-t border-t-white border-b-[3px] border-b-blue-950 shadow flex items-center justify-center cursor-pointer"
-                title={lang === 'en' ? 'Switch Swap Direction' : 'Invertir Dirección del Swap'}
+                className="w-9 h-9 rounded-xl bg-gradient-to-b from-sky-400 to-blue-600 hover:from-sky-300 hover:to-blue-500 text-white font-extrabold border-t border-t-white border-b-[3px] border-b-blue-950 shadow flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                title={
+                  exchangeSellBlocksLocked
+                    ? lang === 'en'
+                      ? 'Sell Block locked until your first Block purchase'
+                      : 'Venta de Block bloqueada hasta tu primera compra de Block'
+                    : lang === 'en'
+                    ? 'Switch Swap Direction'
+                    : 'Invertir Dirección del Swap'
+                }
               >
                 ⇅
               </button>
