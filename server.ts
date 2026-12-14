@@ -561,25 +561,6 @@ import {
   recordFreeBaseClaim,
   normalizeClientIpForFreeBase,
 } from './src/game/securityVault';
-import {
-  DIVI_MAINNET_RPC_URL,
-  DiviGameAddressManager,
-  DiviGameBalanceService,
-  DiviGameDepositMonitor,
-  DiviGameHistoryService,
-  DiviGameNetworkProvider,
-  DiviGamePlayerIsolation,
-  DiviGameSecurityManager,
-  DiviGameTransactionSigner,
-  DiviGameUTXOManager,
-} from './src/divi';
-import {
-  buildExchangeAssetSellLockKey,
-  canPlayerSellBlocksIntoTargetAsset,
-  DiviServerDatabaseStore,
-  initOrLoadGameDiviPoolWallet,
-  sendDiviFromGamePoolToPlayer,
-} from './src/divi/DiviServerStore';
 
 const PORT = 3000;
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -593,16 +574,6 @@ const TMP_MIRROR_STATE_FILE = path.join('/tmp', 'bless-galaxy-state.mirror.json'
 const systemBlessingPoolWallet = initOrLoadInvisibleBlessingWallet(DATA_DIR);
 // Inicializa la bóveda cifrada en disco del único usuario administrador y su dashboard de red blockchain
 loadOrInitEncryptedAdminVault(DATA_DIR);
-
-// Inicializa arquitectura modular DIVI Mainnet (exclusivamente Mainnet via IronDivi, sin afectar redes EVM)
-const diviDbStore = new DiviServerDatabaseStore(DATA_DIR);
-const diviNetworkProvider = new DiviGameNetworkProvider();
-const diviBalanceService = new DiviGameBalanceService(diviNetworkProvider);
-const diviUtxoManager = new DiviGameUTXOManager(diviNetworkProvider);
-const diviHistoryService = new DiviGameHistoryService(diviNetworkProvider);
-const diviDepositMonitor = new DiviGameDepositMonitor(diviNetworkProvider);
-const diviPlayerIsolation = new DiviGamePlayerIsolation();
-const systemDiviGamePoolWallet = initOrLoadGameDiviPoolWallet(DATA_DIR);
 
 function hashPassword(raw: string): string {
   return crypto.createHash('sha256').update(`bless-galaxy:${raw}`).digest('hex');
@@ -10394,7 +10365,6 @@ async function startServer() {
         typeof world.externalWalletEnabled === 'boolean'
           ? world.externalWalletEnabled
           : DEFAULT_EXTERNAL_WALLET_ENABLED,
-      diviWalletEnabledForUsers: Boolean(diviDbStore.getAdminDiviConfig().enabledForUsers),
       zoneActivationOverrides: normalizeAdminZoneActivationOverrides(world.zoneActivationOverrides),
       gameplayPricing: normalizeAdminGameplayPricingConfig(world.gameplayPricing),
       ramServerOnlyModeEnabled:
@@ -11055,7 +11025,6 @@ async function startServer() {
               typeof world.externalWalletEnabled === 'boolean'
                 ? world.externalWalletEnabled
                 : DEFAULT_EXTERNAL_WALLET_ENABLED,
-            diviWalletEnabledForUsers: Boolean(diviDbStore.getAdminDiviConfig().enabledForUsers),
             ramServerOnlyModeEnabled:
               typeof world.ramServerOnlyModeEnabled === 'boolean'
                 ? world.ramServerOnlyModeEnabled
@@ -12855,10 +12824,6 @@ async function startServer() {
       sealPlayerAccountResources(existing, DATA_DIR);
       saveWorldToDisk(world);
       broadcastStateSnapshot(true);
-      const existingSession = diviPlayerIsolation.issuePlayerSession(
-        existing.id,
-        existing.username
-      );
       res.json({
         player: {
           ...existing,
@@ -12867,7 +12832,6 @@ async function startServer() {
           encryptedResourceVault: null,
           securitySeal: null,
         },
-        playerSessionToken: existingSession.token,
         isNewAccount: false,
       });
       return;
@@ -12917,7 +12881,6 @@ async function startServer() {
         sealPlayerAccountResources(p, DATA_DIR);
         saveWorldToDisk(world);
         broadcastStateSnapshot(true);
-        const restoredSession = diviPlayerIsolation.issuePlayerSession(p.id, p.username);
         res.json({
           player: {
             ...p,
@@ -12926,7 +12889,6 @@ async function startServer() {
             encryptedResourceVault: null,
             securitySeal: null,
           },
-          playerSessionToken: restoredSession.token,
           isNewAccount: false,
         });
         return;
@@ -12990,10 +12952,6 @@ async function startServer() {
     saveWorldToDisk(world);
     broadcastStateSnapshot(true);
 
-    const newPlayerSession = diviPlayerIsolation.issuePlayerSession(
-      newPlayer.id,
-      newPlayer.username
-    );
     res.json({
       player: {
         ...newPlayer,
@@ -13002,7 +12960,6 @@ async function startServer() {
         encryptedResourceVault: null,
         securitySeal: null,
       },
-      playerSessionToken: newPlayerSession.token,
       isNewAccount: true,
     });
   });
@@ -13349,17 +13306,6 @@ async function startServer() {
       nativeBlessBalance,
       wblessBalance,
       maskedWallet: player?.connectedWalletMasked || null,
-      diviConfig: {
-        ...diviDbStore.getAdminDiviConfig(),
-        gameDiviAddress: systemDiviGamePoolWallet.address,
-        rpcUrl: DIVI_MAINNET_RPC_URL,
-        networkName: 'DIVI Mainnet',
-        currencySymbol: 'DIVI',
-      },
-      playerDiviPurchasedBlocks: Math.max(0, Math.floor(player?.diviPurchasedBlocks || 0)),
-      playerUnlockedSellExchangeAssetKeys: Array.isArray(player?.unlockedSellExchangeAssetKeys)
-        ? player.unlockedSellExchangeAssetKeys
-        : [],
     });
   });
 
@@ -14079,645 +14025,6 @@ async function startServer() {
     }
   });
 
-  // ============================================================================
-  // ADMIN: CONFIGURACIÓN DIVI MAINNET (Permiso ON/OFF, Precios y Wallet del Juego en DIVI)
-  // ============================================================================
-  app.get('/api/admin/divi/config', async (req, res) => {
-    try {
-      const authHeader = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
-      const tokenHeader = String(req.headers['x-admin-token'] || '').trim();
-      const sessionToken = authHeader || tokenHeader;
-      if (!verifyAdminSessionToken(DATA_DIR, sessionToken)) {
-        res.status(401).json({ ok: false, error: 'Sesión de administrador no válida o expirada.' });
-        return;
-      }
-      const diviConfig = diviDbStore.getAdminDiviConfig();
-      let gameDiviBalance = {
-        confirmedDivi: 0,
-        pendingDivi: 0,
-        totalDivi: 0,
-        blockHeight: 0,
-        connected: false,
-      };
-      try {
-        const bal = await diviBalanceService.getAddressBalance(systemDiviGamePoolWallet.address);
-        gameDiviBalance = {
-          confirmedDivi: bal.confirmedDivi,
-          pendingDivi: bal.pendingDivi,
-          totalDivi: bal.totalDivi,
-          blockHeight: bal.blockHeight,
-          connected: bal.connected,
-        };
-      } catch {
-        // Keep default balance when IronDivi RPC is temporarily unreachable
-      }
-      res.json({
-        ok: true,
-        diviConfig,
-        gameDiviAddress: systemDiviGamePoolWallet.address,
-        gameDiviBalance,
-        rpcUrl: DIVI_MAINNET_RPC_URL,
-      });
-    } catch (err) {
-      res.status(500).json({
-        ok: false,
-        error: (err as Error)?.message || 'No se pudo consultar la configuración DIVI.',
-      });
-    }
-  });
-
-  app.post('/api/admin/divi/config', (req, res) => {
-    try {
-      const authHeader = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
-      const tokenHeader = String(req.headers['x-admin-token'] || '').trim();
-      const sessionToken = authHeader || tokenHeader || String(req.body?.sessionToken || '').trim();
-      if (!verifyAdminSessionToken(DATA_DIR, sessionToken)) {
-        res.status(401).json({ ok: false, error: 'Sesión de administrador no válida o expirada.' });
-        return;
-      }
-      const body = req.body || {};
-      const updated = diviDbStore.updateAdminDiviConfig({
-        enabledForUsers:
-          typeof body.enabledForUsers === 'boolean'
-            ? body.enabledForUsers
-            : undefined,
-        blocksPerDivi:
-          typeof body.blocksPerDivi !== 'undefined' ? Number(body.blocksPerDivi) : undefined,
-        diviPerBlock:
-          typeof body.diviPerBlock !== 'undefined' ? Number(body.diviPerBlock) : undefined,
-        minDiviToBlockSwap:
-          typeof body.minDiviToBlockSwap !== 'undefined'
-            ? Number(body.minDiviToBlockSwap)
-            : undefined,
-        minBlockToDiviSwap:
-          typeof body.minBlockToDiviSwap !== 'undefined'
-            ? Number(body.minBlockToDiviSwap)
-            : undefined,
-      });
-      world.diviWalletEnabledForUsers = Boolean(updated.enabledForUsers);
-      saveWorldToDisk(world);
-      broadcastStateSnapshot(true);
-      res.json({
-        ok: true,
-        diviConfig: updated,
-        gameDiviAddress: systemDiviGamePoolWallet.address,
-      });
-    } catch (err) {
-      res.status(400).json({
-        ok: false,
-        error: (err as Error)?.message || 'No se pudo guardar la configuración DIVI.',
-      });
-    }
-  });
-
-  // ============================================================================
-  // WALLET INTERNA DIVI MAINNET NON-CUSTODIAL (Aislamiento Estricto por Sesión de Jugador)
-  // ============================================================================
-  const authenticateDiviPlayerRequest = (
-    req: express.Request,
-    res: express.Response,
-    rateBucketPrefix: string,
-    maxPerMin = 40
-  ): { player: PlayerAccount; playerId: string } | null => {
-    const authHeader = String(req.headers.authorization || '');
-    const session = diviPlayerIsolation.verifySessionToken(authHeader);
-    if (!session) {
-      res.status(401).json({
-        ok: false,
-        error: 'Autenticación requerida: inicia sesión nuevamente para usar tu Wallet DIVI.',
-      });
-      return null;
-    }
-    const clientSuppliedId =
-      typeof req.query.playerId === 'string'
-        ? req.query.playerId
-        : typeof req.body?.playerId === 'string'
-        ? req.body.playerId
-        : typeof req.params?.playerId === 'string'
-        ? req.params.playerId
-        : undefined;
-    const isolation = diviPlayerIsolation.assertStrictPlayerOwnership({
-      authenticatedPlayerId: session.playerId,
-      clientSuppliedPlayerId: clientSuppliedId,
-      resourceLabel: 'la Wallet DIVI',
-    });
-    if (!isolation.allowed) {
-      res.status(isolation.statusCode || 403).json({ ok: false, error: isolation.error });
-      return null;
-    }
-    const rl = diviPlayerIsolation.checkRateLimit(
-      `${rateBucketPrefix}:${session.playerId}`,
-      maxPerMin
-    );
-    if (!rl.allowed) {
-      res.status(rl.statusCode || 429).json({ ok: false, error: rl.error });
-      return null;
-    }
-    const player = world.players[session.playerId];
-    if (!player) {
-      res.status(404).json({ ok: false, error: 'Cuenta de comandante no encontrada.' });
-      return null;
-    }
-    return { player, playerId: session.playerId };
-  };
-
-  app.get('/api/divi/status', async (_req, res) => {
-    const diviConfig = diviDbStore.getAdminDiviConfig();
-    let blockHeight = 0;
-    let connected = false;
-    try {
-      const info = await diviNetworkProvider.getBlockchainInfo();
-      blockHeight = Number(info?.blocks) || 0;
-      connected = true;
-    } catch {
-      connected = false;
-    }
-    res.json({
-      ok: true,
-      enabledForUsers: diviConfig.enabledForUsers,
-      diviConfig,
-      gameDiviAddress: systemDiviGamePoolWallet.address,
-      networkName: 'DIVI Mainnet',
-      rpcUrl: DIVI_MAINNET_RPC_URL,
-      blockHeight,
-      connected,
-    });
-  });
-
-  app.get('/api/divi/wallet', (req, res) => {
-    const auth = authenticateDiviPlayerRequest(req, res, 'divi_get_wallet', 60);
-    if (!auth) return;
-    const diviConfig = diviDbStore.getAdminDiviConfig();
-    if (!diviConfig.enabledForUsers) {
-      res.status(403).json({
-        ok: false,
-        error: 'La Wallet DIVI Mainnet está desactivada actualmente por el administrador.',
-      });
-      return;
-    }
-    const wallet = diviDbStore.getActiveWalletByPlayerId(auth.playerId);
-    res.json({
-      ok: true,
-      hasWallet: Boolean(wallet),
-      wallet: wallet ? DiviGamePlayerIsolation.sanitizeWalletForPlayerResponse(wallet) : null,
-      diviConfig,
-      gameDiviAddress: systemDiviGamePoolWallet.address,
-    });
-  });
-
-  app.post('/api/divi/wallet/register', (req, res) => {
-    const auth = authenticateDiviPlayerRequest(req, res, 'divi_register_wallet', 15);
-    if (!auth) return;
-    const diviConfig = diviDbStore.getAdminDiviConfig();
-    if (!diviConfig.enabledForUsers) {
-      res.status(403).json({
-        ok: false,
-        error: 'La Wallet DIVI Mainnet está desactivada actualmente por el administrador.',
-      });
-      return;
-    }
-    try {
-      // Bloquear inmediatamente cualquier envío accidental de clave privada o frase semilla sin cifrar
-      DiviGameSecurityManager.assertNoPrivateKeyLeak(req.body);
-      const { publicAddress, derivationPath, encryptedWalletData, allowReplace } = req.body || {};
-      const registered = diviDbStore.registerOrReplacePlayerWallet({
-        playerId: auth.playerId,
-        publicAddress: String(publicAddress || '').trim(),
-        derivationPath: String(derivationPath || "m/44'/301'/0'/0/0"),
-        encryptedWalletData: encryptedWalletData || null,
-        allowReplaceExisting: Boolean(allowReplace),
-      });
-      auth.player.diviPublicAddress = registered.public_address;
-      saveWorldToDisk(world);
-      res.json({
-        ok: true,
-        wallet: DiviGamePlayerIsolation.sanitizeWalletForPlayerResponse(registered),
-      });
-    } catch (err) {
-      res.status(400).json({
-        ok: false,
-        error: (err as Error)?.message || 'No se pudo registrar la Wallet DIVI Mainnet.',
-      });
-    }
-  });
-
-  app.get('/api/divi/wallet/balance', async (req, res) => {
-    const auth = authenticateDiviPlayerRequest(req, res, 'divi_balance', 40);
-    if (!auth) return;
-    const diviConfig = diviDbStore.getAdminDiviConfig();
-    if (!diviConfig.enabledForUsers) {
-      res.status(403).json({
-        ok: false,
-        error: 'La Wallet DIVI Mainnet está desactivada por el administrador.',
-      });
-      return;
-    }
-    const wallet = diviDbStore.getActiveWalletByPlayerId(auth.playerId);
-    if (!wallet) {
-      res.status(404).json({ ok: false, error: 'Aún no tienes una Wallet DIVI creada.' });
-      return;
-    }
-    const ownerCheck = diviPlayerIsolation.assertStrictPlayerOwnership({
-      authenticatedPlayerId: auth.playerId,
-      resourceOwnerPlayerId: wallet.player_id,
-      resourceLabel: 'el balance de Wallet DIVI',
-    });
-    if (!ownerCheck.allowed) {
-      res.status(ownerCheck.statusCode || 403).json({ ok: false, error: ownerCheck.error });
-      return;
-    }
-    try {
-      const balance = await diviBalanceService.getAddressBalance(wallet.public_address);
-      res.json({ ok: true, balance });
-    } catch (err) {
-      res.status(502).json({
-        ok: false,
-        error:
-          (err as Error)?.message ||
-          'No se pudo consultar el balance en DIVI Mainnet (IronDivi RPC).',
-      });
-    }
-  });
-
-  app.get('/api/divi/wallet/utxos', async (req, res) => {
-    const auth = authenticateDiviPlayerRequest(req, res, 'divi_utxos', 30);
-    if (!auth) return;
-    const diviConfig = diviDbStore.getAdminDiviConfig();
-    if (!diviConfig.enabledForUsers) {
-      res.status(403).json({
-        ok: false,
-        error: 'La Wallet DIVI Mainnet está desactivada por el administrador.',
-      });
-      return;
-    }
-    const wallet = diviDbStore.getActiveWalletByPlayerId(auth.playerId);
-    if (!wallet) {
-      res.status(404).json({ ok: false, error: 'Aún no tienes una Wallet DIVI creada.' });
-      return;
-    }
-    try {
-      const utxos = await diviUtxoManager.getSpendableUtxos(wallet.public_address, 1);
-      res.json({ ok: true, address: wallet.public_address, utxos });
-    } catch (err) {
-      res.status(502).json({
-        ok: false,
-        error: (err as Error)?.message || 'No se pudieron consultar los UTXOs en DIVI Mainnet.',
-      });
-    }
-  });
-
-  app.get('/api/divi/wallet/history', async (req, res) => {
-    const auth = authenticateDiviPlayerRequest(req, res, 'divi_history', 30);
-    if (!auth) return;
-    const diviConfig = diviDbStore.getAdminDiviConfig();
-    if (!diviConfig.enabledForUsers) {
-      res.status(403).json({
-        ok: false,
-        error: 'La Wallet DIVI Mainnet está desactivada por el administrador.',
-      });
-      return;
-    }
-    const wallet = diviDbStore.getActiveWalletByPlayerId(auth.playerId);
-    if (!wallet) {
-      res.status(404).json({ ok: false, error: 'Aún no tienes una Wallet DIVI creada.' });
-      return;
-    }
-    try {
-      const existingTxs = diviDbStore.getTransactionsByPlayerId(auth.playerId);
-      const existingDeps = diviDbStore.getDepositsByPlayerId(auth.playerId);
-      const [syncedTxs, depositScan] = await Promise.all([
-        diviHistoryService.syncAddressHistory({
-          playerId: auth.playerId,
-          walletId: wallet.id,
-          address: wallet.public_address,
-          existingTransactions: existingTxs,
-        }),
-        diviDepositMonitor.scanPlayerDeposits({
-          playerId: auth.playerId,
-          walletId: wallet.id,
-          address: wallet.public_address,
-          existingDeposits: existingDeps,
-        }),
-      ]);
-      const savedTxs = diviDbStore.upsertPlayerTransactions(auth.playerId, syncedTxs);
-      const savedDeps = diviDbStore.upsertPlayerDeposits(auth.playerId, depositScan.deposits);
-      res.json({
-        ok: true,
-        transactions: savedTxs,
-        deposits: savedDeps,
-        confirmedDepositsDivi: depositScan.confirmedTotalDivi,
-        pendingDepositsDivi: depositScan.pendingTotalDivi,
-      });
-    } catch (err) {
-      res.status(502).json({
-        ok: false,
-        error:
-          (err as Error)?.message || 'No se pudo sincronizar el historial desde DIVI Mainnet.',
-      });
-    }
-  });
-
-  app.post('/api/divi/wallet/broadcast', async (req, res) => {
-    const auth = authenticateDiviPlayerRequest(req, res, 'divi_broadcast', 15);
-    if (!auth) return;
-    const diviConfig = diviDbStore.getAdminDiviConfig();
-    if (!diviConfig.enabledForUsers) {
-      res.status(403).json({
-        ok: false,
-        error: 'La Wallet DIVI Mainnet está desactivada por el administrador.',
-      });
-      return;
-    }
-    try {
-      DiviGameSecurityManager.assertNoPrivateKeyLeak(req.body);
-      const wallet = diviDbStore.getActiveWalletByPlayerId(auth.playerId);
-      if (!wallet) {
-        res.status(404).json({ ok: false, error: 'Aún no tienes una Wallet DIVI creada.' });
-        return;
-      }
-      const { rawTxHex, recipientAddress, amountDivi, networkFeeDivi, spentOutpoints, transactionType } =
-        req.body || {};
-      const cleanHex = String(rawTxHex || '').trim().toLowerCase();
-      if (!DiviGameTransactionSigner.verifySignedTransactionStructure(cleanHex)) {
-        res.status(400).json({ ok: false, error: 'Transacción DIVI firmada con estructura inválida.' });
-        return;
-      }
-      const cleanRecip = String(recipientAddress || '').trim();
-      if (!DiviGameAddressManager.isValidDiviMainnetAddress(cleanRecip)) {
-        res.status(400).json({ ok: false, error: 'Dirección de destino DIVI Mainnet inválida.' });
-        return;
-      }
-
-      const txid = await diviNetworkProvider.sendRawTransaction(cleanHex);
-      if (Array.isArray(spentOutpoints) && spentOutpoints.length > 0) {
-        diviUtxoManager.markUtxosAsSpentInFlight(
-          spentOutpoints.filter(
-            (u: unknown): u is { txid: string; vout: number } =>
-              Boolean(u && typeof (u as { txid?: unknown }).txid === 'string')
-          )
-        );
-      }
-
-      const txRecord = {
-        id: `divi-tx-${txid.slice(0, 16)}-${auth.playerId.slice(0, 8)}`,
-        player_id: auth.playerId,
-        wallet_id: wallet.id,
-        txid,
-        transaction_type:
-          transactionType === 'exchange_buy_block' ? ('exchange_buy_block' as const) : ('send' as const),
-        amount: Math.max(0, Number(amountDivi) || 0),
-        network_fee: Math.max(0, Number(networkFeeDivi) || 0),
-        sender_address: wallet.public_address,
-        recipient_address: cleanRecip,
-        confirmations: 0,
-        transaction_status: 'pending' as const,
-        created_at: Date.now(),
-      };
-      diviDbStore.upsertPlayerTransactions(auth.playerId, [txRecord]);
-      res.json({ ok: true, txid, transaction: txRecord });
-    } catch (err) {
-      res.status(400).json({
-        ok: false,
-        error:
-          (err as Error)?.message ||
-          'No se pudo transmitir la transacción a DIVI Mainnet.',
-      });
-    }
-  });
-
-  // EXCHANGE DIVI: Comprar Block pagando con DIVI nativo hacia la dirección interna del juego en DIVI
-  app.post('/api/divi/exchange/buy-block', async (req, res) => {
-    const auth = authenticateDiviPlayerRequest(req, res, 'divi_exchange_buy', 15);
-    if (!auth) return;
-    const diviConfig = diviDbStore.getAdminDiviConfig();
-    if (!diviConfig.enabledForUsers) {
-      res.status(403).json({
-        ok: false,
-        error: 'El uso de DIVI en el Exchange está desactivado por el administrador.',
-      });
-      return;
-    }
-    try {
-      DiviGameSecurityManager.assertNoPrivateKeyLeak(req.body);
-      const wallet = diviDbStore.getActiveWalletByPlayerId(auth.playerId);
-      if (!wallet) {
-        res.status(404).json({ ok: false, error: 'Crea primero tu Wallet DIVI interna.' });
-        return;
-      }
-      const cleanTxid = String(req.body?.txid || '').trim().toLowerCase();
-      if (!/^[0-9a-f]{64}$/.test(cleanTxid)) {
-        res.status(400).json({ ok: false, error: 'TXID de DIVI Mainnet inválido.' });
-        return;
-      }
-      if (diviDbStore.isExchangeTxConsumed(cleanTxid)) {
-        res.status(400).json({
-          ok: false,
-          error: 'Esta transacción DIVI ya fue acreditada anteriormente.',
-        });
-        return;
-      }
-      const verified = await diviDepositMonitor.verifyOnChainPaymentToAddress({
-        txid: cleanTxid,
-        expectedRecipientAddress: systemDiviGamePoolWallet.address,
-        minAmountDivi: diviConfig.minDiviToBlockSwap,
-        minConfirmations: 1,
-      });
-      if (!verified.verified) {
-        res.status(verified.confirmed === false && verified.amountDivi > 0 ? 202 : 400).json({
-          ok: false,
-          pendingConfirmation: verified.confirmed === false && verified.amountDivi > 0,
-          confirmations: verified.confirmations,
-          error:
-            verified.error ||
-            'No se pudo verificar el depósito DIVI en blockchain todavía.',
-        });
-        return;
-      }
-
-      const blocksCredited = Math.floor(verified.amountDivi * diviConfig.blocksPerDivi);
-      if (blocksCredited <= 0) {
-        res.status(400).json({ ok: false, error: 'Cantidad de DIVI insuficiente para acreditar Block.' });
-        return;
-      }
-
-      diviDbStore.markExchangeTxConsumed(cleanTxid);
-      const player = auth.player;
-      player.blocks = Math.round(player.blocks + blocksCredited);
-      player.hasPurchasedBlocksInExchange = true;
-      player.diviPurchasedBlocks =
-        Math.max(0, Math.floor(player.diviPurchasedBlocks || 0)) + blocksCredited;
-      const unlocked = new Set<string>(
-        Array.isArray(player.unlockedSellExchangeAssetKeys)
-          ? player.unlockedSellExchangeAssetKeys
-          : []
-      );
-      unlocked.add('divi:DIVI');
-      player.unlockedSellExchangeAssetKeys = Array.from(unlocked);
-      if (player.exchangeSellBlocksLocked) {
-        player.exchangeSellBlocksLocked = false;
-      }
-      sealPlayerAccountResources(player, DATA_DIR);
-
-      diviDbStore.upsertPlayerTransactions(auth.playerId, [
-        {
-          id: `divi-tx-${cleanTxid.slice(0, 16)}-${auth.playerId.slice(0, 8)}`,
-          player_id: auth.playerId,
-          wallet_id: wallet.id,
-          txid: cleanTxid,
-          transaction_type: 'exchange_buy_block',
-          amount: verified.amountDivi,
-          network_fee: 0,
-          sender_address: wallet.public_address,
-          recipient_address: systemDiviGamePoolWallet.address,
-          confirmations: verified.confirmations,
-          transaction_status: 'confirmed',
-          created_at: Date.now(),
-        },
-      ]);
-
-      pushGalaxyMessage({
-        recipientId: player.id,
-        senderId: 'divi-exchange-vault',
-        senderName: 'Exchange DIVI ⇄ Block',
-        subject: `Compra DIVI Confirmada: +${blocksCredited.toLocaleString()} Block`,
-        body: `Tu envío de ${verified.amountDivi} DIVI en DIVI Mainnet fue confirmado (${verified.confirmations} conf., Tx: ${cleanTxid.slice(0, 18)}...). Se acreditaron +${blocksCredited.toLocaleString()} Block. Nota: para vender Block por otra moneda o token distinto a DIVI, primero deberás comprar Block con esa otra moneda/token.`,
-        category: 'system',
-        urgent: false,
-        read: false,
-        alertDismissed: true,
-      });
-
-      saveWorldToDisk(world);
-      broadcastStateSnapshot(true);
-      res.json({
-        ok: true,
-        txid: cleanTxid,
-        diviAmount: verified.amountDivi,
-        blocksCredited,
-        newBlocksBalance: player.blocks,
-        world: buildFullWorldObject(getPlayerZoneId(player), player.id),
-      });
-    } catch (err) {
-      res.status(400).json({
-        ok: false,
-        error:
-          (err as Error)?.message ||
-          'No se pudo confirmar la compra de Block con DIVI.',
-      });
-    }
-  });
-
-  // EXCHANGE DIVI: Vender Block recibiendo DIVI nativo desde la wallet interna del juego en DIVI
-  app.post('/api/divi/exchange/sell-block', async (req, res) => {
-    const auth = authenticateDiviPlayerRequest(req, res, 'divi_exchange_sell', 10);
-    if (!auth) return;
-    const diviConfig = diviDbStore.getAdminDiviConfig();
-    if (!diviConfig.enabledForUsers) {
-      res.status(403).json({
-        ok: false,
-        error: 'El uso de DIVI en el Exchange está desactivado por el administrador.',
-      });
-      return;
-    }
-    try {
-      const player = auth.player;
-      if (player.exchangeSellBlocksLocked) {
-        res.status(403).json({
-          ok: false,
-          error:
-            'Tu cuenta obtuvo una Base Gratis: vender Block está deshabilitado hasta que compres Block por primera vez.',
-        });
-        return;
-      }
-      const wallet = diviDbStore.getActiveWalletByPlayerId(auth.playerId);
-      if (!wallet) {
-        res.status(404).json({ ok: false, error: 'Crea primero tu Wallet DIVI interna para recibir DIVI.' });
-        return;
-      }
-      const numBlocks = Math.floor(Number(req.body?.blockAmount));
-      if (!Number.isFinite(numBlocks) || numBlocks <= 0) {
-        res.status(400).json({ ok: false, error: 'Ingresa una cantidad entera positiva de Block.' });
-        return;
-      }
-      if (numBlocks < diviConfig.minBlockToDiviSwap) {
-        res.status(400).json({
-          ok: false,
-          error: `El mínimo de Block para intercambiar por DIVI es de ${diviConfig.minBlockToDiviSwap.toLocaleString()} Block.`,
-        });
-        return;
-      }
-      if (player.blocks < numBlocks) {
-        res.status(400).json({
-          ok: false,
-          error: `Saldo insuficiente de Block (tienes ${Math.floor(player.blocks).toLocaleString()} Block).`,
-        });
-        return;
-      }
-      const diviOut = Number((numBlocks * diviConfig.diviPerBlock).toFixed(8));
-      if (diviOut < 0.0001) {
-        res.status(400).json({ ok: false, error: 'Cantidad de Block demasiado baja para enviar DIVI.' });
-        return;
-      }
-
-      const payout = await sendDiviFromGamePoolToPlayer({
-        dataDir: DATA_DIR,
-        recipientAddress: wallet.public_address,
-        amountDivi: diviOut,
-        network: diviNetworkProvider,
-      });
-
-      player.blocks = Math.max(0, Math.round(player.blocks - numBlocks));
-      sealPlayerAccountResources(player, DATA_DIR);
-
-      diviDbStore.upsertPlayerTransactions(auth.playerId, [
-        {
-          id: `divi-tx-${payout.txid.slice(0, 16)}-${auth.playerId.slice(0, 8)}`,
-          player_id: auth.playerId,
-          wallet_id: wallet.id,
-          txid: payout.txid,
-          transaction_type: 'exchange_sell_block',
-          amount: payout.amountSentDivi,
-          network_fee: payout.feeDivi,
-          sender_address: payout.fromAddress,
-          recipient_address: wallet.public_address,
-          confirmations: 0,
-          transaction_status: 'pending',
-          created_at: Date.now(),
-        },
-      ]);
-
-      pushGalaxyMessage({
-        recipientId: player.id,
-        senderId: 'divi-exchange-vault',
-        senderName: 'Exchange DIVI ⇄ Block',
-        subject: `Retiro DIVI Enviado: +${payout.amountSentDivi} DIVI por ${numBlocks.toLocaleString()} Block`,
-        body: `Cambiaste ${numBlocks.toLocaleString()} Block por ${payout.amountSentDivi} DIVI en DIVI Mainnet hacia tu dirección ${wallet.public_address} (Tx: ${payout.txid.slice(0, 18)}...).`,
-        category: 'system',
-        urgent: false,
-        read: false,
-        alertDismissed: true,
-      });
-
-      saveWorldToDisk(world);
-      broadcastStateSnapshot(true);
-      res.json({
-        ok: true,
-        txid: payout.txid,
-        diviSent: payout.amountSentDivi,
-        networkFeeDivi: payout.feeDivi,
-        newBlocksBalance: player.blocks,
-        world: buildFullWorldObject(getPlayerZoneId(player), player.id),
-      });
-    } catch (err) {
-      res.status(400).json({
-        ok: false,
-        error:
-          (err as Error)?.message ||
-          'No se pudo enviar el pago DIVI desde la wallet interna del juego.',
-      });
-    }
-  });
-
   // Lista el árbol de carpetas y archivos del juego para seleccionar qué incluir en el backup a la PC
   app.get('/api/admin/backup/tree', (req, res) => {
     try {
@@ -15343,18 +14650,6 @@ async function startServer() {
 
         player.blocks = Math.round(player.blocks + blocksCredited);
         player.hasPurchasedBlocksInExchange = true;
-        const boughtAssetKey = buildExchangeAssetSellLockKey({
-          networkId: activeBc.activeNetworkId,
-          tokenId: activeBc.activeTokenId,
-          useNativeCurrencyOnly: activeBc.useNativeCurrencyOnly,
-        });
-        const unlockedKeys = new Set<string>(
-          Array.isArray(player.unlockedSellExchangeAssetKeys)
-            ? player.unlockedSellExchangeAssetKeys
-            : []
-        );
-        unlockedKeys.add(boughtAssetKey);
-        player.unlockedSellExchangeAssetKeys = Array.from(unlockedKeys);
         if (player.exchangeSellBlocksLocked) {
           player.exchangeSellBlocksLocked = false;
         }
@@ -15413,23 +14708,6 @@ async function startServer() {
       }
 
       if (direction === 'block_to_wbless') {
-        const targetAssetKey = buildExchangeAssetSellLockKey({
-          networkId: activeBc.activeNetworkId,
-          tokenId: activeBc.activeTokenId,
-          useNativeCurrencyOnly: activeBc.useNativeCurrencyOnly,
-        });
-        const crossAssetSellCheck = canPlayerSellBlocksIntoTargetAsset({
-          playerBlocks: player.blocks,
-          requestedSellBlocks: Math.floor(Number(amount) || 0),
-          diviPurchasedBlocks: player.diviPurchasedBlocks,
-          unlockedSellExchangeAssetKeys: player.unlockedSellExchangeAssetKeys,
-          targetAssetKey,
-          targetAssetSymbol: exchangeAssetSymbol,
-        });
-        if (!crossAssetSellCheck.allowed) {
-          res.status(403).json({ error: crossAssetSellCheck.reason });
-          return;
-        }
         const numBlocks = Math.floor(Number(amount));
         if (!Number.isFinite(numBlocks) || numBlocks <= 0) {
           res.status(400).json({ error: 'Ingresa una cantidad entera positiva de Block.' });
@@ -15780,18 +15058,6 @@ async function startServer() {
 
       player.blocks = Math.round(player.blocks + blocksCredited);
       player.hasPurchasedBlocksInExchange = true;
-      const boughtAssetKey = buildExchangeAssetSellLockKey({
-        networkId: activeBc.activeNetworkId,
-        tokenId: activeBc.activeTokenId,
-        useNativeCurrencyOnly: activeBc.useNativeCurrencyOnly,
-      });
-      const unlockedKeys = new Set<string>(
-        Array.isArray(player.unlockedSellExchangeAssetKeys)
-          ? player.unlockedSellExchangeAssetKeys
-          : []
-      );
-      unlockedKeys.add(boughtAssetKey);
-      player.unlockedSellExchangeAssetKeys = Array.from(unlockedKeys);
       if (player.exchangeSellBlocksLocked) {
         player.exchangeSellBlocksLocked = false;
       }
@@ -15912,23 +15178,6 @@ async function startServer() {
       const exchangeAssetSymbol = activeBc.useNativeCurrencyOnly
         ? activeBc.currencySymbol
         : activeBc.tokenSymbol;
-      const targetAssetKey = buildExchangeAssetSellLockKey({
-        networkId: activeBc.activeNetworkId,
-        tokenId: activeBc.activeTokenId,
-        useNativeCurrencyOnly: activeBc.useNativeCurrencyOnly,
-      });
-      const crossAssetSellCheck = canPlayerSellBlocksIntoTargetAsset({
-        playerBlocks: player.blocks,
-        requestedSellBlocks: Math.floor(Number(blockAmount) || 0),
-        diviPurchasedBlocks: player.diviPurchasedBlocks,
-        unlockedSellExchangeAssetKeys: player.unlockedSellExchangeAssetKeys,
-        targetAssetKey,
-        targetAssetSymbol: exchangeAssetSymbol,
-      });
-      if (!crossAssetSellCheck.allowed) {
-        res.status(403).json({ error: crossAssetSellCheck.reason });
-        return;
-      }
       const numBlocks = Math.floor(Number(blockAmount));
       if (!Number.isFinite(numBlocks) || numBlocks <= 0) {
         res.status(400).json({ error: 'Ingresa una cantidad entera positiva de Block.' });

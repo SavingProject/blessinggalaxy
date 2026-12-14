@@ -2,7 +2,6 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { ethers } from 'ethers';
-import { readGameDiviPoolWalletSecretInternal } from '../divi/DiviServerStore';
 import {
   ADMIN_BROADCAST_DEFAULT_TITLE,
   AdminAccessCountdownConfig,
@@ -4966,29 +4965,6 @@ export function revealSystemGameWalletsForAdmin(params: {
         isPrimary: true,
       });
     }
-  }
-
-  // Incluir también la dirección interna del propio juego en DIVI Mainnet (NUNCA wallets de jugadores)
-  try {
-    const gameDiviPool = readGameDiviPoolWalletSecretInternal(params.dataDir);
-    if (gameDiviPool?.address && gameDiviPool?.wif) {
-      const normDivi = gameDiviPool.address.trim().toLowerCase();
-      if (!seenAddresses.has(normDivi)) {
-        seenAddresses.add(normDivi);
-        wallets.push({
-          id: 'divi-game-pool-wallet',
-          label: 'Dirección Interna del Juego en DIVI Mainnet (Fondo Común DIVI)',
-          address: gameDiviPool.address.trim(),
-          privateKey: gameDiviPool.wif.trim(),
-          chainId: 301,
-          networkName: 'DIVI Mainnet',
-          createdAt: gameDiviPool.createdAt || Date.now(),
-          isPrimary: false,
-        });
-      }
-    }
-  } catch {
-    // No interrumpir si la bóveda DIVI aún no está lista
   }
 
   return {

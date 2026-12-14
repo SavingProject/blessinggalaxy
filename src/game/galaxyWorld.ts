@@ -587,10 +587,6 @@ export interface PlayerAccount {
   hasClaimedFreeBase?: boolean;
   exchangeSellBlocksLocked?: boolean;
   hasPurchasedBlocksInExchange?: boolean;
-  // Wallet interna DIVI Mainnet y control de venta cruzada de Block comprados con DIVI
-  diviPublicAddress?: string | null;
-  diviPurchasedBlocks?: number;
-  unlockedSellExchangeAssetKeys?: string[];
 }
 
 export interface CombatEventFX {
@@ -738,8 +734,6 @@ export interface GalaxyWorldState {
   wsShipDeltaOnlyEnabled?: boolean;
   // Si está activo (por defecto true) o desactivado por el Admin el acceso/conexión a MetaMask u otra wallet externa
   externalWalletEnabled?: boolean;
-  // Si está activa (por defecto false) por permiso del Admin la Wallet Interna DIVI Mainnet y su uso en el Exchange
-  diviWalletEnabledForUsers?: boolean;
   // Controles manuales del Admin para activar (true) o desactivar (false) cada Zona (1..6) aunque esté llena o no la zona anterior
   zoneActivationOverrides?: Record<number, boolean | null>;
   // Precios y tiempo de actualización de la Base + precios y consumo de las Super Armas + precios de Clanes configurados por el Admin

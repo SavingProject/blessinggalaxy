@@ -241,24 +241,6 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [gameWalletNetworkFilter, setGameWalletNetworkFilter] = useState<string>('all');
   const [copiedGameWalletAddr, setCopiedGameWalletAddr] = useState<boolean>(false);
 
-  // Configuración DIVI Mainnet (Permiso de usuarios inactivo por defecto + Precios DIVI + Dirección interna del juego en DIVI)
-  const [diviEnabledForUsers, setDiviEnabledForUsers] = useState<boolean>(false);
-  const [diviBlocksPerCoin, setDiviBlocksPerCoin] = useState<string>('1000');
-  const [diviCoinPerBlock, setDiviCoinPerBlock] = useState<string>('0.001');
-  const [diviMinBuyCoin, setDiviMinBuyCoin] = useState<string>('10');
-  const [diviMinSellBlocks, setDiviMinSellBlocks] = useState<string>('10000');
-  const [gameDiviAddress, setGameDiviAddress] = useState<string>('');
-  const [gameDiviBalance, setGameDiviBalance] = useState<{
-    confirmedDivi: number;
-    pendingDivi: number;
-    totalDivi: number;
-    blockHeight: number;
-    connected: boolean;
-  }>({ confirmedDivi: 0, pendingDivi: 0, totalDivi: 0, blockHeight: 0, connected: false });
-  const [diviSaving, setDiviSaving] = useState<boolean>(false);
-  const [diviLoading, setDiviLoading] = useState<boolean>(false);
-  const [copiedGameDiviAddr, setCopiedGameDiviAddr] = useState<boolean>(false);
-
   // Supervisión y Observación en Vivo de las 8 Zonas Galácticas (Modo Observador Sin Base)
   const [zoneSummaries, setZoneSummaries] = useState<GalaxyZoneSummary[]>([]);
   const [selectedObserverZoneId, setSelectedObserverZoneId] = useState<number>(1);
@@ -1935,35 +1917,6 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     };
   }, [isAuthenticated, performanceMonitorEnabled, sessionToken]);
 
-  const fetchAdminDiviConfig = useCallback(async (tokenOverride?: string | null) => {
-    const tok = tokenOverride ?? sessionToken;
-    if (!tok) return;
-    setDiviLoading(true);
-    try {
-      const res = await fetch('/api/admin/divi/config', {
-        headers: { Authorization: `Bearer ${tok}` },
-      });
-      const data = await res.json();
-      if (res.ok && data.ok && data.diviConfig) {
-        setDiviEnabledForUsers(Boolean(data.diviConfig.enabledForUsers));
-        setDiviBlocksPerCoin(String(data.diviConfig.blocksPerDivi ?? 1000));
-        setDiviCoinPerBlock(String(data.diviConfig.diviPerBlock ?? 0.001));
-        setDiviMinBuyCoin(String(data.diviConfig.minDiviToBlockSwap ?? 10));
-        setDiviMinSellBlocks(String(data.diviConfig.minBlockToDiviSwap ?? 10000));
-        if (typeof data.gameDiviAddress === 'string') {
-          setGameDiviAddress(data.gameDiviAddress);
-        }
-        if (data.gameDiviBalance) {
-          setGameDiviBalance(data.gameDiviBalance);
-        }
-      }
-    } catch {
-      // ignore transient errors
-    } finally {
-      setDiviLoading(false);
-    }
-  }, [sessionToken]);
-
   useEffect(() => {
     let cancelled = false;
     const init = async () => {
@@ -1999,7 +1952,6 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               void fetchAdminZoneSummaries();
               void handleRefreshHttpsDiagnostics(sessionToken);
               void fetchBackupTree(sessionToken);
-              void fetchAdminDiviConfig(sessionToken);
             }
           } else {
             sessionStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
@@ -2017,64 +1969,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [fetchAdminDiviConfig, fetchAdminZoneSummaries, fetchBackupTree, fetchGameWalletBalances, sessionToken]);
-
-  const handleSaveAdminDiviConfig = async (overrideEnabled?: boolean) => {
-    if (!sessionToken) return;
-    setDiviSaving(true);
-    setFeedbackMsg(null);
-    setErrorMsg(null);
-    try {
-      const nextEnabled =
-        typeof overrideEnabled === 'boolean' ? overrideEnabled : diviEnabledForUsers;
-      const res = await fetch('/api/admin/divi/config', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${sessionToken}`,
-        },
-        body: JSON.stringify({
-          enabledForUsers: nextEnabled,
-          blocksPerDivi: Number(diviBlocksPerCoin),
-          diviPerBlock: Number(diviCoinPerBlock),
-          minDiviToBlockSwap: Number(diviMinBuyCoin),
-          minBlockToDiviSwap: Number(diviMinSellBlocks),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || 'No se pudo guardar la configuración DIVI.');
-      }
-      setDiviEnabledForUsers(Boolean(data.diviConfig.enabledForUsers));
-      setDiviBlocksPerCoin(String(data.diviConfig.blocksPerDivi));
-      setDiviCoinPerBlock(String(data.diviConfig.diviPerBlock));
-      setDiviMinBuyCoin(String(data.diviConfig.minDiviToBlockSwap));
-      setDiviMinSellBlocks(String(data.diviConfig.minBlockToDiviSwap));
-      if (typeof data.gameDiviAddress === 'string') {
-        setGameDiviAddress(data.gameDiviAddress);
-      }
-      setFeedbackMsg(
-        data.diviConfig.enabledForUsers
-          ? 'Wallet Interna DIVI Mainnet ACTIVADA para los usuarios y precios guardados.'
-          : 'Wallet Interna DIVI Mainnet DESACTIVADA para los usuarios y configuración guardada.'
-      );
-    } catch (err) {
-      setErrorMsg((err as Error)?.message || 'Error guardando configuración DIVI.');
-    } finally {
-      setDiviSaving(false);
-    }
-  };
-
-  const handleCopyGameDiviAddress = async () => {
-    if (!gameDiviAddress) return;
-    try {
-      await navigator.clipboard.writeText(gameDiviAddress);
-      setCopiedGameDiviAddr(true);
-      setTimeout(() => setCopiedGameDiviAddr(false), 1800);
-    } catch {
-      // ignore clipboard errors
-    }
-  };
+  }, [fetchAdminZoneSummaries, fetchBackupTree, fetchGameWalletBalances, sessionToken]);
 
   const handleLoginOrInitialKeySetup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2115,7 +2010,6 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       void fetchAdminZoneSummaries();
       void handleRefreshHttpsDiagnostics(data.sessionToken);
       void fetchBackupTree(data.sessionToken);
-      void fetchAdminDiviConfig(data.sessionToken);
       if (data.isInitialSetup) {
         setFeedbackMsg(
           'Clave del único administrador creada y guardada cifrada en disco correctamente.'
@@ -7031,86 +6925,6 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </div>
           </div>
 
-          {/* Dirección Interna del Juego en DIVI Mainnet */}
-          <div
-            data-testid="admin-game-divi-wallet-card"
-            className="rounded-xl border border-rose-500/35 bg-slate-950/85 p-3.5 flex flex-wrap items-center justify-between gap-3"
-          >
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[0.72rem] font-bold uppercase tracking-wider text-rose-300">
-                  Dirección Interna del Juego en DIVI Mainnet (Moneda Nativa DIVI)
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded text-[0.65rem] font-bold ${
-                    gameDiviBalance.connected
-                      ? 'bg-emerald-500/20 text-emerald-300'
-                      : 'bg-slate-800 text-slate-400'
-                  }`}
-                >
-                  {gameDiviBalance.connected
-                    ? `Mainnet Bloque #${gameDiviBalance.blockHeight.toLocaleString()}`
-                    : 'IronDivi Mainnet'}
-                </span>
-              </div>
-              <div
-                data-testid="admin-game-divi-wallet-address"
-                className="font-mono text-xs sm:text-sm font-bold text-white break-all mt-0.5"
-              >
-                {gameDiviAddress || 'Cargando dirección DIVI Mainnet del juego...'}
-              </div>
-              <div className="mt-1 flex flex-wrap items-center gap-3 text-[0.72rem] text-slate-300">
-                <span>
-                  Saldo Confirmado:{' '}
-                  <strong className="text-emerald-300 font-mono">
-                    {gameDiviBalance.confirmedDivi.toLocaleString(undefined, {
-                      maximumFractionDigits: 8,
-                    })}{' '}
-                    DIVI
-                  </strong>
-                </span>
-                {gameDiviBalance.pendingDivi > 0 && (
-                  <span>
-                    Pendiente:{' '}
-                    <strong className="text-amber-300 font-mono">
-                      +{gameDiviBalance.pendingDivi.toFixed(8)} DIVI
-                    </strong>
-                  </span>
-                )}
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={diviLoading}
-                onClick={() => void fetchAdminDiviConfig(sessionToken)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${diviLoading ? 'animate-spin' : ''}`} />
-                Actualizar DIVI
-              </button>
-              <button
-                type="button"
-                data-testid="admin-copy-game-divi-address-btn"
-                disabled={!gameDiviAddress}
-                onClick={() => void handleCopyGameDiviAddress()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-950/50 hover:bg-rose-900/60 disabled:opacity-40 px-3 py-1.5 text-xs font-semibold text-rose-200 cursor-pointer"
-              >
-                {copiedGameDiviAddr ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    Copiada
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5" />
-                    Copiar DIVI
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-
           {/* Visualización protegida de Clave Privada de la Dirección del Juego (y otras direcciones del juego si existen, NUNCA de usuarios/jugadores) */}
           <div
             data-testid="admin-game-wallet-private-key-section"
@@ -7933,142 +7747,6 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                 </form>
               )
             )}
-          </div>
-        </div>
-
-        {/* 3.4. WALLET INTERNA DIVI MAINNET — PERMISO DE USUARIOS (INACTIVA POR DEFECTO) Y PRECIOS DIVI EN EXCHANGE */}
-        <div
-          id="admin-section-divi-mainnet"
-          data-testid="admin-divi-config-card"
-          className="scroll-mt-16 mt-5 rounded-2xl border border-rose-500/45 bg-slate-900/90 p-5 shadow-xl space-y-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-rose-500 to-red-700 flex items-center justify-center font-black text-white text-sm shadow">
-                D
-              </div>
-              <div>
-                <h2 className="text-sm font-extrabold uppercase tracking-wider text-white">
-                  Wallet Interna DIVI Mainnet (IronDivi) · Permiso y Precios Exchange
-                </h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Exclusivamente DIVI Mainnet (moneda nativa DIVI, sin token). Por defecto inactiva.
-                  Al activarla, los usuarios podrán crear/usar su Wallet DIVI no custodial y seleccionarla en el Exchange.
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                data-testid="admin-toggle-divi-enabled-btn"
-                disabled={diviSaving}
-                onClick={() => void handleSaveAdminDiviConfig(!diviEnabledForUsers)}
-                className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-extrabold shadow cursor-pointer transition ${
-                  diviEnabledForUsers
-                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                    : 'bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200'
-                }`}
-              >
-                <span
-                  className={`inline-block w-2.5 h-2.5 rounded-full ${
-                    diviEnabledForUsers ? 'bg-emerald-200' : 'bg-rose-400'
-                  }`}
-                />
-                {diviEnabledForUsers
-                  ? 'ACTIVA para Usuarios (Click para Desactivar)'
-                  : 'INACTIVA por Defecto (Click para Activar)'}
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3 space-y-1">
-              <label className="block text-[0.7rem] font-bold uppercase text-rose-300">
-                Block por 1 DIVI (Compra)
-              </label>
-              <input
-                type="number"
-                step="any"
-                min="0.0001"
-                data-testid="admin-divi-blocks-per-coin-input"
-                value={diviBlocksPerCoin}
-                onChange={(e) => setDiviBlocksPerCoin(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono text-white focus:border-rose-400 focus:outline-none"
-              />
-              <div className="text-[0.68rem] text-slate-400">
-                Cuántos Block recibe el jugador por cada 1 DIVI.
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3 space-y-1">
-              <label className="block text-[0.7rem] font-bold uppercase text-rose-300">
-                DIVI por 1 Block (Venta)
-              </label>
-              <input
-                type="number"
-                step="any"
-                min="0.00000001"
-                data-testid="admin-divi-coin-per-block-input"
-                value={diviCoinPerBlock}
-                onChange={(e) => setDiviCoinPerBlock(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono text-white focus:border-rose-400 focus:outline-none"
-              />
-              <div className="text-[0.68rem] text-slate-400">
-                Cuántos DIVI recibe el jugador por cada 1 Block vendido.
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3 space-y-1">
-              <label className="block text-[0.7rem] font-bold uppercase text-amber-300">
-                Mínimo DIVI para Comprar Block
-              </label>
-              <input
-                type="number"
-                step="any"
-                min="0.001"
-                data-testid="admin-divi-min-buy-input"
-                value={diviMinBuyCoin}
-                onChange={(e) => setDiviMinBuyCoin(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono text-white focus:border-amber-400 focus:outline-none"
-              />
-              <div className="text-[0.68rem] text-slate-400">
-                Mínimo de moneda nativa DIVI por compra.
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3 space-y-1">
-              <label className="block text-[0.7rem] font-bold uppercase text-amber-300">
-                Mínimo Block para Vender por DIVI
-              </label>
-              <input
-                type="number"
-                step="1"
-                min="1"
-                data-testid="admin-divi-min-sell-input"
-                value={diviMinSellBlocks}
-                onChange={(e) => setDiviMinSellBlocks(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono text-white focus:border-amber-400 focus:outline-none"
-              />
-              <div className="text-[0.68rem] text-slate-400">
-                Mínimo de Block por retiro hacia DIVI.
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <p className="text-[0.72rem] text-slate-400">
-              RPC Oficial: <span className="font-mono text-slate-200">https://app.irondivi.com/api/rpc/</span> · Solo DIVI Mainnet · Las claves privadas de los jugadores son 100% no custodiales y nunca visibles para el Admin.
-            </p>
-            <button
-              type="button"
-              data-testid="admin-save-divi-config-btn"
-              disabled={diviSaving}
-              onClick={() => void handleSaveAdminDiviConfig()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 px-4 py-2 text-xs font-extrabold text-white shadow cursor-pointer"
-            >
-              <Save className="w-3.5 h-3.5" />
-              {diviSaving ? 'Guardando DIVI...' : 'Guardar Configuración DIVI'}
-            </button>
           </div>
         </div>
 
