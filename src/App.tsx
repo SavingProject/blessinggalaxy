@@ -152,6 +152,7 @@ import {
 import { CommandDrawerModal, DockTabId } from './components/CommandDrawerModal';
 import { GameEncyclopediaModal } from './components/GameEncyclopediaModal';
 import { BlessExchangeSwapModal } from './components/BlessExchangeSwapModal';
+import { DiviLogoIcon, DiviWalletModal } from './components/DiviWalletModal';
 import { OnlineChatWidget } from './components/OnlineChatWidget';
 import { AdminDashboardPage } from './components/AdminDashboardPage';
 import { SuperWeapon25DPreviewCanvas } from './components/HangarVisualPreviews';
@@ -255,6 +256,9 @@ export default function App() {
   const [isTopStripHovered, setIsTopStripHovered] = useState<boolean>(false);
   const [isEncyclopediaOpen, setIsEncyclopediaOpen] = useState<boolean>(false);
   const [isTokenSwapOpen, setIsTokenSwapOpen] = useState<boolean>(false);
+  const [openExchangeWithDivi, setOpenExchangeWithDivi] = useState<boolean>(false);
+  const [isDiviWalletOpen, setIsDiviWalletOpen] = useState<boolean>(false);
+  const [playerSessionToken, setPlayerSessionToken] = useState<string | null>(null);
   const [isMainMenuWaitlistSwapOpen, setIsMainMenuWaitlistSwapOpen] = useState<boolean>(false);
   const [isWaitlistActionBusy, setIsWaitlistActionBusy] = useState<boolean>(false);
   const [waitlistBannerMsg, setWaitlistBannerMsg] = useState<{
@@ -1851,6 +1855,9 @@ export default function App() {
         }
         const player = data.player as PlayerAccount;
         setCurrentPlayerId(player.id);
+        if (typeof data.playerSessionToken === 'string' && data.playerSessionToken.trim()) {
+          setPlayerSessionToken(data.playerSessionToken.trim());
+        }
         if (player.username) {
           setUsernameInput(player.username);
         }
@@ -2472,6 +2479,8 @@ export default function App() {
   const exitAdminZoneObserver = useCallback(() => {
     setAdminObservingZoneId(null);
     setCurrentPlayerId(null);
+    setPlayerSessionToken(null);
+    setIsDiviWalletOpen(false);
     currentPlayerIdRef.current = null;
     setActiveDockTab(null);
     setIsBottomMenuOpen(false);
@@ -7675,12 +7684,45 @@ export default function App() {
                   type="button"
                   data-testid="menu-open-exchange-btn"
                   onClick={() => {
+                    setOpenExchangeWithDivi(false);
                     setIsTokenSwapOpen(true);
                   }}
                   className="w-full flex items-center justify-center gap-2 px-2.5 py-2 rounded-xl text-[12px] font-extrabold leading-tight text-center transition-all cursor-pointer bg-gradient-to-b from-amber-300 via-amber-400 to-amber-600 hover:from-amber-200 hover:to-amber-500 text-slate-950 border-t-2 border-t-white border-x border-x-amber-300 border-b-[4px] border-b-amber-900 shadow-[0_4px_10px_rgba(0,0,0,0.45)]"
                 >
                   <TradingCandlestickIcon className="w-4 h-4 shrink-0" />
                   <span>Exchange</span>
+                </button>
+
+                {/* Botón WALLET DIVI (Wallet Interna Non-Custodial DIVI Mainnet · Activada por Admin) */}
+                <button
+                  type="button"
+                  data-testid="menu-open-divi-wallet-btn"
+                  onClick={() => {
+                    setIsDiviWalletOpen(true);
+                  }}
+                  className={`col-span-2 w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[12px] font-extrabold leading-tight transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
+                    world.diviWalletEnabledForUsers
+                      ? 'bg-gradient-to-b from-rose-500 via-rose-600 to-rose-800 hover:from-rose-400 hover:to-rose-700 text-white border-t-rose-200 border-x-rose-400 border-b-rose-950'
+                      : 'bg-gradient-to-b from-slate-800 via-slate-900 to-slate-950 hover:from-slate-700 hover:to-slate-900 text-slate-300 border-t-slate-500/60 border-x-slate-600/50 border-b-black'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <DiviLogoIcon className="w-4 h-4 shrink-0" />
+                    <span>WALLET DIVI</span>
+                  </span>
+                  <span
+                    className={`text-[10px] font-mono-num px-1.5 py-0.5 rounded shrink-0 ${
+                      world.diviWalletEnabledForUsers
+                        ? 'bg-rose-950/90 text-rose-100'
+                        : 'bg-slate-950 text-slate-400'
+                    }`}
+                  >
+                    {world.diviWalletEnabledForUsers
+                      ? 'DIVI Mainnet'
+                      : lang === 'en'
+                      ? 'Inactive'
+                      : 'Inactiva'}
+                  </span>
                 </button>
 
                 {/* Sección de Información del Juego accesible desde el menú */}
@@ -8436,6 +8478,7 @@ export default function App() {
         isOpen={isTokenSwapOpen || isMainMenuWaitlistSwapOpen}
         onClose={() => {
           setIsTokenSwapOpen(false);
+          setOpenExchangeWithDivi(false);
           setIsMainMenuWaitlistSwapOpen(false);
         }}
         lang={lang}
@@ -8452,6 +8495,15 @@ export default function App() {
           currentPlayer?.mainMenuPurchaseRateBlocksPerToken ?? 200
         }
         exchangeSellBlocksLocked={Boolean(currentPlayer?.exchangeSellBlocksLocked)}
+        playerSessionToken={playerSessionToken}
+        playerDiviPurchasedBlocks={currentPlayer?.diviPurchasedBlocks ?? 0}
+        playerUnlockedSellExchangeAssetKeys={currentPlayer?.unlockedSellExchangeAssetKeys ?? []}
+        initialSelectDivi={openExchangeWithDivi}
+        onOpenDiviWallet={() => {
+          setIsTokenSwapOpen(false);
+          setOpenExchangeWithDivi(false);
+          setIsDiviWalletOpen(true);
+        }}
         onSwapCompleted={(updatedWorld, noticeMsg) => {
           const maybeWorld = updatedWorld as GalaxyWorldState | null;
           if (maybeWorld && Array.isArray(maybeWorld.bases)) {
@@ -8462,6 +8514,26 @@ export default function App() {
           setWaitlistBannerMsg({ type: 'success', text: noticeMsg });
           showNotice(noticeMsg, true);
         }}
+      />
+
+      {/* WALLET INTERNA NON-CUSTODIAL DIVI MAINNET (IronDivi · Sin Testnet · Sin MetaMask) */}
+      <DiviWalletModal
+        isOpen={isDiviWalletOpen}
+        onClose={() => setIsDiviWalletOpen(false)}
+        lang={lang}
+        playerId={currentPlayer?.id ?? null}
+        playerUsername={currentPlayer?.username ?? null}
+        playerSessionToken={playerSessionToken}
+        diviWalletEnabledForUsers={Boolean(world.diviWalletEnabledForUsers)}
+        onOpenExchangeDivi={
+          world.diviWalletEnabledForUsers
+            ? () => {
+                setIsDiviWalletOpen(false);
+                setOpenExchangeWithDivi(true);
+                setIsTokenSwapOpen(true);
+              }
+            : undefined
+        }
       />
 
       {/* SECCIÓN / PÁGINA DE INFORMACIÓN DEL JUEGO EN 2.5D (Marrón Claro y Blanco · Accesible desde la Página Principal y desde el Menú) */}
