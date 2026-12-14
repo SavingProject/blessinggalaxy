@@ -36,6 +36,16 @@ import {
 import { GAME_TRANSLATIONS, GameLanguage } from '../game/i18n';
 import { BlockCoinIcon } from './GameIcons';
 import { DynamicAssetIcon } from './DynamicAssetIcon';
+import { DiviLogoIcon } from './DiviWalletModal';
+import {
+  AdminDiviConfig,
+  DiviBalanceSummary,
+  DiviGameSecurityManager,
+  DiviGameWalletManager,
+  DiviUtxo,
+  EncryptedDiviWalletPayload,
+  satoshisToDivi,
+} from '../divi';
 
 interface EthereumProvider {
   request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
@@ -66,6 +76,11 @@ interface BlessExchangeSwapModalProps {
   mainMenuPurchasedBlocks?: number;
   mainMenuPurchaseRateBlocksPerToken?: number;
   exchangeSellBlocksLocked?: boolean;
+  playerSessionToken?: string | null;
+  playerDiviPurchasedBlocks?: number;
+  playerUnlockedSellExchangeAssetKeys?: string[];
+  initialSelectDivi?: boolean;
+  onOpenDiviWallet?: () => void;
 }
 
 export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
@@ -80,15 +95,58 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
   mainMenuPurchasedBlocks = 0,
   mainMenuPurchaseRateBlocksPerToken = WBLESS_TO_BLOCK_BUY_RATE,
   exchangeSellBlocksLocked = false,
+  playerSessionToken = null,
+  playerDiviPurchasedBlocks = 0,
+  playerUnlockedSellExchangeAssetKeys = [],
+  initialSelectDivi = false,
+  onOpenDiviWallet,
 }) => {
   const t = GAME_TRANSLATIONS[lang];
   const [direction, setDirection] = useState<SwapDirection>('wbless_to_block');
+
+  // Estado DIVI Mainnet Nativo (solo moneda DIVI, nunca token, sin MetaMask/EVM)
+  const diviWalletManagerRef = useRef<DiviGameWalletManager>(new DiviGameWalletManager());
+  const [diviConfig, setDiviConfig] = useState<AdminDiviConfig | null>(null);
+  const [gameDiviAddress, setGameDiviAddress] = useState<string>('');
+  const [isDiviSelected, setIsDiviSelected] = useState<boolean>(false);
+  const [diviDirection, setDiviDirection] = useState<'divi_to_block' | 'block_to_divi'>(
+    'divi_to_block'
+  );
+  const [diviInputAmount, setDiviInputAmount] = useState<string>('10');
+  const [diviWalletPassword, setDiviWalletPassword] = useState<string>('');
+  const [diviWalletInfo, setDiviWalletInfo] = useState<{
+    publicAddress: string;
+    encryptedWalletData: EncryptedDiviWalletPayload | null;
+  } | null>(null);
+  const [diviBalance, setDiviBalance] = useState<DiviBalanceSummary | null>(null);
+  const [diviPendingBuyTxid, setDiviPendingBuyTxid] = useState<string | null>(null);
+  const [diviBusy, setDiviBusy] = useState<boolean>(false);
+  const [diviError, setDiviError] = useState<string | null>(null);
+  const [diviSuccess, setDiviSuccess] = useState<string | null>(null);
+  const [serverDiviPurchasedBlocks, setServerDiviPurchasedBlocks] = useState<number>(
+    playerDiviPurchasedBlocks
+  );
+  const [serverUnlockedSellAssetKeys, setServerUnlockedSellAssetKeys] = useState<string[]>(
+    playerUnlockedSellExchangeAssetKeys
+  );
 
   useEffect(() => {
     if (exchangeSellBlocksLocked && direction === 'block_to_wbless') {
       setDirection('wbless_to_block');
     }
-  }, [exchangeSellBlocksLocked, direction]);
+    if (exchangeSellBlocksLocked && diviDirection === 'block_to_divi') {
+      setDiviDirection('divi_to_block');
+    }
+  }, [exchangeSellBlocksLocked, direction, diviDirection]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setDiviWalletPassword('');
+      diviWalletManagerRef.current.lock();
+    } else if (initialSelectDivi && diviConfig?.enabledForUsers) {
+      setIsDiviSelected(true);
+    }
+  }, [isOpen, initialSelectDivi, diviConfig?.enabledForUsers]);
   const [inputAmount, setInputAmount] = useState<string>('1');
   const [walletMode, setWalletMode] = useState<PlayerWalletMode>(null);
   const [walletAddress, setWalletAddress] = useState<string | null>(null);
@@ -531,6 +589,23 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
           if (typeof data.commonPoolAddress === 'string') {
             setCommonPoolAddress(data.commonPoolAddress);
           }
+          if (data.diviConfig) {
+            setDiviConfig(data.diviConfig as AdminDiviConfig);
+            if (!data.diviConfig.enabledForUsers) {
+              setIsDiviSelected(false);
+            } else if (initialSelectDivi) {
+              setIsDiviSelected(true);
+            }
+          }
+          if (typeof data.gameDiviAddress === 'string') {
+            setGameDiviAddress(data.gameDiviAddress);
+          }
+          if (typeof data.playerDiviPurchasedBlocks === 'number') {
+            setServerDiviPurchasedBlocks(data.playerDiviPurchasedBlocks);
+          }
+          if (Array.isArray(data.playerUnlockedSellExchangeAssetKeys)) {
+            setServerUnlockedSellAssetKeys(data.playerUnlockedSellExchangeAssetKeys as string[]);
+          }
 
           // 1. Sincronizar catálogo multi-red y multi-token habilitado por el Admin (silenciosamente)
           const srvEnabledNetworks: AdminBlockchainNetworkItem[] = Array.isArray(
@@ -787,8 +862,297 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
     ]
   );
 
+  const refreshPlayerDiviExchangeWallet = useCallback(async () => {
+    if (!playerSessionToken || !diviConfig?.enabledForUsers) return;
+    try {
+      const headers = { Authorization: `Bearer ${playerSessionToken}` };
+      const wRes = await fetch('/api/divi/wallet', { headers, cache: 'no-store' });
+      const wData = await wRes.json().catch(() => ({}));
+      if (wRes.ok && wData.ok && wData.hasWallet && wData.wallet) {
+        setDiviWalletInfo({
+          publicAddress: wData.wallet.public_address,
+          encryptedWalletData: wData.wallet.encrypted_wallet_data || null,
+        });
+        const bRes = await fetch('/api/divi/wallet/balance', { headers, cache: 'no-store' });
+        const bData = await bRes.json().catch(() => ({}));
+        if (bRes.ok && bData.ok && bData.balance) {
+          setDiviBalance(bData.balance as DiviBalanceSummary);
+        }
+      } else {
+        setDiviWalletInfo(null);
+        setDiviBalance(null);
+      }
+    } catch {
+      // ignore transient DIVI balance poll errors
+    }
+  }, [diviConfig?.enabledForUsers, playerSessionToken]);
+
+  useEffect(() => {
+    if (isOpen && isDiviSelected && diviConfig?.enabledForUsers) {
+      void refreshPlayerDiviExchangeWallet();
+    }
+  }, [isOpen, isDiviSelected, diviConfig?.enabledForUsers, refreshPlayerDiviExchangeWallet]);
+
+  const handleSelectDiviMainnet = useCallback(() => {
+    if (!diviConfig?.enabledForUsers) return;
+    setIsDiviSelected(true);
+    setDiviError(null);
+    setDiviSuccess(null);
+    setDiviInputAmount(
+      diviDirection === 'divi_to_block'
+        ? String(diviConfig.minDiviToBlockSwap || 10)
+        : String(diviConfig.minBlockToDiviSwap || 10000)
+    );
+    void refreshPlayerDiviExchangeWallet();
+  }, [diviConfig, diviDirection, refreshPlayerDiviExchangeWallet]);
+
+  const handleVerifyDiviBuyTxConfirmation = useCallback(
+    async (txidToVerify: string) => {
+      if (!playerSessionToken || !txidToVerify) return;
+      setDiviBusy(true);
+      setDiviError(null);
+      try {
+        const res = await fetch('/api/divi/exchange/buy-block', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${playerSessionToken}`,
+          },
+          body: JSON.stringify({ txid: txidToVerify }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 202 && data.pendingConfirmation) {
+          setDiviPendingBuyTxid(txidToVerify);
+          setDiviSuccess(
+            lang === 'en'
+              ? `TX ${txidToVerify.slice(0, 14)}... detected in mempool (${data.confirmations || 0} conf.). Click "Verify Confirmation" once 1 block is mined to credit Block.`
+              : `TX ${txidToVerify.slice(0, 14)}... detectada en mempool (${data.confirmations || 0} conf.). Pulsa "Verificar Confirmación" al alcanzar 1 bloque para acreditar tus Block.`
+          );
+          return;
+        }
+        if (!res.ok || !data.ok) {
+          throw new Error(
+            data.error ||
+              (lang === 'en'
+                ? 'Could not confirm DIVI deposit yet.'
+                : 'No se pudo confirmar el depósito DIVI todavía.')
+          );
+        }
+        setDiviPendingBuyTxid(null);
+        const msg =
+          lang === 'en'
+            ? `DIVI Exchange confirmed! +${Number(data.blocksCredited || 0).toLocaleString()} Block credited.`
+            : `¡Exchange DIVI confirmado! +${Number(data.blocksCredited || 0).toLocaleString()} Block acreditados.`;
+        setDiviSuccess(msg);
+        onSwapCompleted(data.world, msg);
+        void refreshPlayerDiviExchangeWallet();
+      } catch (err) {
+        setDiviError(
+          (err as Error)?.message ||
+            (lang === 'en'
+              ? 'Error verifying DIVI transaction.'
+              : 'Error verificando la transacción DIVI.')
+        );
+      } finally {
+        setDiviBusy(false);
+      }
+    },
+    [lang, onSwapCompleted, playerSessionToken, refreshPlayerDiviExchangeWallet]
+  );
+
+  const handleExecuteDiviSwap = useCallback(async () => {
+    setDiviError(null);
+    setDiviSuccess(null);
+    if (!diviConfig?.enabledForUsers) {
+      setDiviError(
+        lang === 'en'
+          ? 'DIVI Mainnet Exchange is currently disabled by the administrator.'
+          : 'El Exchange DIVI Mainnet está desactivado por el administrador.'
+      );
+      return;
+    }
+    if (!playerSessionToken) {
+      setDiviError(
+        lang === 'en' ? 'Active player session required.' : 'Se requiere sesión activa del jugador.'
+      );
+      return;
+    }
+    if (!diviWalletInfo) {
+      setDiviError(
+        lang === 'en'
+          ? 'Create or import your internal DIVI Mainnet wallet first.'
+          : 'Primero crea o importa tu Wallet DIVI Mainnet interna.'
+      );
+      return;
+    }
+    const amt = Number(diviInputAmount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setDiviError(lang === 'en' ? 'Enter a valid amount.' : 'Ingresa una cantidad válida.');
+      return;
+    }
+
+    setDiviBusy(true);
+    try {
+      if (diviDirection === 'divi_to_block') {
+        if (amt + 1e-9 < diviConfig.minDiviToBlockSwap) {
+          throw new Error(
+            lang === 'en'
+              ? `Minimum DIVI to buy Block is ${diviConfig.minDiviToBlockSwap} DIVI.`
+              : `El mínimo de DIVI para comprar Block es ${diviConfig.minDiviToBlockSwap} DIVI.`
+          );
+        }
+        if (!diviWalletInfo.encryptedWalletData) {
+          throw new Error(
+            lang === 'en'
+              ? 'Local encrypted DIVI vault missing.'
+              : 'Falta la bóveda cifrada local de tu Wallet DIVI.'
+          );
+        }
+        if (!diviWalletPassword) {
+          throw new Error(
+            lang === 'en'
+              ? 'Enter your DIVI wallet password to sign locally.'
+              : 'Ingresa la contraseña de tu Wallet DIVI para firmar localmente.'
+          );
+        }
+        if (!gameDiviAddress) {
+          throw new Error(
+            lang === 'en'
+              ? 'Game DIVI pool address unavailable.'
+              : 'Dirección DIVI del juego no disponible.'
+          );
+        }
+
+        const utxoRes = await fetch('/api/divi/wallet/utxos', {
+          headers: { Authorization: `Bearer ${playerSessionToken}` },
+          cache: 'no-store',
+        });
+        const utxoData = await utxoRes.json().catch(() => ({}));
+        if (!utxoRes.ok || !utxoData.ok) {
+          throw new Error(utxoData.error || 'No se pudieron obtener los UTXOs de DIVI Mainnet.');
+        }
+        const utxos = (utxoData.utxos || []) as DiviUtxo[];
+        if (utxos.length === 0) {
+          throw new Error(
+            lang === 'en'
+              ? 'No confirmed DIVI UTXOs available yet.'
+              : 'No tienes UTXOs de DIVI confirmados disponibles todavía.'
+          );
+        }
+
+        const signed = await diviWalletManagerRef.current.buildAndSignLocalSendTransaction({
+          encryptedWalletData: diviWalletInfo.encryptedWalletData,
+          walletPassword: diviWalletPassword,
+          senderAddress: diviWalletInfo.publicAddress,
+          recipientAddress: gameDiviAddress,
+          amountDivi: amt,
+          utxos,
+        });
+
+        const broadcastPayload = {
+          rawTxHex: signed.rawTxHex,
+          recipientAddress: gameDiviAddress,
+          amountDivi: amt,
+          networkFeeDivi: satoshisToDivi(signed.feeSatoshis),
+          spentOutpoints: signed.spentOutpoints,
+          transactionType: 'exchange_buy_block',
+        };
+        DiviGameSecurityManager.assertNoPrivateKeyLeak(broadcastPayload);
+
+        const bRes = await fetch('/api/divi/wallet/broadcast', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${playerSessionToken}`,
+          },
+          body: JSON.stringify(broadcastPayload),
+        });
+        const bData = await bRes.json().catch(() => ({}));
+        if (!bRes.ok || !bData.ok) {
+          throw new Error(bData.error || 'DIVI Mainnet rechazó la transacción firmada.');
+        }
+
+        setDiviWalletPassword('');
+        setDiviPendingBuyTxid(bData.txid);
+        await handleVerifyDiviBuyTxConfirmation(bData.txid);
+      } else {
+        if (exchangeSellBlocksLocked) {
+          throw new Error(
+            lang === 'en'
+              ? 'Selling Block is locked on Free Base accounts until your first Block purchase.'
+              : 'Vender Block está bloqueado en cuentas de Base Gratis hasta que compres Block por primera vez.'
+          );
+        }
+        const intBlocks = Math.floor(amt);
+        if (intBlocks < diviConfig.minBlockToDiviSwap) {
+          throw new Error(
+            lang === 'en'
+              ? `Minimum Block to swap for DIVI is ${diviConfig.minBlockToDiviSwap.toLocaleString()} Block.`
+              : `El mínimo de Block para cambiar por DIVI es ${diviConfig.minBlockToDiviSwap.toLocaleString()} Block.`
+          );
+        }
+        if (intBlocks > playerBlocks) {
+          throw new Error(
+            lang === 'en' ? 'Insufficient Block balance.' : 'Saldo insuficiente de Block.'
+          );
+        }
+
+        const sellRes = await fetch('/api/divi/exchange/sell-block', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${playerSessionToken}`,
+          },
+          body: JSON.stringify({ blockAmount: intBlocks }),
+        });
+        const sellData = await sellRes.json().catch(() => ({}));
+        if (!sellRes.ok || !sellData.ok) {
+          throw new Error(
+            sellData.error ||
+              (lang === 'en'
+                ? 'Could not complete Block → DIVI payout.'
+                : 'No se pudo completar el envío de DIVI.')
+          );
+        }
+        const msg =
+          lang === 'en'
+            ? `Swapped ${intBlocks.toLocaleString()} Block for ${sellData.diviSent} DIVI! TXID: ${String(sellData.txid || '').slice(0, 14)}...`
+            : `¡Cambiaste ${intBlocks.toLocaleString()} Block por ${sellData.diviSent} DIVI! TXID: ${String(sellData.txid || '').slice(0, 14)}...`;
+        setDiviSuccess(msg);
+        onSwapCompleted(sellData.world, msg);
+        void refreshPlayerDiviExchangeWallet();
+      }
+    } catch (err) {
+      setDiviError(
+        (err as Error)?.message ||
+          (lang === 'en' ? 'DIVI exchange error.' : 'Error en el intercambio con DIVI.')
+      );
+    } finally {
+      setDiviBusy(false);
+    }
+  }, [
+    diviConfig,
+    diviDirection,
+    diviInputAmount,
+    diviWalletInfo,
+    diviWalletPassword,
+    exchangeSellBlocksLocked,
+    gameDiviAddress,
+    handleVerifyDiviBuyTxConfirmation,
+    lang,
+    onSwapCompleted,
+    playerBlocks,
+    playerSessionToken,
+    refreshPlayerDiviExchangeWallet,
+  ]);
+
   const handleSelectExchangeNetwork = useCallback(
     (nextNetworkId: string) => {
+      if (nextNetworkId === '__DIVI_MAINNET__') {
+        handleSelectDiviMainnet();
+        return;
+      }
+      setIsDiviSelected(false);
       const targetNet = enabledNetworks.find((n) => n.id === nextNetworkId);
       if (!targetNet) return;
       const netTokens = enabledTokens.filter((t) => t.networkId === targetNet.id);
@@ -816,6 +1180,7 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
       enabledNetworks,
       enabledTokens,
       handleRefreshInGameBalances,
+      handleSelectDiviMainnet,
       isMainMenuWaitlistExchange,
       playerId,
       walletAddress,
@@ -825,6 +1190,7 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
 
   const handleSelectExchangeToken = useCallback(
     (nextTokenId: string) => {
+      setIsDiviSelected(false);
       const targetTok = enabledTokens.find((t) => t.id === nextTokenId);
       if (!targetTok) return;
       const targetNet =
@@ -1477,6 +1843,25 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
       ? 1
       : minBlockToTokenSwap;
 
+  // Regla cruzada DIVI: si el jugador compró Block con DIVI, no puede vender Block por otra moneda/token hasta comprar Block primero con esa moneda/token
+  const effectiveDiviPurchasedBlocks = Math.max(
+    playerDiviPurchasedBlocks || 0,
+    serverDiviPurchasedBlocks || 0
+  );
+  const effectiveUnlockedSellAssetKeys = Array.from(
+    new Set([...(playerUnlockedSellExchangeAssetKeys || []), ...(serverUnlockedSellAssetKeys || [])])
+  );
+  const currentEvmAssetKey = `${String(selectedNetworkId || 'default').trim().toLowerCase()}:${
+    useNativeCurrencyOnly
+      ? 'native'
+      : String(selectedTokenId || 'default').trim().toLowerCase()
+  }`;
+  const isCrossCurrencySellLocked =
+    !isDiviSelected &&
+    effectiveDiviPurchasedBlocks > 0 &&
+    !effectiveUnlockedSellAssetKeys.includes(currentEvmAssetKey);
+  const effectiveEvmSellLocked = exchangeSellBlocksLocked || isCrossCurrencySellLocked;
+
   const modeButtonStates = getExchangeWalletModeButtonStates(walletMode, externalWalletEnabled);
   const swapGate = canExecuteExchangeSwap({
     walletMode,
@@ -1497,7 +1882,7 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
     tokenSymbol: activeTokenSymbol,
     minBlockToTokenSwap: effectiveMinBlockToTokenSwap,
     minTokenToBlockSwap,
-    exchangeSellBlocksLocked,
+    exchangeSellBlocksLocked: effectiveEvmSellLocked,
   });
 
   const numericWithdrawAmount = Number(withdrawAmount);
@@ -2447,24 +2832,28 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
               )}
             </div>
 
-            {hasEnabledExchangeOptions ? (
+            {hasEnabledExchangeOptions || diviConfig?.enabledForUsers ? (
               <div className="space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-300 mb-1">
-                      {lang === 'en' ? 'Blockchain Network (EVM)' : 'Red Blockchain (EVM)'}
+                      {lang === 'en' ? 'Blockchain Network' : 'Red Blockchain'}
                     </label>
                     <div className="flex items-center gap-2">
-                      <DynamicAssetIcon
-                        iconUrl={resolvedNetworkLogoUrl}
-                        symbol={activeCurrencySymbol}
-                        alt={activeNetworkName}
-                        className="w-7 h-7"
-                        testId="exchange-selected-network-icon"
-                      />
+                      {isDiviSelected ? (
+                        <DiviLogoIcon className="w-7 h-7 shrink-0" />
+                      ) : (
+                        <DynamicAssetIcon
+                          iconUrl={resolvedNetworkLogoUrl}
+                          symbol={activeCurrencySymbol}
+                          alt={activeNetworkName}
+                          className="w-7 h-7"
+                          testId="exchange-selected-network-icon"
+                        />
+                      )}
                       <select
                         data-testid="exchange-network-select"
-                        value={selectedNetworkId}
+                        value={isDiviSelected ? '__DIVI_MAINNET__' : selectedNetworkId}
                         onChange={(e) => handleSelectExchangeNetwork(e.target.value)}
                         className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#040a18] border border-sky-400/45 text-xs font-bold text-white focus:outline-none focus:border-sky-300 cursor-pointer"
                       >
@@ -2473,45 +2862,62 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
                             {net.networkName} (ID {net.chainId} · {net.currencySymbol})
                           </option>
                         ))}
+                        {diviConfig?.enabledForUsers && (
+                          <option value="__DIVI_MAINNET__">
+                            DIVI Mainnet (DIVI · {lang === 'en' ? 'Native Coin Only' : 'Solo Moneda Nativa'})
+                          </option>
+                        )}
                       </select>
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-300 mb-1">
-                      {lang === 'en' ? 'Token to Exchange with Block' : 'Token a Intercambiar por Block'}
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <DynamicAssetIcon
-                        iconUrl={activeExchangeAssetIconUrl}
-                        symbol={activeExchangeAssetSymbol}
-                        alt={activeExchangeAssetLabel}
-                        className="w-7 h-7"
-                        testId="exchange-selected-token-icon"
-                      />
-                      <select
-                        data-testid="exchange-token-select"
-                        value={selectedTokenId}
-                        onChange={(e) => handleSelectExchangeToken(e.target.value)}
-                        className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#040a18] border border-amber-400/45 text-xs font-bold text-amber-200 focus:outline-none focus:border-amber-300 cursor-pointer"
-                      >
-                        {selectableTokensCatalog.map((tok) => {
-                          const parentNet = enabledNetworks.find((n) => n.id === tok.networkId);
-                          return (
-                            <option key={tok.id} value={tok.id}>
-                              {tok.symbol} — {tok.name}
-                              {parentNet ? ` · ${parentNet.networkName}` : ''}
-                              {tok.isNativeCurrency
-                                ? lang === 'en'
-                                  ? ' (Native)'
-                                  : ' (Nativa)'
-                                : ''}
-                            </option>
-                          );
-                        })}
-                      </select>
+                  {!isDiviSelected ? (
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wide text-slate-300 mb-1">
+                        {lang === 'en' ? 'Token to Exchange with Block' : 'Token a Intercambiar por Block'}
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <DynamicAssetIcon
+                          iconUrl={activeExchangeAssetIconUrl}
+                          symbol={activeExchangeAssetSymbol}
+                          alt={activeExchangeAssetLabel}
+                          className="w-7 h-7"
+                          testId="exchange-selected-token-icon"
+                        />
+                        <select
+                          data-testid="exchange-token-select"
+                          value={selectedTokenId}
+                          onChange={(e) => handleSelectExchangeToken(e.target.value)}
+                          className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#040a18] border border-amber-400/45 text-xs font-bold text-amber-200 focus:outline-none focus:border-amber-300 cursor-pointer"
+                        >
+                          {selectableTokensCatalog.map((tok) => {
+                            const parentNet = enabledNetworks.find((n) => n.id === tok.networkId);
+                            return (
+                              <option key={tok.id} value={tok.id}>
+                                {tok.symbol} — {tok.name}
+                                {parentNet ? ` · ${parentNet.networkName}` : ''}
+                                {tok.isNativeCurrency
+                                  ? lang === 'en'
+                                    ? ' (Native)'
+                                    : ' (Nativa)'
+                                  : ''}
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
                     </div>
-                  </div>
+                  ) : (
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase tracking-wide text-rose-300 mb-1">
+                        {lang === 'en' ? 'Selected Coin (Native Only)' : 'Moneda Seleccionada (Solo Nativa)'}
+                      </label>
+                      <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[#190814] border border-rose-400/50 text-xs font-extrabold text-rose-200">
+                        <DiviLogoIcon className="w-5 h-5 shrink-0" />
+                        <span>DIVI · DIVI Mainnet (IronDivi · {lang === 'en' ? 'No Token' : 'Sin Token'})</span>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Tarjetas / Botones Visuales con el Logo de Cada Red y Cada Token Existente */}
@@ -2524,7 +2930,7 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
                       {lang === 'en' ? 'Networks:' : 'Redes:'}
                     </span>
                     {enabledNetworks.map((net) => {
-                      const isNetSelected = net.id === selectedNetworkId;
+                      const isNetSelected = !isDiviSelected && net.id === selectedNetworkId;
                       const netIcons = resolveExchangeNetworkAndTokenIcons({
                         network: net,
                         useNativeCurrencyOnly: true,
@@ -2551,51 +2957,69 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
                         </button>
                       );
                     })}
+
+                    {diviConfig?.enabledForUsers && (
+                      <button
+                        type="button"
+                        data-testid="exchange-network-pill-divi-mainnet"
+                        onClick={handleSelectDiviMainnet}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition-all cursor-pointer ${
+                          isDiviSelected
+                            ? 'bg-rose-500/30 border-rose-300 text-white shadow-[0_0_12px_rgba(244,63,94,0.45)]'
+                            : 'bg-[#170914] border-rose-500/45 text-rose-200 hover:border-rose-300 hover:text-white'
+                        }`}
+                      >
+                        <DiviLogoIcon className="w-4 h-4" />
+                        <span>DIVI Mainnet (DIVI)</span>
+                      </button>
+                    )}
                   </div>
 
-                  <div
-                    data-testid="exchange-token-logo-pills"
-                    className="flex flex-wrap items-center gap-1.5"
-                  >
-                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-300 mr-1">
-                      {lang === 'en' ? 'Tokens:' : 'Tokens:'}
-                    </span>
-                    {enabledTokens.map((tok) => {
-                      const isTokSelected = tok.id === selectedTokenId;
-                      const parentNet = enabledNetworks.find((n) => n.id === tok.networkId);
-                      const tokIcons = resolveExchangeNetworkAndTokenIcons({
-                        network: parentNet,
-                        token: tok,
-                        useNativeCurrencyOnly: Boolean(tok.isNativeCurrency),
-                      });
-                      return (
-                        <button
-                          key={tok.id}
-                          type="button"
-                          data-testid={`exchange-token-pill-${tok.id}`}
-                          onClick={() => handleSelectExchangeToken(tok.id)}
-                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition-all cursor-pointer ${
-                            isTokSelected
-                              ? 'bg-amber-500/25 border-amber-300 text-amber-100 shadow-[0_0_12px_rgba(251,191,36,0.35)]'
-                              : 'bg-[#050b1a] border-slate-700/80 text-slate-300 hover:border-amber-400/60 hover:text-amber-200'
-                          }`}
-                        >
-                          <DynamicAssetIcon
-                            iconUrl={tokIcons.tokenIconUrl}
-                            symbol={tok.symbol}
-                            alt={tok.name}
-                            className="w-4 h-4"
-                          />
-                          <span>{tok.symbol}</span>
-                          {parentNet && (
-                            <span className="text-[9px] text-slate-400 font-semibold">
-                              ({parentNet.networkName})
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {!isDiviSelected && enabledTokens.length > 0 && (
+                    <div
+                      data-testid="exchange-token-logo-pills"
+                      className="flex flex-wrap items-center gap-1.5"
+                    >
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-300 mr-1">
+                        {lang === 'en' ? 'Tokens:' : 'Tokens:'}
+                      </span>
+                      {enabledTokens.map((tok) => {
+                        const isTokSelected = !isDiviSelected && tok.id === selectedTokenId;
+                        const parentNet = enabledNetworks.find((n) => n.id === tok.networkId);
+                        const tokIcons = resolveExchangeNetworkAndTokenIcons({
+                          network: parentNet,
+                          token: tok,
+                          useNativeCurrencyOnly: Boolean(tok.isNativeCurrency),
+                        });
+                        return (
+                          <button
+                            key={tok.id}
+                            type="button"
+                            data-testid={`exchange-token-pill-${tok.id}`}
+                            onClick={() => handleSelectExchangeToken(tok.id)}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition-all cursor-pointer ${
+                              isTokSelected
+                                ? 'bg-amber-500/25 border-amber-300 text-amber-100 shadow-[0_0_12px_rgba(251,191,36,0.35)]'
+                                : 'bg-[#050b1a] border-slate-700/80 text-slate-300 hover:border-amber-400/60 hover:text-amber-200'
+                            }`}
+                          >
+                            <DynamicAssetIcon
+                              iconUrl={tokIcons.tokenIconUrl}
+                              symbol={tok.symbol}
+                              alt={tok.name}
+                              className="w-4 h-4"
+                            />
+                            <span>{tok.symbol}</span>
+                            {parentNet && (
+                              <span className="text-[9px] text-slate-400 font-semibold">
+                                ({parentNet.networkName})
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (
@@ -2610,6 +3034,247 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
             )}
           </div>
 
+          {isDiviSelected && diviConfig?.enabledForUsers ? (
+            /* PANEL EXCHANGE NATIVO DIVI MAINNET (Sin MetaMask, Sin EVM, Solo Moneda Nativa DIVI) */
+            <div
+              data-testid="exchange-divi-mainnet-panel"
+              className="space-y-3.5"
+            >
+              <div className="p-4 rounded-2xl bg-gradient-to-br from-[#1f0a17] via-[#0e1530] to-[#070d1e] border border-rose-400/45 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <DiviLogoIcon className="w-7 h-7 shrink-0" />
+                    <div>
+                      <div className="text-xs font-black uppercase text-white">
+                        DIVI Mainnet ⇄ BLOCK ({lang === 'en' ? 'Native DIVI Only' : 'Solo DIVI Nativo'})
+                      </div>
+                      <div className="text-[11px] font-mono text-rose-200">
+                        1 DIVI = {diviConfig.blocksPerDivi.toLocaleString()} Block · 1 Block ={' '}
+                        {diviConfig.diviPerBlock} DIVI
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void refreshPlayerDiviExchangeWallet()}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-200 text-[11px] font-bold border border-sky-400/35 cursor-pointer"
+                  >
+                    ⟳ {lang === 'en' ? 'Refresh DIVI' : 'Actualizar DIVI'}
+                  </button>
+                </div>
+
+                {!diviWalletInfo ? (
+                  <div className="p-3.5 rounded-xl bg-amber-950/70 border border-amber-400/50 space-y-2.5">
+                    <p className="text-xs text-amber-100 font-semibold">
+                      {lang === 'en'
+                        ? 'You need to create or import your internal non-custodial DIVI Mainnet wallet before exchanging DIVI ⇄ Block.'
+                        : 'Primero crea o importa tu Wallet interna non-custodial de DIVI Mainnet para intercambiar DIVI ⇄ Block.'}
+                    </p>
+                    {onOpenDiviWallet && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenDiviWallet();
+                        }}
+                        className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs uppercase cursor-pointer"
+                      >
+                        {lang === 'en' ? 'Open WALLET DIVI' : 'Abrir WALLET DIVI'}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-xl bg-slate-950/85 border border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                    <div className="sm:col-span-2 min-w-0">
+                      <div className="text-[10px] uppercase text-slate-400 font-bold">
+                        {lang === 'en' ? 'Your Internal DIVI Wallet' : 'Tu Wallet DIVI Interna'}
+                      </div>
+                      <div className="font-mono text-sky-200 font-bold truncate">
+                        {diviWalletInfo.publicAddress}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] uppercase text-emerald-300 font-bold">
+                        {lang === 'en' ? 'Confirmed DIVI' : 'DIVI Confirmado'}
+                      </div>
+                      <div className="font-mono font-black text-white">
+                        {(diviBalance?.confirmedDivi ?? 0).toFixed(4)} DIVI
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="p-2.5 rounded-xl bg-indigo-950/60 border border-indigo-400/35 text-[11px] text-indigo-100">
+                  {lang === 'en'
+                    ? 'Note: Block purchased with DIVI can be exchanged back for DIVI, or for another currency/token only after you first buy Block with that other currency/token.'
+                    : 'Nota: Los Block comprados con DIVI pueden cambiarse por DIVI, pero no podrán venderse por otra moneda o token hasta que primero compres Block usando esa otra moneda o token.'}
+                </div>
+              </div>
+
+              {/* Selector Comprar Block con DIVI vs Cambiar Block por DIVI */}
+              <div className="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-[#070d1e] border border-rose-500/30">
+                <button
+                  type="button"
+                  data-testid="divi-swap-tab-buy"
+                  onClick={() => {
+                    setDiviDirection('divi_to_block');
+                    setDiviInputAmount(String(diviConfig.minDiviToBlockSwap || 10));
+                    setDiviError(null);
+                    setDiviSuccess(null);
+                  }}
+                  className={`py-2.5 px-3 rounded-xl font-extrabold text-xs transition-all cursor-pointer flex items-center justify-center gap-2 ${
+                    diviDirection === 'divi_to_block'
+                      ? 'bg-gradient-to-b from-rose-500 to-rose-700 text-white shadow'
+                      : 'bg-[#0d1730] text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <DiviLogoIcon className="w-4 h-4" />
+                  <span>{lang === 'en' ? 'Buy Block with DIVI' : 'Comprar Block con DIVI'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="divi-swap-tab-sell"
+                  disabled={exchangeSellBlocksLocked}
+                  onClick={() => {
+                    if (exchangeSellBlocksLocked) return;
+                    setDiviDirection('block_to_divi');
+                    setDiviInputAmount(String(diviConfig.minBlockToDiviSwap || 10000));
+                    setDiviError(null);
+                    setDiviSuccess(null);
+                  }}
+                  className={`py-2.5 px-3 rounded-xl font-extrabold text-xs transition-all flex items-center justify-center gap-2 ${
+                    exchangeSellBlocksLocked
+                      ? 'bg-slate-900/70 text-slate-500 opacity-55 cursor-not-allowed'
+                      : diviDirection === 'block_to_divi'
+                      ? 'bg-gradient-to-b from-emerald-400 to-teal-600 text-slate-950 shadow cursor-pointer'
+                      : 'bg-[#0d1730] text-slate-300 hover:text-white cursor-pointer'
+                  }`}
+                >
+                  <BlockCoinIcon className="w-4 h-4" />
+                  <span>{lang === 'en' ? 'Swap Block for DIVI' : 'Cambiar Block por DIVI'}</span>
+                </button>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-gradient-to-b from-[#111936] to-[#080f24] border border-rose-400/35 space-y-3">
+                <div className="p-3 rounded-xl bg-[#050a18] border border-slate-700/80 space-y-1">
+                  <div className="flex items-center justify-between text-xs text-slate-300">
+                    <span className="font-bold">
+                      {diviDirection === 'divi_to_block'
+                        ? lang === 'en'
+                          ? 'You Pay (DIVI)'
+                          : 'Tú Envías (DIVI)'
+                        : lang === 'en'
+                        ? 'You Pay (Block)'
+                        : 'Tú Envías (Block)'}
+                    </span>
+                    <span className="font-mono text-[11px] text-sky-300">
+                      {diviDirection === 'divi_to_block'
+                        ? `Min: ${diviConfig.minDiviToBlockSwap} DIVI`
+                        : `${lang === 'en' ? 'Balance:' : 'Saldo:'} ${Math.floor(playerBlocks).toLocaleString()} Block (Min: ${diviConfig.minBlockToDiviSwap.toLocaleString()})`}
+                    </span>
+                  </div>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    value={diviInputAmount}
+                    onChange={(e) => setDiviInputAmount(e.target.value)}
+                    data-testid="divi-exchange-amount-input"
+                    className="w-full bg-transparent text-2xl font-extrabold font-mono text-white focus:outline-none"
+                    placeholder="0.0"
+                  />
+                </div>
+
+                <div className="p-3 rounded-xl bg-[#050a18] border border-emerald-500/30 flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-300">
+                    {lang === 'en' ? 'You Receive (Estimated):' : 'Recibes (Estimado):'}
+                  </span>
+                  <span className="text-lg font-black font-mono text-emerald-300">
+                    {diviDirection === 'divi_to_block'
+                      ? `${Math.floor((Number(diviInputAmount) || 0) * diviConfig.blocksPerDivi).toLocaleString()} BLOCK`
+                      : `${((Math.floor(Number(diviInputAmount) || 0)) * diviConfig.diviPerBlock).toFixed(6)} DIVI`}
+                  </span>
+                </div>
+
+                {diviDirection === 'divi_to_block' && (
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      {lang === 'en'
+                        ? 'Your DIVI Wallet Password (Signs Locally Only)'
+                        : 'Contraseña de tu Wallet DIVI (Firma Local Únicamente)'}
+                    </label>
+                    <input
+                      type="password"
+                      value={diviWalletPassword}
+                      onChange={(e) => setDiviWalletPassword(e.target.value)}
+                      data-testid="divi-exchange-password-input"
+                      placeholder="••••••••"
+                      className="w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-rose-400"
+                    />
+                  </div>
+                )}
+
+                {diviError && (
+                  <div
+                    role="alert"
+                    className="p-3 rounded-xl bg-rose-950/90 border border-rose-500/60 text-xs text-rose-200 font-semibold"
+                  >
+                    {diviError}
+                  </div>
+                )}
+
+                {diviSuccess && (
+                  <div
+                    role="status"
+                    className="p-3 rounded-xl bg-emerald-950/90 border border-emerald-400/60 text-xs text-emerald-200 font-semibold"
+                  >
+                    {diviSuccess}
+                  </div>
+                )}
+
+                {diviPendingBuyTxid && (
+                  <button
+                    type="button"
+                    disabled={diviBusy}
+                    onClick={() => void handleVerifyDiviBuyTxConfirmation(diviPendingBuyTxid)}
+                    className="w-full py-2.5 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs uppercase cursor-pointer disabled:opacity-50"
+                  >
+                    {diviBusy
+                      ? lang === 'en'
+                        ? 'Checking Blockchain...'
+                        : 'Verificando Blockchain...'
+                      : lang === 'en'
+                      ? 'Verify Confirmation (1+ conf.) & Credit Block'
+                      : 'Verificar Confirmación (1+ conf.) y Acreditar Block'}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="divi-exchange-submit-btn"
+                  disabled={diviBusy || !diviWalletInfo}
+                  onClick={() => void handleExecuteDiviSwap()}
+                  className="w-full py-3 px-4 rounded-xl bg-gradient-to-b from-rose-500 via-rose-600 to-rose-800 hover:from-rose-400 hover:to-rose-700 text-white font-black text-sm tracking-wide border-t border-rose-200/50 border-b-[4px] border-b-rose-950 shadow-lg cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                >
+                  <DiviLogoIcon className="w-5 h-5" />
+                  <span>
+                    {diviBusy
+                      ? lang === 'en'
+                        ? 'Processing on DIVI Mainnet...'
+                        : 'Procesando en DIVI Mainnet...'
+                      : diviDirection === 'divi_to_block'
+                      ? lang === 'en'
+                        ? 'Sign Locally & Buy Block with DIVI'
+                        : 'Firmar Localmente y Comprar Block con DIVI'
+                      : lang === 'en'
+                      ? 'Swap Block for Native DIVI'
+                      : 'Cambiar Block por DIVI Nativo'}
+                  </span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
           {/* Selección de Modo de Wallet (El usuario puede usar tanto su dirección interna como MetaMask/otra wallet, quedando por defecto la seleccionada) */}
           <div className="p-3.5 rounded-2xl bg-[#080f22] border border-sky-500/35 border-b-[4px] border-b-[#02050d] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3209,6 +3874,22 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
             </div>
           )}
 
+          {isCrossCurrencySellLocked && !exchangeSellBlocksLocked && (
+            <div
+              data-testid="swap-cross-currency-divi-lock-banner"
+              className="p-3 rounded-xl bg-rose-950/75 border border-rose-400/55 text-xs text-rose-100 leading-relaxed"
+            >
+              <strong className="text-rose-300">
+                {lang === 'en'
+                  ? `🔒 Sell Block for ${activeExchangeAssetSymbol} Locked (Bought with DIVI): `
+                  : `🔒 Venta de Block por ${activeExchangeAssetSymbol} Bloqueada (Compra con DIVI): `}
+              </strong>
+              {lang === 'en'
+                ? `Because you bought Block using DIVI, you cannot sell Block for ${activeExchangeAssetSymbol} until you first buy Block using ${activeExchangeAssetSymbol}.`
+                : `Como compraste Block con DIVI, no puedes vender Block por ${activeExchangeAssetSymbol} hasta que primero compres Block usando ${activeExchangeAssetSymbol}.`}
+            </div>
+          )}
+
           {/* Selector Tipo Swap: Comprar Block con WBLESS vs Cambiar Block por WBLESS */}
           <div className="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-[#070d1e] border border-sky-500/30">
             <button
@@ -3241,16 +3922,20 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
             <button
               type="button"
               data-testid="swap-tab-sell-block"
-              disabled={exchangeSellBlocksLocked}
+              disabled={effectiveEvmSellLocked}
               title={
                 exchangeSellBlocksLocked
                   ? lang === 'en'
                     ? 'Buy Block first to unlock selling Block permanently'
                     : 'Compra Block primero para habilitar la venta de Block para siempre'
+                  : isCrossCurrencySellLocked
+                  ? lang === 'en'
+                    ? `Buy Block with ${activeExchangeAssetSymbol} first to unlock selling into ${activeExchangeAssetSymbol}`
+                    : `Compra Block con ${activeExchangeAssetSymbol} primero para habilitar la venta por ${activeExchangeAssetSymbol}`
                   : undefined
               }
               onClick={() => {
-                if (exchangeSellBlocksLocked) return;
+                if (effectiveEvmSellLocked) return;
                 setDirection('block_to_wbless');
                 const defaultSellAmt =
                   isMainMenuWaitlistExchange && eligibleSamePriceBlocks > 0
@@ -3261,7 +3946,7 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
                 setSuccessMsg(null);
               }}
               className={`py-2.5 px-3 rounded-xl font-extrabold text-xs transition-all border-t border-b-[3px] flex items-center justify-center gap-2 ${
-                exchangeSellBlocksLocked
+                effectiveEvmSellLocked
                   ? 'bg-slate-900/70 text-slate-500 border-t-transparent border-b-slate-950 opacity-55 cursor-not-allowed'
                   : direction === 'block_to_wbless'
                   ? 'bg-gradient-to-b from-emerald-400 to-teal-600 text-slate-950 border-t-emerald-100 border-b-teal-950 shadow cursor-pointer'
@@ -3270,7 +3955,7 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
             >
               <BlockCoinIcon className="w-4 h-4" />
               <span>
-                {exchangeSellBlocksLocked
+                {effectiveEvmSellLocked
                   ? lang === 'en'
                     ? '🔒 Sell Block Locked'
                     : '🔒 Vender Block (Bloqueado)'
@@ -3634,6 +4319,8 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
               🔒 {t.exchangeSecurityNotice}
             </div>
           </div>
+            </>
+          )}
         </div>
       </div>
     </div>
