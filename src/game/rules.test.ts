@@ -306,6 +306,11 @@ import {
   FREE_BASE_RANDOM_WARSHIP_COUNT,
   FREE_BASE_RANDOM_DEFENSE_COUNT,
   FREE_BASE_BONUS_BLOCKS,
+  WAR_MODE_WITHDRAW_AUTO_APPROVE_TIMEOUT_MS,
+  getWarModeWithdrawRequestAutoApproveAt,
+  isWarModeWithdrawRequestAutoApproveDue,
+  getWarModeWithdrawRequestRemainingMs,
+  generateUniqueRandomCommanderUsername,
   rollRebuiltBaseKit,
   getDestroyedBaseReconstructionStatus,
   BATTLE_RANKING_SOLO_DESTROY_POINTS,
@@ -10507,5 +10512,67 @@ test('Free Base option grants 2 random ships, 2 defenses, 300 Block, blocks repe
   });
   assert.equal(unlockedSellCheck.allowed, true);
 });
+
+test('War Mode 2-hour automatic withdrawal timeout triggers payment/withdrawal after 2h without response, and unique random commander username avoids collisions', () => {
+  assert.equal(WAR_MODE_WITHDRAW_AUTO_APPROVE_TIMEOUT_MS, 2 * 60 * 60 * 1000);
+
+  const t0 = 1_700_000_000_000;
+  const req = {
+    requesterId: 'p-att',
+    requesterName: 'AtacanteUno',
+    requesterSide: 'attackers' as const,
+    targetApproverId: 'p-def',
+    targetApproverName: 'DefensorUno',
+    costBlocks: 12000,
+    requestedAt: t0,
+    autoApproveAt: t0 + WAR_MODE_WITHDRAW_AUTO_APPROVE_TIMEOUT_MS,
+  };
+
+  assert.equal(getWarModeWithdrawRequestAutoApproveAt(req), t0 + 7_200_000);
+  // Before 2 hours: NOT due yet
+  assert.equal(isWarModeWithdrawRequestAutoApproveDue(req, t0 + 7_199_999), false);
+  assert.equal(getWarModeWithdrawRequestRemainingMs(req, t0 + 3_600_000), 3_600_000);
+  // At exactly 2 hours and after: due for automatic payment and withdrawal
+  assert.equal(isWarModeWithdrawRequestAutoApproveDue(req, t0 + 7_200_000), true);
+  assert.equal(isWarModeWithdrawRequestAutoApproveDue(req, t0 + 7_500_000), true);
+  assert.equal(getWarModeWithdrawRequestRemainingMs(req, t0 + 7_200_000), 0);
+
+  // Legacy request without explicit autoApproveAt still defaults to requestedAt + 2h
+  const legacyReq = {
+    requesterId: 'p-att',
+    requesterName: 'AtacanteUno',
+    requesterSide: 'attackers' as const,
+    targetApproverId: 'p-def',
+    targetApproverName: 'DefensorUno',
+    costBlocks: 12000,
+    requestedAt: t0,
+  };
+  assert.equal(isWarModeWithdrawRequestAutoApproveDue(legacyReq, t0 + 7_199_000), false);
+  assert.equal(isWarModeWithdrawRequestAutoApproveDue(legacyReq, t0 + 7_200_000), true);
+
+  // Unique random commander username generator avoids collisions (case-insensitive)
+  const existing = ['ComandanteOrion1000', 'comandantevega2345', 'ComandanteNova5555'];
+  let callCount = 0;
+  // First 2 draws force 'Orion' (idx 0) and 1000 (suffix 1000) -> collides with 'ComandanteOrion1000'
+  // Next 2 draws pick idx 1 ('Vega') and suffix 1000 + 4500 = 5500 -> unique
+  const riggedValues = [0, 0, 1 / 24, 0.5];
+  const generated = generateUniqueRandomCommanderUsername(existing, () => {
+    const val = riggedValues[callCount] ?? 0.42;
+    callCount++;
+    return val;
+  });
+  assert.notEqual(generated.toLowerCase(), 'comandanteorion1000');
+  assert.equal(generated, 'ComandanteVega5500');
+
+  // Generating 100 random names produces 100 completely distinct names
+  const pool = new Set<string>(existing.map((n) => n.toLowerCase()));
+  for (let i = 0; i < 100; i++) {
+    const nextName = generateUniqueRandomCommanderUsername(pool);
+    assert.ok(nextName.length >= 6);
+    assert.equal(pool.has(nextName.toLowerCase()), false);
+    pool.add(nextName.toLowerCase());
+  }
+});
+
 
 

@@ -464,7 +464,10 @@ import {
   WAR_MODE_TITANUS_ACTIVE_MAX_ZOOM,
   WAR_MODE_DEFAULT_LEADER_WITHDRAW_COST_BLOCKS,
   WAR_MODE_DEFAULT_ALLY_WITHDRAW_COST_BLOCKS,
+  WAR_MODE_WITHDRAW_AUTO_APPROVE_TIMEOUT_MS,
   WarModePendingWithdrawRequest,
+  isWarModeWithdrawRequestAutoApproveDue,
+  generateUniqueRandomCommanderUsername,
   clampPointToPlayerHomeBasePerimeter,
   getEffectiveAtomicPlasmaMaxDomeRadius,
   shouldEnforceWarModeOutsideBattleShipPerimeter,
@@ -3124,6 +3127,149 @@ function concludeWarModeBattleRoom(room: WarModeBattleRoom): void {
   worldDirty = true;
 }
 
+function executeWarModeLeaderWithdrawApproval(
+  room: WarModeBattleRoom,
+  req: WarModePendingWithdrawRequest,
+  opts: {
+    autoApprovedByTimeout: boolean;
+    respondingPlayerId?: string;
+  }
+): {
+  ok: boolean;
+  error?: string;
+  requesterPlayer?: PlayerAccount;
+  paidBlocks?: number;
+  respondingAward?: number;
+  roomConcluded?: boolean;
+} {
+  const requesterPart = room.participants.find((p) => p.playerId === req.requesterId);
+  const requesterPlayer = world.players[req.requesterId];
+  if (!requesterPart || !requesterPlayer) {
+    room.pendingWithdrawRequest = null;
+    return {
+      ok: false,
+      error: 'El comandante solicitante ya no se encuentra en la Sala de Batalla.',
+    };
+  }
+
+  const warCfg = normalizeAdminWarModeConfig(world.warModeConfig);
+  const requiredCostBlocks = Math.max(
+    0,
+    Math.round(req.costBlocks ?? warCfg.leaderWithdrawCostBlocks)
+  );
+  const availableBlocks = Math.max(0, Math.floor(requesterPlayer.blocks || 0));
+
+  if (!opts.autoApprovedByTimeout && availableBlocks < requiredCostBlocks) {
+    room.pendingWithdrawRequest = null;
+    return {
+      ok: false,
+      error: `${requesterPlayer.username} ya no dispone de los ${requiredCostBlocks.toLocaleString()} BLOCK requeridos para retirarse.`,
+    };
+  }
+
+  const effectiveCostBlocks = opts.autoApprovedByTimeout
+    ? Math.min(availableBlocks, requiredCostBlocks)
+    : requiredCostBlocks;
+
+  const opposingParticipants = room.participants.filter(
+    (p) => p.side !== requesterPart.side && !p.withdrawn
+  );
+  const dist = calculateWarModeWithdrawBlockDistribution({
+    totalBlocks: effectiveCostBlocks,
+    isLeaderWithdrawal: true,
+    opposingParticipants,
+  });
+
+  if (effectiveCostBlocks > 0 && dist.totalDistributedBlocks > 0) {
+    requesterPlayer.blocks = Math.max(
+      0,
+      Math.round((requesterPlayer.blocks || 0) - effectiveCostBlocks)
+    );
+    sealPlayerAccountResources(requesterPlayer, DATA_DIR);
+    for (const [oppPlayerId, amountBlocks] of Object.entries(dist.payouts)) {
+      const oppPlayer = world.players[oppPlayerId];
+      if (oppPlayer && amountBlocks > 0) {
+        oppPlayer.blocks = Math.round((oppPlayer.blocks || 0) + amountBlocks);
+        sealPlayerAccountResources(oppPlayer, DATA_DIR);
+        pushGalaxyMessage({
+          recipientId: oppPlayer.id,
+          senderId: requesterPlayer.id,
+          senderName: requesterPlayer.username,
+          subject: opts.autoApprovedByTimeout
+            ? `Retiro Automático (2h sin respuesta): +${amountBlocks.toLocaleString()} BLOCK de ${requesterPlayer.username}`
+            : `Retiro Aceptado: Recibiste +${amountBlocks.toLocaleString()} BLOCK de ${requesterPlayer.username}`,
+          body: opts.autoApprovedByTimeout
+            ? `Pasaron 2 horas sin respuesta a la solicitud de retiro de ${requesterPlayer.username}. Automáticamente pagó ${effectiveCostBlocks.toLocaleString()} BLOCK (repartidos dando mayor cantidad al contrincante principal) y se retiró de la Sala de Batalla. Has recibido +${amountBlocks.toLocaleString()} BLOCK.`
+            : `Se aceptó el retiro de ${requesterPlayer.username} de la Sala de Batalla por ${effectiveCostBlocks.toLocaleString()} BLOCK (repartidos dando mayor cantidad al contrincante principal). Has recibido +${amountBlocks.toLocaleString()} BLOCK.`,
+          category: 'war_suspended',
+          urgent: false,
+          read: false,
+          alertDismissed: true,
+          relatedBaseId: requesterPart.baseId,
+          relatedBaseName: requesterPlayer.username,
+          relatedBaseX: requesterPart.savedHomeX,
+          relatedBaseY: requesterPart.savedHomeY,
+        });
+      }
+    }
+  }
+
+  if (opts.autoApprovedByTimeout) {
+    pushGalaxyMessage({
+      recipientId: requesterPlayer.id,
+      senderId: req.targetApproverId,
+      senderName: req.targetApproverName || 'Sala de Batalla',
+      subject: `Retiro Automático Completado (${effectiveCostBlocks.toLocaleString()} BLOCK)`,
+      body: `${req.targetApproverName || 'Tu contrincante'} no respondió tu solicitud de retiro en 2 horas. Se pagaron automáticamente ${effectiveCostBlocks.toLocaleString()} BLOCK y tu Base Estelar, defensas y naves han regresado a su ubicación original.`,
+      category: 'war_suspended',
+      urgent: false,
+      read: false,
+      alertDismissed: true,
+      relatedBaseId: requesterPart.baseId,
+      relatedBaseName: requesterPlayer.username,
+      relatedBaseX: requesterPart.savedHomeX,
+      relatedBaseY: requesterPart.savedHomeY,
+    });
+  }
+
+  const respondingAward = opts.respondingPlayerId ? dist.payouts[opts.respondingPlayerId] || 0 : 0;
+  room.pendingWithdrawRequest = null;
+
+  restoreBattleParticipantToHomeLocation(requesterPart);
+  for (const other of room.participants) {
+    if (other.side !== requesterPart.side) {
+      clearWarDeclarationsBetweenPlayers(requesterPart.playerId, other.playerId);
+    }
+  }
+  room.participants = room.participants.filter((p) => p.playerId !== requesterPart.playerId);
+
+  const remainingReqSide = room.participants.filter((p) => p.side === requesterPart.side);
+  const remainingOppSide = room.participants.filter((p) => p.side !== requesterPart.side);
+  let roomConcluded = false;
+
+  if (remainingReqSide.length === 0 || remainingOppSide.length === 0) {
+    concludeWarModeBattleRoom(room);
+    roomConcluded = true;
+  } else {
+    if (!remainingReqSide.some((p) => p.isLeader)) {
+      remainingReqSide[0].isLeader = true;
+    }
+    room.arenaBounds = computeWarModeBattleArenaBounds(
+      room.participants,
+      warCfg.arenaNavigationMarginU
+    );
+  }
+
+  worldDirty = true;
+  return {
+    ok: true,
+    requesterPlayer,
+    paidBlocks: effectiveCostBlocks,
+    respondingAward,
+    roomConcluded,
+  };
+}
+
 function isTitanusActiveInZoneOnServer(zoneId: number): boolean {
   const zState = world.titanusByZone?.[zoneId] || (zoneId === 1 ? world.titanusState : null);
   const phaseActive = zState?.phase === 'active';
@@ -3273,6 +3419,19 @@ function reconcileWarModeBattleRooms(): void {
         );
         if (!reqStillInRoom || !appStillInRoom) {
           room.pendingWithdrawRequest = null;
+        } else if (isWarModeWithdrawRequestAutoApproveDue(room.pendingWithdrawRequest, nowMs)) {
+          const autoRes = executeWarModeLeaderWithdrawApproval(
+            room,
+            room.pendingWithdrawRequest,
+            { autoApprovedByTimeout: true }
+          );
+          if (autoRes.ok) {
+            worldDirty = true;
+            saveWorldToDisk(world);
+            if (autoRes.roomConcluded) {
+              continue;
+            }
+          }
         }
       }
 
@@ -12510,12 +12669,18 @@ async function startServer() {
     }
 
     if (!hasValidMetaMask) {
-      if (!cleanName || cleanName.length < 2) {
-        res.status(400).json({ error: 'Ingresa un nombre de comandante válido (mínimo 2 caracteres) o inicia sesión con MetaMask.' });
+      if (cleanName.length > 0 && cleanName.length < 2) {
+        res.status(400).json({
+          error:
+            'El nombre de comandante debe tener mínimo 2 caracteres (o déjalo vacío para crear uno al azar).',
+        });
         return;
       }
-      if (!cleanPass || cleanPass.length < 3) {
-        res.status(400).json({ error: 'Ingresa una clave de seguridad (mínimo 3 caracteres).' });
+      if (cleanPass.length > 0 && cleanPass.length < 3) {
+        res.status(400).json({
+          error:
+            'La clave de seguridad debe tener mínimo 3 caracteres (o déjala vacía para entrar sin clave).',
+        });
         return;
       }
     }
@@ -12563,9 +12728,18 @@ async function startServer() {
 
     if (existing) {
       if (!hasValidMetaMask) {
-        // Acceso mediante Usuario y Clave
-        if (!existing.passwordHash || existing.passwordHash !== passHash) {
-          res.status(401).json({ error: 'Clave incorrecta para este comandante.' });
+        // Acceso mediante Usuario y Clave (o cuenta sin clave si el jugador fue creado sin contraseña)
+        const accountHasPassword = Boolean(existing.passwordHash);
+        if (accountHasPassword) {
+          if (!passHash || existing.passwordHash !== passHash) {
+            res.status(401).json({ error: 'Clave incorrecta para este comandante.' });
+            return;
+          }
+        } else if (cleanPass.length > 0) {
+          res.status(401).json({
+            error:
+              'Esta cuenta fue creada sin clave. Déjala vacía para acceder o configúrala dentro de Ajustes de Cuenta.',
+          });
           return;
         }
       } else {
@@ -12663,25 +12837,31 @@ async function startServer() {
       return;
     }
 
-    // Nombre por defecto si se registra únicamente con MetaMask
-    const defaultMetaMaskUsername = hasValidMetaMask
+    // Nombre por defecto:
+    // - Si entra con MetaMask sin nombre -> formato corto de wallet
+    // - Si entra como jugador nuevo sin nombre (campos vacíos) -> genera un usuario único al azar diferente a todos los demás
+    const existingHumanUsernames = Object.values(world.players)
+      .filter((p) => !p.id.startsWith('faction-'))
+      .map((p) => p.username);
+    const defaultUsername = hasValidMetaMask
       ? `${cleanMetaMask.slice(0, 6)}...${cleanMetaMask.slice(-4)}`
-      : cleanName;
-    const finalUsername = cleanName && cleanName.length >= 2 ? cleanName : defaultMetaMaskUsername;
+      : generateUniqueRandomCommanderUsername(existingHumanUsernames);
+    const finalUsername = cleanName && cleanName.length >= 2 ? cleanName : defaultUsername;
 
     // Si el contenedor se reinició en limpio pero el jugador ya tenía su partida guardada en el navegador, restaurarla íntegra
     if (
       clientBackup &&
       typeof clientBackup === 'object' &&
       clientBackup.playerSnapshot &&
-      (String(clientBackup.playerSnapshot.username || '').toLowerCase() === finalUsername.toLowerCase() ||
+      ((cleanName.length >= 2 &&
+        String(clientBackup.playerSnapshot.username || '').toLowerCase() === finalUsername.toLowerCase()) ||
         (hasValidMetaMask &&
           String(clientBackup.playerSnapshot.metamaskAddress || '').toLowerCase() === cleanMetaMask))
     ) {
       const restoredRes = restorePlayerStateFromClientSnapshot(
         clientBackup,
         String(clientBackup.playerSnapshot.id || `pilot-${Date.now()}`),
-        passHash || hashPassword(cleanMetaMask || finalUsername)
+        passHash || (hasValidMetaMask ? hashPassword(cleanMetaMask) : '')
       );
       if (restoredRes.player) {
         const p = restoredRes.player;
@@ -12689,6 +12869,8 @@ async function startServer() {
         if (passHash) {
           p.passwordHash = passHash;
           p.hasPasswordSet = true;
+        } else if (!hasValidMetaMask && !p.passwordHash) {
+          p.hasPasswordSet = false;
         }
         if (hasValidMetaMask) {
           p.metamaskAddress = cleanMetaMask;
@@ -12713,7 +12895,7 @@ async function startServer() {
       }
     }
 
-    // Crear nuevo jugador con 0 Block (debe adquirir su primera Base Estelar por 300,000 Block)
+    // Crear nuevo jugador con 0 Block (debe adquirir su primera Base Estelar por 300,000 Block o Base Gratis)
     const nowTs = Date.now();
     const identitySeed = hasValidMetaMask ? cleanMetaMask : finalUsername.toLowerCase();
     const deterministicUserHash = crypto
@@ -12721,7 +12903,10 @@ async function startServer() {
       .update(`bless-commander-id:${identitySeed}`)
       .digest('hex')
       .slice(0, 12);
-    const playerId = `pilot-${deterministicUserHash}`;
+    let playerId = `pilot-${deterministicUserHash}`;
+    while (world.players[playerId]) {
+      playerId = `pilot-${crypto.randomBytes(6).toString('hex')}`;
+    }
     const newPlayer: PlayerAccount = {
       id: playerId,
       username: finalUsername,
@@ -17671,6 +17856,7 @@ async function startServer() {
                 }
               }
             } else {
+              const requestedAt = Date.now();
               room.pendingWithdrawRequest = {
                 requesterId: player.id,
                 requesterName: player.username,
@@ -17678,14 +17864,15 @@ async function startServer() {
                 targetApproverId: opposingLeader.playerId,
                 targetApproverName: opposingLeader.username || 'Contrincante',
                 costBlocks: requiredBlocks,
-                requestedAt: Date.now(),
+                requestedAt,
+                autoApproveAt: requestedAt + WAR_MODE_WITHDRAW_AUTO_APPROVE_TIMEOUT_MS,
               };
               saveWorldToDisk(world);
               broadcastStateSnapshot(true);
               res.json({
                 ok: true,
                 pendingApproval: true,
-                message: `Solicitud de retiro enviada a ${opposingLeader.username} (Pago: ${requiredBlocks.toLocaleString()} BLOCK si acepta). La batalla continúa mientras responde.`,
+                message: `Solicitud de retiro enviada a ${opposingLeader.username} (Pago: ${requiredBlocks.toLocaleString()} BLOCK). Si no responde en 2 horas, se pagará automáticamente y te retirarás. La batalla continúa mientras responde.`,
               });
               return;
             }
@@ -17837,91 +18024,19 @@ async function startServer() {
             return;
           }
 
-          const requesterPart = room.participants.find((p) => p.playerId === req.requesterId);
-          const requesterPlayer = world.players[req.requesterId];
-          if (!requesterPart || !requesterPlayer) {
-            room.pendingWithdrawRequest = null;
-            saveWorldToDisk(world);
-            broadcastStateSnapshot(true);
-            res.status(400).json({
-              error: 'El comandante solicitante ya no se encuentra en la Sala de Batalla.',
-            });
-            return;
-          }
-
-          const warCfg = normalizeAdminWarModeConfig(world.warModeConfig);
-          const costBlocks = Math.max(0, Math.round(req.costBlocks ?? warCfg.leaderWithdrawCostBlocks));
-          if ((requesterPlayer.blocks || 0) < costBlocks) {
-            room.pendingWithdrawRequest = null;
-            saveWorldToDisk(world);
-            broadcastStateSnapshot(true);
-            res.status(400).json({
-              error: `${requesterPlayer.username} ya no dispone de los ${costBlocks.toLocaleString()} BLOCK requeridos para retirarse.`,
-            });
-            return;
-          }
-
-          const opposingParticipants = room.participants.filter(
-            (p) => p.side !== requesterPart.side && !p.withdrawn
-          );
-          const dist = calculateWarModeWithdrawBlockDistribution({
-            totalBlocks: costBlocks,
-            isLeaderWithdrawal: true,
-            opposingParticipants,
+          const approvalResult = executeWarModeLeaderWithdrawApproval(room, req, {
+            autoApprovedByTimeout: false,
+            respondingPlayerId: player.id,
           });
-
-          if (costBlocks > 0 && dist.totalDistributedBlocks > 0) {
-            requesterPlayer.blocks = Math.max(0, Math.round((requesterPlayer.blocks || 0) - costBlocks));
-            sealPlayerAccountResources(requesterPlayer, DATA_DIR);
-            for (const [oppPlayerId, amountBlocks] of Object.entries(dist.payouts)) {
-              const oppPlayer = world.players[oppPlayerId];
-              if (oppPlayer && amountBlocks > 0) {
-                oppPlayer.blocks = Math.round((oppPlayer.blocks || 0) + amountBlocks);
-                sealPlayerAccountResources(oppPlayer, DATA_DIR);
-                pushGalaxyMessage({
-                  recipientId: oppPlayer.id,
-                  senderId: requesterPlayer.id,
-                  senderName: requesterPlayer.username,
-                  subject: `Retiro Aceptado: Recibiste +${amountBlocks.toLocaleString()} BLOCK de ${requesterPlayer.username}`,
-                  body: `Se aceptó el retiro de ${requesterPlayer.username} de la Sala de Batalla por ${costBlocks.toLocaleString()} BLOCK (repartidos dando mayor cantidad al contrincante principal). Has recibido +${amountBlocks.toLocaleString()} BLOCK.`,
-                  category: 'war_suspended',
-                  urgent: false,
-                  read: false,
-                  alertDismissed: true,
-                  relatedBaseId: requesterPart.baseId,
-                  relatedBaseName: requesterPlayer.username,
-                  relatedBaseX: requesterPart.savedHomeX,
-                  relatedBaseY: requesterPart.savedHomeY,
-                });
-              }
-            }
-          }
-
-          const myAward = dist.payouts[player.id] || 0;
-          room.pendingWithdrawRequest = null;
-
-          // Retirar al solicitante y si era una batalla entre los primeros o ya no quedan en su lado, concluir la sala
-          restoreBattleParticipantToHomeLocation(requesterPart);
-          for (const other of room.participants) {
-            if (other.side !== requesterPart.side) {
-              clearWarDeclarationsBetweenPlayers(requesterPart.playerId, other.playerId);
-            }
-          }
-          room.participants = room.participants.filter((p) => p.playerId !== requesterPart.playerId);
-
-          const remainingReqSide = room.participants.filter((p) => p.side === requesterPart.side);
-          const remainingOppSide = room.participants.filter((p) => p.side !== requesterPart.side);
-
-          if (remainingReqSide.length === 0 || remainingOppSide.length === 0) {
-            concludeWarModeBattleRoom(room);
-          } else {
-            if (!remainingReqSide.some((p) => p.isLeader)) {
-              remainingReqSide[0].isLeader = true;
-            }
-            room.arenaBounds = computeWarModeBattleArenaBounds(
-              room.participants,
-              warCfg.arenaNavigationMarginU
-            );
+          if (!approvalResult.ok || !approvalResult.requesterPlayer) {
+            saveWorldToDisk(world);
+            broadcastStateSnapshot(true);
+            res.status(400).json({
+              error:
+                approvalResult.error ||
+                'No se pudo completar la aprobación del retiro en la Sala de Batalla.',
+            });
+            return;
           }
 
           saveWorldToDisk(world);
@@ -17929,7 +18044,7 @@ async function startServer() {
           res.json({
             ok: true,
             accepted: true,
-            message: `Aceptaste el retiro de ${requesterPlayer.username}. Recibiste +${myAward.toLocaleString()} BLOCK y los combatientes se han retirado de la batalla.`,
+            message: `Aceptaste el retiro de ${approvalResult.requesterPlayer.username}. Recibiste +${(approvalResult.respondingAward || 0).toLocaleString()} BLOCK y los combatientes se han retirado de la batalla.`,
           });
           return;
         }

@@ -124,6 +124,7 @@ import {
   clampPointToPlayerHomeBasePerimeter,
   getEffectiveAtomicPlasmaMaxDomeRadius,
   shouldEnforceWarModeOutsideBattleShipPerimeter,
+  getWarModeWithdrawRequestRemainingMs,
   normalizeAdminUnitStatsConfig,
   setGlobalAdminUnitStatsConfig,
 } from './game/rules';
@@ -172,8 +173,8 @@ export default function App() {
   const worldRef = useRef<GalaxyWorldState | null>(world);
 
   const [currentPlayerId, setCurrentPlayerId] = useState<string | null>(null);
-  const [usernameInput, setUsernameInput] = useState('ComandanteOrion');
-  const [passwordInput, setPasswordInput] = useState('4829');
+  const [usernameInput, setUsernameInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [isMetaMaskLoggingIn, setIsMetaMaskLoggingIn] = useState<boolean>(false);
   const [metamaskLoginAddress, setMetamaskLoginAddress] = useState<string | null>(null);
@@ -1807,7 +1808,8 @@ export default function App() {
               const parsed = JSON.parse(candidateRaw);
               if (
                 parsed?.playerSnapshot &&
-                (String(parsed.playerSnapshot.username || '').trim().toLowerCase() === normalizedUser ||
+                ((Boolean(normalizedUser) &&
+                  String(parsed.playerSnapshot.username || '').trim().toLowerCase() === normalizedUser) ||
                   (cleanMetaMask &&
                     String(parsed.playerSnapshot.metamaskAddress || '').trim().toLowerCase() === cleanMetaMask))
               ) {
@@ -1849,6 +1851,9 @@ export default function App() {
         }
         const player = data.player as PlayerAccount;
         setCurrentPlayerId(player.id);
+        if (player.username) {
+          setUsernameInput(player.username);
+        }
         if (player.metamaskAddress) {
           setMetamaskLoginAddress(player.metamaskAddress);
         }
@@ -2047,9 +2052,9 @@ export default function App() {
       const saved = localStorage.getItem(SESSION_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed?.username && parsed?.password) {
+        if (typeof parsed?.username === 'string' && parsed.username.trim().length >= 2) {
           setUsernameInput(parsed.username);
-          setPasswordInput(parsed.password);
+          setPasswordInput(typeof parsed.password === 'string' ? parsed.password : '');
         }
       }
     } catch {
@@ -4150,14 +4155,17 @@ export default function App() {
     typeof window !== 'undefined' &&
     /^\/admin\/?$/i.test(window.location.pathname || '');
 
-  // Reloj en vivo de 250ms mientras el Conteo Regresivo de Acceso al Juego o el Conteo de 10s de Salida Automática de Batalla está activo
+  // Reloj en vivo mientras el Conteo Regresivo de Acceso, Salida de Batalla o Retiro Automático (2h) está activo
   useEffect(() => {
     const hasAccessCountdown = Boolean(
       world.accessCountdown?.enabled && world.accessCountdown?.endsAt
     );
     const hasBattleConclusionCountdown = Boolean(myActiveBattleRoom?.conclusionState);
-    if (!hasAccessCountdown && !hasBattleConclusionCountdown) return;
+    const hasPendingWithdrawCountdown = Boolean(myActiveBattleRoom?.pendingWithdrawRequest);
+    if (!hasAccessCountdown && !hasBattleConclusionCountdown && !hasPendingWithdrawCountdown) return;
     setCountdownTickNowMs(Date.now());
+    const tickIntervalMs =
+      hasAccessCountdown || hasBattleConclusionCountdown ? 250 : 1000;
     const timer = window.setInterval(() => {
       const now = Date.now();
       setCountdownTickNowMs(now);
@@ -4186,12 +4194,13 @@ export default function App() {
             : prev.accessCountdown,
         }));
       }
-    }, 250);
+    }, tickIntervalMs);
     return () => window.clearInterval(timer);
   }, [
     world.accessCountdown?.enabled,
     world.accessCountdown?.endsAt,
     myActiveBattleRoom?.conclusionState?.concludesAt,
+    myActiveBattleRoom?.pendingWithdrawRequest?.requestedAt,
   ]);
 
   // Reloj de verificación de Mensajes Informativos del Administrador programados por fecha y hora:
@@ -4561,10 +4570,9 @@ export default function App() {
                   <input
                     id="commander-username"
                     type="text"
-                    required
                     value={usernameInput}
                     onChange={(e) => setUsernameInput(e.target.value)}
-                    placeholder="Ej. ComandanteOrion"
+                    placeholder={lang === 'en' ? 'Optional (auto-generated if empty)' : 'Opcional (se crea al azar si queda vacío)'}
                     className="w-full px-3.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-sky-400"
                   />
                 </div>
@@ -4579,10 +4587,9 @@ export default function App() {
                   <input
                     id="commander-password"
                     type="password"
-                    required
                     value={passwordInput}
                     onChange={(e) => setPasswordInput(e.target.value)}
-                    placeholder={t.securityKeyPlaceholder}
+                    placeholder={lang === 'en' ? 'Optional (no key if empty)' : 'Opcional (sin clave si queda vacío)'}
                     className="w-full px-3.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-white focus:outline-none focus:border-sky-400"
                   />
                 </div>
@@ -6228,6 +6235,18 @@ export default function App() {
                 const amRequester = currentPlayerId === req.requesterId;
                 if (!amApprover && !amRequester) return null;
 
+                const autoWithdrawRemainingMs = getWarModeWithdrawRequestRemainingMs(
+                  req,
+                  countdownTickNowMs || Date.now()
+                );
+                const autoWithdrawTotalSec = Math.ceil(autoWithdrawRemainingMs / 1000);
+                const autoWithdrawHours = Math.floor(autoWithdrawTotalSec / 3600);
+                const autoWithdrawMins = Math.floor((autoWithdrawTotalSec % 3600) / 60);
+                const autoWithdrawSecs = autoWithdrawTotalSec % 60;
+                const autoWithdrawTimerText = `${String(autoWithdrawHours).padStart(2, '0')}:${String(
+                  autoWithdrawMins
+                ).padStart(2, '0')}:${String(autoWithdrawSecs).padStart(2, '0')}`;
+
                 return (
                   <div
                     data-testid="war-mode-withdraw-request-box"
@@ -6251,18 +6270,30 @@ export default function App() {
                       </span>
                     </div>
 
+                    <div className="mt-1.5 flex items-center justify-between px-2 py-1 rounded bg-amber-950/60 border border-amber-500/35 text-[10px]">
+                      <span className="text-amber-200 font-semibold">
+                        {lang === 'en' ? 'Auto-withdraw (2h):' : 'Retiro automático (2h):'}
+                      </span>
+                      <span
+                        data-testid="war-mode-withdraw-auto-timer"
+                        className="font-mono-num font-black text-amber-300"
+                      >
+                        {autoWithdrawTimerText}
+                      </span>
+                    </div>
+
                     {amApprover ? (
                       <div className="mt-2 space-y-2">
                         <p className="text-slate-100 leading-snug">
                           {lang === 'en' ? (
                             <>
                               <strong className="text-amber-300">{req.requesterName}</strong> wants to withdraw from the battle paying{' '}
-                              <strong className="text-emerald-300">{req.costBlocks.toLocaleString()} BLOCK</strong> to your side (higher share to you). Battle continues while you decide.
+                              <strong className="text-emerald-300">{req.costBlocks.toLocaleString()} BLOCK</strong> to your side (higher share to you). If unanswered in 2h, payment and withdrawal occur automatically.
                             </>
                           ) : (
                             <>
                               <strong className="text-amber-300">{req.requesterName}</strong> solicita retirarse de la batalla pagando{' '}
-                              <strong className="text-emerald-300">{req.costBlocks.toLocaleString()} BLOCK</strong> a tu bando (mayor parte para ti). La batalla no se detiene.
+                              <strong className="text-emerald-300">{req.costBlocks.toLocaleString()} BLOCK</strong> a tu bando (mayor parte para ti). Si no respondes en 2h, pagará y se retirará automáticamente.
                             </>
                           )}
                         </p>
@@ -6299,8 +6330,8 @@ export default function App() {
                       <div className="mt-2 space-y-2">
                         <p className="text-slate-200 leading-snug">
                           {lang === 'en'
-                            ? `Waiting for ${req.targetApproverName} to approve your withdrawal (${req.costBlocks.toLocaleString()} BLOCK). The battle continues.`
-                            : `Esperando el visto bueno de ${req.targetApproverName} para retirarte (${req.costBlocks.toLocaleString()} BLOCK). La batalla continúa.`}
+                            ? `Waiting for ${req.targetApproverName} to approve your withdrawal (${req.costBlocks.toLocaleString()} BLOCK). If unanswered in 2h, you pay and withdraw automatically.`
+                            : `Esperando el visto bueno de ${req.targetApproverName} para retirarte (${req.costBlocks.toLocaleString()} BLOCK). Si no responde en 2h, pagarás y te retirarás automáticamente.`}
                         </p>
                         <button
                           type="button"

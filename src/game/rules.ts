@@ -17953,6 +17953,8 @@ export interface WarModeBattleArenaBounds {
   centerY: number;
 }
 
+export const WAR_MODE_WITHDRAW_AUTO_APPROVE_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+
 export interface WarModePendingWithdrawRequest {
   requesterId: string;
   requesterName: string;
@@ -17961,6 +17963,97 @@ export interface WarModePendingWithdrawRequest {
   targetApproverName: string;
   costBlocks: number;
   requestedAt: number;
+  autoApproveAt?: number;
+}
+
+export function getWarModeWithdrawRequestAutoApproveAt(
+  req: Pick<WarModePendingWithdrawRequest, 'requestedAt' | 'autoApproveAt'>
+): number {
+  if (typeof req.autoApproveAt === 'number' && Number.isFinite(req.autoApproveAt) && req.autoApproveAt > 0) {
+    return req.autoApproveAt;
+  }
+  return req.requestedAt + WAR_MODE_WITHDRAW_AUTO_APPROVE_TIMEOUT_MS;
+}
+
+export function isWarModeWithdrawRequestAutoApproveDue(
+  req: WarModePendingWithdrawRequest | null | undefined,
+  nowMs: number = Date.now()
+): boolean {
+  if (!req) return false;
+  return nowMs >= getWarModeWithdrawRequestAutoApproveAt(req);
+}
+
+export function getWarModeWithdrawRequestRemainingMs(
+  req: WarModePendingWithdrawRequest | null | undefined,
+  nowMs: number = Date.now()
+): number {
+  if (!req) return 0;
+  return Math.max(0, getWarModeWithdrawRequestAutoApproveAt(req) - nowMs);
+}
+
+const RANDOM_COMMANDER_CALLSIGNS = [
+  'Orion',
+  'Vega',
+  'Sirius',
+  'Nova',
+  'Draco',
+  'Altair',
+  'Kronos',
+  'Lyra',
+  'Rigel',
+  'Antares',
+  'Polaris',
+  'Helios',
+  'Cygnus',
+  'Aries',
+  'Cetus',
+  'Nebula',
+  'Phoenix',
+  'Atlas',
+  'Zeta',
+  'Astra',
+  'Cobra',
+  'Titan',
+  'Hyperion',
+  'Zenith',
+] as const;
+
+/**
+ * Genera un nombre de comandante único al azar que no colisione (sin distinguir mayúsculas)
+ * con ningún jugador existente.
+ */
+export function generateUniqueRandomCommanderUsername(
+  existingUsernames: Iterable<string>,
+  rng: () => number = Math.random
+): string {
+  const usedLower = new Set<string>();
+  for (const name of existingUsernames) {
+    const clean = String(name || '').trim().toLowerCase();
+    if (clean) usedLower.add(clean);
+  }
+
+  for (let attempt = 0; attempt < 250; attempt++) {
+    const rawIdx = Math.floor(Math.max(0, Math.min(0.999999, rng())) * RANDOM_COMMANDER_CALLSIGNS.length);
+    const callsign = RANDOM_COMMANDER_CALLSIGNS[rawIdx] || 'Vega';
+    const numSpan = attempt < 80 ? 9000 : 900000;
+    const numBase = attempt < 80 ? 1000 : 100000;
+    const suffix = numBase + Math.floor(Math.max(0, Math.min(0.999999, rng())) * numSpan);
+    const candidate = `Comandante${callsign}${suffix}`;
+    if (!usedLower.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+  }
+
+  let fallbackCounter = 1;
+  while (true) {
+    const tsPart = Date.now().toString(36).slice(-4).toUpperCase();
+    const randPart = Math.floor(1000 + Math.max(0, Math.min(0.999999, rng())) * 9000);
+    const candidate = `Comandante${tsPart}${randPart}${fallbackCounter}`;
+    if (!usedLower.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+    fallbackCounter++;
+  }
 }
 
 export const WAR_MODE_VICTORY_COUNTDOWN_DURATION_MS = 10_000;
