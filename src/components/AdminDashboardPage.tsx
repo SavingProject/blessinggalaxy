@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   KeyRound,
   Lock,
@@ -30,6 +30,9 @@ import {
   Clock,
   RotateCcw,
   Sliders,
+  Upload,
+  FolderUp,
+  FileUp,
 } from 'lucide-react';
 import {
   ADMIN_BROADCAST_DEFAULT_TITLE,
@@ -975,6 +978,352 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       );
     } finally {
       setBackupDownloadBusy(false);
+    }
+  };
+
+  // Estado para enviar o copiar uno o varios archivos y carpetas al juego (sustituyendo existentes)
+  const [uploadQueue, setUploadQueue] = useState<
+    Array<{
+      id: string;
+      file: File;
+      relativePath: string;
+      sizeBytes: number;
+      fromFolder: boolean;
+    }>
+  >([]);
+  const [uploadTargetBaseDir, setUploadTargetBaseDir] = useState<string>('');
+  const [uploadStripTopFolder, setUploadStripTopFolder] = useState<boolean>(false);
+  const [uploadBusy, setUploadBusy] = useState<boolean>(false);
+  const [uploadProgressText, setUploadProgressText] = useState<string | null>(null);
+  const [uploadStatusMsg, setUploadStatusMsg] = useState<string | null>(null);
+  const [uploadErrorMsg, setUploadErrorMsg] = useState<string | null>(null);
+  const [uploadSummary, setUploadSummary] = useState<{
+    overwrittenPaths: string[];
+    createdPaths: string[];
+    skipped: Array<{ relativePath: string; reason: string }>;
+  } | null>(null);
+  const [uploadDragActive, setUploadDragActive] = useState<boolean>(false);
+
+  const uploadFilesInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadFolderInputRef = useRef<HTMLInputElement | null>(null);
+
+  const normalizeQueuedRelativePath = (rawRel: string): string =>
+    rawRel.replace(/\\/g, '/').replace(/^\/+/, '').trim();
+
+  const computeEffectiveUploadRelPath = useCallback(
+    (itemRelativePath: string, fromFolder: boolean): string => {
+      let cleanRel = normalizeQueuedRelativePath(itemRelativePath);
+      if (fromFolder && uploadStripTopFolder && cleanRel.includes('/')) {
+        cleanRel = cleanRel.slice(cleanRel.indexOf('/') + 1);
+      }
+      const cleanBase = normalizeQueuedRelativePath(uploadTargetBaseDir).replace(/\/+$/, '');
+      if (!cleanBase) return cleanRel;
+      return `${cleanBase}/${cleanRel}`;
+    },
+    [uploadTargetBaseDir, uploadStripTopFolder]
+  );
+
+  const addItemsToUploadQueue = useCallback(
+    (incoming: Array<{ file: File; relativePath: string; fromFolder: boolean }>) => {
+      if (incoming.length === 0) return;
+      setUploadErrorMsg(null);
+      setUploadStatusMsg(null);
+      setUploadSummary(null);
+
+      setUploadQueue((prev) => {
+        const byPath = new Map<
+          string,
+          { id: string; file: File; relativePath: string; sizeBytes: number; fromFolder: boolean }
+        >();
+        for (const existing of prev) {
+          byPath.set(existing.relativePath, existing);
+        }
+        for (const item of incoming) {
+          const cleanRel = normalizeQueuedRelativePath(item.relativePath || item.file.name);
+          if (!cleanRel) continue;
+          byPath.set(cleanRel, {
+            id: `${cleanRel}::${item.file.size}::${item.file.lastModified}`,
+            file: item.file,
+            relativePath: cleanRel,
+            sizeBytes: item.file.size,
+            fromFolder: item.fromFolder,
+          });
+        }
+        return Array.from(byPath.values());
+      });
+    },
+    []
+  );
+
+  const handleUploadFilesPicked = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    const items: Array<{ file: File; relativePath: string; fromFolder: boolean }> = [];
+    for (let i = 0; i < fileList.length; i++) {
+      const f = fileList[i];
+      if (!f) continue;
+      items.push({
+        file: f,
+        relativePath: f.name,
+        fromFolder: false,
+      });
+    }
+    addItemsToUploadQueue(items);
+    e.target.value = '';
+  };
+
+  const handleUploadFolderPicked = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    const items: Array<{ file: File; relativePath: string; fromFolder: boolean }> = [];
+    for (let i = 0; i < fileList.length; i++) {
+      const f = fileList[i] as File & { webkitRelativePath?: string };
+      if (!f) continue;
+      const rel =
+        typeof f.webkitRelativePath === 'string' && f.webkitRelativePath.trim()
+          ? f.webkitRelativePath.trim()
+          : f.name;
+      items.push({
+        file: f,
+        relativePath: rel,
+        fromFolder: rel.includes('/'),
+      });
+    }
+    addItemsToUploadQueue(items);
+    e.target.value = '';
+  };
+
+  const readDroppedWebkitEntry = async (
+    entry: any,
+    parentPath = ''
+  ): Promise<Array<{ file: File; relativePath: string; fromFolder: boolean }>> => {
+    if (!entry) return [];
+    if (entry.isFile) {
+      return new Promise((resolve) => {
+        entry.file(
+          (f: File) => {
+            const rel = parentPath ? `${parentPath}/${f.name}` : f.name;
+            resolve([{ file: f, relativePath: rel, fromFolder: parentPath.length > 0 }]);
+          },
+          () => resolve([])
+        );
+      });
+    }
+    if (entry.isDirectory) {
+      const dirReader = entry.createReader();
+      const dirPath = parentPath ? `${parentPath}/${entry.name}` : entry.name;
+      const collected: Array<{ file: File; relativePath: string; fromFolder: boolean }> = [];
+      const readAllEntries = async (): Promise<any[]> => {
+        const batch: any[] = await new Promise((resolve) => {
+          dirReader.readEntries(
+            (entries: any[]) => resolve(entries || []),
+            () => resolve([])
+          );
+        });
+        if (batch.length === 0) return [];
+        const more = await readAllEntries();
+        return [...batch, ...more];
+      };
+      const children = await readAllEntries();
+      for (const child of children) {
+        const subItems = await readDroppedWebkitEntry(child, dirPath);
+        collected.push(...subItems);
+      }
+      return collected;
+    }
+    return [];
+  };
+
+  const handleUploadDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setUploadDragActive(false);
+
+    const dt = e.dataTransfer;
+    if (!dt) return;
+
+    const collected: Array<{ file: File; relativePath: string; fromFolder: boolean }> = [];
+    const dtItems = dt.items;
+    if (dtItems && dtItems.length > 0) {
+      const entries: any[] = [];
+      for (let i = 0; i < dtItems.length; i++) {
+        const it = dtItems[i] as DataTransferItem & { webkitGetAsEntry?: () => any };
+        if (typeof it.webkitGetAsEntry === 'function') {
+          const entry = it.webkitGetAsEntry();
+          if (entry) entries.push(entry);
+        }
+      }
+      if (entries.length > 0) {
+        for (const entry of entries) {
+          const extracted = await readDroppedWebkitEntry(entry, '');
+          collected.push(...extracted);
+        }
+        addItemsToUploadQueue(collected);
+        return;
+      }
+    }
+
+    if (dt.files && dt.files.length > 0) {
+      for (let i = 0; i < dt.files.length; i++) {
+        const f = dt.files[i];
+        if (!f) continue;
+        collected.push({ file: f, relativePath: f.name, fromFolder: false });
+      }
+      addItemsToUploadQueue(collected);
+    }
+  };
+
+  const handleUploadPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const pastedFiles = e.clipboardData?.files;
+    if (!pastedFiles || pastedFiles.length === 0) return;
+    e.preventDefault();
+    const collected: Array<{ file: File; relativePath: string; fromFolder: boolean }> = [];
+    for (let i = 0; i < pastedFiles.length; i++) {
+      const f = pastedFiles[i];
+      if (!f) continue;
+      collected.push({ file: f, relativePath: f.name, fromFolder: false });
+    }
+    addItemsToUploadQueue(collected);
+  };
+
+  const handleRemoveQueuedUploadItem = (id: string) => {
+    setUploadQueue((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleEditQueuedUploadPath = (id: string, nextPath: string) => {
+    setUploadQueue((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? { ...item, relativePath: nextPath, fromFolder: nextPath.includes('/') }
+          : item
+      )
+    );
+  };
+
+  const readFileBufferToBase64 = async (file: File): Promise<string> => {
+    const ab = await file.arrayBuffer();
+    const bytes = new Uint8Array(ab);
+    const chunkSize = 0x8000;
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      const sub = bytes.subarray(i, i + chunkSize);
+      binary += String.fromCharCode(...sub);
+    }
+    return window.btoa(binary);
+  };
+
+  const handleExecuteProjectFileUpload = async () => {
+    if (!sessionToken) {
+      setUploadErrorMsg('Sesión de administrador no válida.');
+      return;
+    }
+    if (uploadQueue.length === 0) {
+      setUploadErrorMsg('Agrega al menos un archivo o carpeta antes de enviar.');
+      return;
+    }
+
+    setUploadBusy(true);
+    setUploadErrorMsg(null);
+    setUploadStatusMsg(null);
+    setUploadSummary(null);
+
+    try {
+      // Dividir en lotes seguros (máx 45 archivos o 6 MB sin codificar por solicitud)
+      const MAX_BATCH_RAW_BYTES = 6 * 1024 * 1024;
+      const MAX_BATCH_COUNT = 45;
+      const batches: Array<typeof uploadQueue> = [];
+      let currentBatch: typeof uploadQueue = [];
+      let currentBatchBytes = 0;
+
+      for (const item of uploadQueue) {
+        if (
+          currentBatch.length > 0 &&
+          (currentBatch.length >= MAX_BATCH_COUNT ||
+            currentBatchBytes + item.sizeBytes > MAX_BATCH_RAW_BYTES)
+        ) {
+          batches.push(currentBatch);
+          currentBatch = [];
+          currentBatchBytes = 0;
+        }
+        currentBatch.push(item);
+        currentBatchBytes += item.sizeBytes;
+      }
+      if (currentBatch.length > 0) {
+        batches.push(currentBatch);
+      }
+
+      const allOverwritten: string[] = [];
+      const allCreated: string[] = [];
+      const allSkipped: Array<{ relativePath: string; reason: string }> = [];
+
+      for (let bIdx = 0; bIdx < batches.length; bIdx++) {
+        const batch = batches[bIdx];
+        setUploadProgressText(
+          `Enviando lote ${bIdx + 1} de ${batches.length} (${batch.length} archivo(s))...`
+        );
+
+        const encodedFiles: Array<{ relativePath: string; contentBase64: string }> = [];
+        for (const item of batch) {
+          let effectiveRel = normalizeQueuedRelativePath(item.relativePath);
+          if (item.fromFolder && uploadStripTopFolder && effectiveRel.includes('/')) {
+            effectiveRel = effectiveRel.slice(effectiveRel.indexOf('/') + 1);
+          }
+          const contentBase64 = await readFileBufferToBase64(item.file);
+          encodedFiles.push({
+            relativePath: effectiveRel,
+            contentBase64,
+          });
+        }
+
+        const res = await fetch('/api/admin/files/upload', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${sessionToken}`,
+          },
+          body: JSON.stringify({
+            targetBaseDir: uploadTargetBaseDir.trim(),
+            files: encodedFiles,
+          }),
+        });
+
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          throw new Error(
+            data.error || `Error al enviar el lote ${bIdx + 1} de archivos al juego.`
+          );
+        }
+
+        if (Array.isArray(data.overwrittenPaths)) {
+          allOverwritten.push(...data.overwrittenPaths);
+        }
+        if (Array.isArray(data.createdPaths)) {
+          allCreated.push(...data.createdPaths);
+        }
+        if (Array.isArray(data.skipped)) {
+          allSkipped.push(...data.skipped);
+        }
+      }
+
+      setUploadSummary({
+        overwrittenPaths: allOverwritten,
+        createdPaths: allCreated,
+        skipped: allSkipped,
+      });
+      setUploadStatusMsg(
+        `Copiado al juego correctamente: ${allOverwritten.length} archivo(s) sustituido(s), ${allCreated.length} archivo(s) nuevo(s)${
+          allSkipped.length > 0 ? `, ${allSkipped.length} omitido(s)` : ''
+        }.`
+      );
+      setUploadQueue([]);
+      void fetchBackupTree();
+    } catch (err) {
+      setUploadErrorMsg(
+        (err as Error)?.message || 'Error al enviar los archivos y carpetas al juego.'
+      );
+    } finally {
+      setUploadProgressText(null);
+      setUploadBusy(false);
     }
   };
 
@@ -10478,6 +10827,382 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               })()
             )}
           </div>
+        </div>
+
+        {/* Sección Enviar / Copiar Archivos y Carpetas al Juego (Uno o Varios, Sustituyendo Existentes) */}
+        <div
+          data-testid="admin-upload-files-section"
+          className="rounded-2xl border border-amber-500/35 bg-slate-900/90 p-5 md:p-6 shadow-xl space-y-4"
+        >
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <Upload className="w-5 h-5 text-amber-400" />
+                <h2 className="text-base md:text-lg font-black text-white">
+                  Enviar o Copiar Archivos y Carpetas al Juego (Actualizar y Sustituir)
+                </h2>
+              </div>
+              <p className="text-xs text-slate-300 mt-1">
+                Sube <strong className="text-amber-300">uno o varios archivos</strong> o{' '}
+                <strong className="text-amber-300">carpetas completas</strong> desde tu PC (también puedes arrastrar y soltar o pegar con Ctrl+V). Si el archivo ya existe en el juego,{' '}
+                <strong className="text-amber-300">se sustituirá automáticamente</strong> por la versión nueva.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <input
+                ref={uploadFilesInputRef}
+                type="file"
+                multiple
+                data-testid="admin-upload-files-input"
+                onChange={handleUploadFilesPicked}
+                className="hidden"
+              />
+              <input
+                ref={(el) => {
+                  uploadFolderInputRef.current = el;
+                  if (el) {
+                    el.setAttribute('webkitdirectory', '');
+                    el.setAttribute('directory', '');
+                  }
+                }}
+                type="file"
+                multiple
+                data-testid="admin-upload-folder-input"
+                onChange={handleUploadFolderPicked}
+                className="hidden"
+              />
+              <button
+                type="button"
+                data-testid="admin-upload-pick-files-btn"
+                disabled={uploadBusy}
+                onClick={() => uploadFilesInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-950/60 hover:bg-amber-900/70 disabled:opacity-50 px-3 py-1.5 text-xs font-extrabold text-amber-200 cursor-pointer"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                Elegir Archivo(s)
+              </button>
+              <button
+                type="button"
+                data-testid="admin-upload-pick-folder-btn"
+                disabled={uploadBusy}
+                onClick={() => uploadFolderInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/50 bg-sky-950/60 hover:bg-sky-900/70 disabled:opacity-50 px-3 py-1.5 text-xs font-extrabold text-sky-200 cursor-pointer"
+              >
+                <FolderUp className="w-3.5 h-3.5" />
+                Elegir Carpeta
+              </button>
+              {uploadQueue.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="admin-upload-clear-queue-btn"
+                  disabled={uploadBusy}
+                  onClick={() => {
+                    setUploadQueue([]);
+                    setUploadErrorMsg(null);
+                    setUploadStatusMsg(null);
+                    setUploadSummary(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 px-3 py-1.5 text-xs font-bold text-slate-200 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Limpiar Cola
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Destino dentro del juego y opciones */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 rounded-xl border border-slate-800 bg-slate-950/75 p-3.5 items-center">
+            <div className="lg:col-span-5 flex flex-col gap-1">
+              <label className="text-xs font-bold text-slate-300">
+                Carpeta Destino en el Juego (vacío = Raíz del Proyecto):
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  data-testid="admin-upload-target-dir-input"
+                  value={uploadTargetBaseDir}
+                  onChange={(e) => setUploadTargetBaseDir(e.target.value)}
+                  placeholder="Ej: src/components, public, o vacío para raíz"
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white font-mono focus:border-amber-400 focus:outline-none w-full"
+                />
+                {uploadTargetBaseDir && (
+                  <button
+                    type="button"
+                    onClick={() => setUploadTargetBaseDir('')}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200 shrink-0 cursor-pointer"
+                    title="Usar raíz del juego"
+                  >
+                    Raíz
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="lg:col-span-4 flex flex-col gap-1">
+              <label className="text-xs font-bold text-slate-300">
+                Acceso Rápido a Carpetas Existentes:
+              </label>
+              <select
+                data-testid="admin-upload-quick-folder-select"
+                value={uploadTargetBaseDir}
+                onChange={(e) => setUploadTargetBaseDir(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white font-mono focus:border-amber-400 focus:outline-none w-full cursor-pointer"
+              >
+                <option value="">/ (Raíz del Juego)</option>
+                {Array.from(
+                  new Set(
+                    backupTreeEntries
+                      .filter((entry) => entry.isDirectory)
+                      .map((entry) => entry.relativePath)
+                  )
+                )
+                  .sort((a, b) => a.localeCompare(b))
+                  .map((dirPath) => (
+                    <option key={dirPath} value={dirPath}>
+                      📁 {dirPath}
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <div className="lg:col-span-3 flex flex-col gap-2">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  data-testid="admin-upload-strip-root-checkbox"
+                  checked={uploadStripTopFolder}
+                  onChange={(e) => setUploadStripTopFolder(e.target.checked)}
+                  className="rounded border-slate-600 text-amber-500 focus:ring-amber-500 cursor-pointer"
+                />
+                <span>Copiar solo el contenido de la carpeta (sin su carpeta raíz)</span>
+              </label>
+            </div>
+          </div>
+
+          {/* Zona interactiva Drag & Drop + Pegar Ctrl+V */}
+          <div
+            data-testid="admin-upload-dropzone"
+            tabIndex={0}
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (!uploadDragActive) setUploadDragActive(true);
+            }}
+            onDragLeave={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setUploadDragActive(false);
+            }}
+            onDrop={(e) => void handleUploadDrop(e)}
+            onPaste={handleUploadPaste}
+            className={`rounded-xl border-2 border-dashed p-5 text-center transition-colors outline-none ${
+              uploadDragActive
+                ? 'border-amber-400 bg-amber-950/35 text-amber-100'
+                : 'border-slate-700 hover:border-amber-500/60 bg-slate-950/60 text-slate-300'
+            }`}
+          >
+            <div className="flex flex-col items-center gap-1.5">
+              <Upload className="w-7 h-7 text-amber-400" />
+              <p className="text-xs md:text-sm font-extrabold text-white">
+                Arrastra y suelta aquí uno o varios archivos o carpetas completas (o haz clic aquí y pega con Ctrl+V)
+              </p>
+              <p className="text-[11px] text-slate-400">
+                Se conservarán automáticamente las subcarpetas y se sustituirá cualquier archivo existente que coincida en ruta.
+              </p>
+            </div>
+          </div>
+
+          {/* Mensajes de progreso, error y éxito */}
+          {uploadProgressText && (
+            <div className="rounded-xl border border-sky-500/40 bg-sky-950/40 p-3 text-xs text-sky-200 flex items-center gap-2">
+              <RefreshCw className="w-4 h-4 shrink-0 text-sky-400 animate-spin" />
+              <span>{uploadProgressText}</span>
+            </div>
+          )}
+
+          {uploadErrorMsg && (
+            <div
+              data-testid="admin-upload-error-msg"
+              className="rounded-xl border border-rose-500/40 bg-rose-950/40 p-3 text-xs text-rose-200 flex items-center gap-2"
+            >
+              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+              <span>{uploadErrorMsg}</span>
+            </div>
+          )}
+
+          {uploadStatusMsg && (
+            <div
+              data-testid="admin-upload-status-msg"
+              className="rounded-xl border border-emerald-500/40 bg-emerald-950/40 p-3 text-xs text-emerald-200 space-y-2"
+            >
+              <div className="flex items-center gap-2 font-bold">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                <span>{uploadStatusMsg}</span>
+              </div>
+              {uploadSummary && (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2 pt-1 text-[11px]">
+                  {uploadSummary.overwrittenPaths.length > 0 && (
+                    <div className="rounded-lg bg-slate-950/70 border border-amber-500/30 p-2 max-h-32 overflow-y-auto">
+                      <div className="font-extrabold text-amber-300 mb-1">
+                        Sustituidos ({uploadSummary.overwrittenPaths.length}):
+                      </div>
+                      {uploadSummary.overwrittenPaths.map((p) => (
+                        <div key={p} className="font-mono text-slate-200 truncate" title={p}>
+                          ↻ {p}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {uploadSummary.createdPaths.length > 0 && (
+                    <div className="rounded-lg bg-slate-950/70 border border-emerald-500/30 p-2 max-h-32 overflow-y-auto">
+                      <div className="font-extrabold text-emerald-300 mb-1">
+                        Creados ({uploadSummary.createdPaths.length}):
+                      </div>
+                      {uploadSummary.createdPaths.map((p) => (
+                        <div key={p} className="font-mono text-slate-200 truncate" title={p}>
+                          + {p}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {uploadSummary.skipped.length > 0 && (
+                    <div className="rounded-lg bg-slate-950/70 border border-rose-500/30 p-2 max-h-32 overflow-y-auto">
+                      <div className="font-extrabold text-rose-300 mb-1">
+                        Omitidos ({uploadSummary.skipped.length}):
+                      </div>
+                      {uploadSummary.skipped.map((s) => (
+                        <div
+                          key={`${s.relativePath}-${s.reason}`}
+                          className="font-mono text-rose-200 truncate"
+                          title={`${s.relativePath}: ${s.reason}`}
+                        >
+                          ✕ {s.relativePath}: {s.reason}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Lista de archivos en cola con vista previa de ruta exacta y estado (Sustituirá vs Nuevo) */}
+          {uploadQueue.length > 0 && (() => {
+            const existingFilePathSet = new Set(
+              backupTreeEntries
+                .filter((e) => !e.isDirectory)
+                .map((e) => e.relativePath)
+            );
+            const willOverwriteCount = uploadQueue.filter((item) =>
+              existingFilePathSet.has(
+                computeEffectiveUploadRelPath(item.relativePath, item.fromFolder)
+              )
+            ).length;
+            const totalQueueKb = (
+              uploadQueue.reduce((acc, item) => acc + item.sizeBytes, 0) / 1024
+            ).toFixed(1);
+
+            return (
+              <div className="space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-slate-950/85 px-3.5 py-2.5">
+                  <div className="text-xs text-slate-200 flex flex-wrap items-center gap-3">
+                    <span>
+                      En cola:{' '}
+                      <strong data-testid="admin-upload-queue-count" className="text-white">
+                        {uploadQueue.length}
+                      </strong>{' '}
+                      archivo(s) ({totalQueueKb} KB)
+                    </span>
+                    <span className="text-amber-300 font-bold">
+                      ↻ {willOverwriteCount} sustituirá(n) existente(s)
+                    </span>
+                    <span className="text-emerald-300 font-bold">
+                      + {uploadQueue.length - willOverwriteCount} nuevo(s)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="admin-upload-submit-btn"
+                    disabled={uploadBusy || uploadQueue.length === 0}
+                    onClick={() => void handleExecuteProjectFileUpload()}
+                    className="inline-flex items-center justify-center gap-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 px-4 py-2 text-xs font-black text-slate-950 cursor-pointer shadow-lg shrink-0"
+                  >
+                    <Upload className="w-4 h-4" />
+                    {uploadBusy
+                      ? 'Enviando al Juego...'
+                      : `Enviar y Copiar (${uploadQueue.length}) al Juego`}
+                  </button>
+                </div>
+
+                <div
+                  data-testid="admin-upload-queue-list"
+                  className="max-h-64 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950/80 p-2.5 space-y-1.5"
+                >
+                  {uploadQueue.map((item) => {
+                    const finalPath = computeEffectiveUploadRelPath(
+                      item.relativePath,
+                      item.fromFolder
+                    );
+                    const willOverwrite = existingFilePathSet.has(finalPath);
+                    const kb = Math.max(0.1, item.sizeBytes / 1024).toFixed(1);
+                    return (
+                      <div
+                        key={item.id}
+                        className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
+                          willOverwrite
+                            ? 'border-amber-500/40 bg-amber-950/25'
+                            : 'border-emerald-500/30 bg-emerald-950/15'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-black uppercase shrink-0 ${
+                              willOverwrite
+                                ? 'bg-amber-500/25 text-amber-200 border border-amber-400/40'
+                                : 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'
+                            }`}
+                          >
+                            {willOverwrite ? 'Sustituirá' : 'Nuevo'}
+                          </span>
+                          <input
+                            type="text"
+                            value={item.relativePath}
+                            onChange={(e) =>
+                              handleEditQueuedUploadPath(item.id, e.target.value)
+                            }
+                            aria-label="Ruta relativa del archivo"
+                            title={`Destino final: ${finalPath}`}
+                            className="bg-slate-900/90 border border-slate-700/80 rounded px-2 py-0.5 text-[11px] font-mono text-white w-full focus:border-amber-400 focus:outline-none"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                          <span
+                            className="text-[10.5px] font-mono text-slate-400 max-w-[220px] truncate"
+                            title={`Destino final en el juego: ${finalPath}`}
+                          >
+                            → {finalPath}
+                          </span>
+                          <span className="text-[10.5px] text-slate-400 font-mono">
+                            {kb} KB
+                          </span>
+                          <button
+                            type="button"
+                            disabled={uploadBusy}
+                            onClick={() => handleRemoveQueuedUploadItem(item.id)}
+                            className="p-1 rounded hover:bg-rose-900/60 text-slate-400 hover:text-rose-200 cursor-pointer"
+                            title="Quitar de la cola"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
     </div>

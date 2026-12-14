@@ -985,7 +985,7 @@ export const GameEncyclopediaModal: React.FC<GameEncyclopediaModalProps> = ({
         </header>
 
         {/* PESTAÑAS DE NAVEGACIÓN INTUITIVA */}
-        <nav className="flex items-center gap-1.5 px-4 md:px-6 py-2.5 bg-[#F4E8D8] border-b-2 border-[#C89F72] overflow-x-auto shrink-0">
+        <nav className="scrollbar-parchment flex items-center gap-1.5 px-4 md:px-6 py-2.5 bg-[#F4E8D8] border-b-2 border-[#C89F72] overflow-x-auto shrink-0">
           {categories.map((cat) => {
             const active = activeCategory === cat.id;
             return (
@@ -1009,7 +1009,7 @@ export const GameEncyclopediaModal: React.FC<GameEncyclopediaModalProps> = ({
         </nav>
 
         {/* CONTENIDO PRINCIPAL */}
-        <div className="flex-1 overflow-y-auto p-4 md:p-6 space-y-6">
+        <div className="scrollbar-parchment flex-1 overflow-y-auto p-4 md:p-6 space-y-6">
           {/* RESUMEN RÁPIDO VISUAL E HISTORIA */}
           <section
             data-testid="encyclopedia-story-section"

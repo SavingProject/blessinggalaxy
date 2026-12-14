@@ -4604,7 +4604,7 @@ export function extractTaggedUsernameFromChatText(text: string): string | null {
 
 export const CHAT_MAX_MESSAGE_LENGTH = 500;
 
-const SPANISH_TO_ENGLISH_PHRASES: Array<[RegExp, string]> = [
+export const SPANISH_TO_ENGLISH_PHRASES: Array<[RegExp, string]> = [
   [/\bhola a todos\b/gi, 'hello everyone'],
   [/\bbuenas noches\b/gi, 'good evening'],
   [/\bbuenos d[ií]as\b/gi, 'good morning'],
@@ -4748,7 +4748,7 @@ const ENGLISH_TO_SPANISH_PHRASES: Array<[RegExp, string]> = [
   [/\bon my way\b/gi, 'en camino'],
 ];
 
-const SPANISH_TO_ENGLISH_WORDS: Record<string, string> = {
+export const SPANISH_TO_ENGLISH_WORDS: Record<string, string> = {
   hola: 'hello',
   buenas: 'hi',
   amigo: 'friend',
@@ -5379,7 +5379,7 @@ const OTHER_LANG_TO_ES_AND_EN: Array<{
  * Resuelve variaciones morfológicas (plurales, gerundios, participios, sin acento) si la palabra
  * no coincide de forma directa con el diccionario principal.
  */
-function lookupWordWithMorphology(lowerWord: string, targetLang: 'es' | 'en'): string | null {
+export function lookupWordWithMorphology(lowerWord: string, targetLang: 'es' | 'en'): string | null {
   const dict = targetLang === 'en' ? SPANISH_TO_ENGLISH_WORDS : ENGLISH_TO_SPANISH_WORDS;
   if (Object.prototype.hasOwnProperty.call(dict, lowerWord)) {
     return dict[lowerWord];

@@ -162,6 +162,7 @@ import {
   GameLanguage,
   setCurrentGameLanguage,
   syncElementLanguageTree,
+  translateUiTextToEnglish,
 } from './game/i18n';
 import { soundEngine } from './game/sound';
 
@@ -291,6 +292,8 @@ export default function App() {
       childList: true,
       subtree: true,
       characterData: true,
+      attributes: true,
+      attributeFilter: ['title', 'placeholder', 'aria-label'],
     });
     return () => observer.disconnect();
   }, [lang]);
@@ -4608,7 +4611,7 @@ export default function App() {
                     role="alert"
                     className="p-2.5 rounded bg-rose-950/90 border border-rose-500/50 text-xs text-rose-200"
                   >
-                    {authError}
+                    {lang === 'en' ? translateUiTextToEnglish(authError) : authError}
                   </div>
                 )}
 
@@ -5505,7 +5508,7 @@ export default function App() {
                   data-testid="status-banner"
                   className="pointer-events-auto px-4 py-2 rounded-lg bg-[#070d1d]/88 backdrop-blur-md border border-sky-400/50 text-xs font-semibold text-sky-200 shadow-lg"
                 >
-                  {statusBanner}
+                  {lang === 'en' ? translateUiTextToEnglish(statusBanner) : statusBanner}
                 </div>
               )}
 
@@ -7412,21 +7415,21 @@ export default function App() {
             {isBottomMenuOpen && (
               <div
                 data-testid="bottom-right-vertical-menu"
-                className="grid grid-cols-2 gap-1.5 p-2.5 rounded-2xl bg-gradient-to-b from-[#0e1936]/92 to-[#060b18]/95 backdrop-blur-md border border-t-sky-300/65 border-x-sky-400/40 border-b-[4px] border-b-[#02050d] shadow-[0_14px_34px_rgba(0,0,0,0.78)] w-[min(94vw,540px)] max-h-[calc(100vh-110px)] overflow-y-auto overscroll-contain"
+                className="scrollbar-menu grid grid-cols-2 gap-2 p-3 rounded-2xl bg-gradient-to-b from-[#0e1936]/95 to-[#060b18]/97 backdrop-blur-md border border-t-sky-300/70 border-x-sky-400/45 border-b-[4px] border-b-[#02050d] shadow-[0_14px_34px_rgba(0,0,0,0.82)] w-[min(95vw,584px)] max-h-[calc(100vh-110px)] overflow-y-auto overscroll-contain"
               >
-                <div className="col-span-2 flex items-center justify-between px-2.5 py-1 rounded-lg bg-sky-950/65 border border-sky-400/30">
-                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-sky-200">
+                <div className="col-span-2 flex items-center justify-between px-3 py-1.5 rounded-lg bg-sky-950/75 border border-sky-400/35">
+                  <span className="text-xs font-black uppercase tracking-[0.08em] text-sky-100 [text-shadow:0_1px_2px_rgba(0,0,0,0.85)]">
                     {t.galacticCommand}
                   </span>
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       data-testid="menu-lang-en-btn"
                       onClick={() => setLang('en')}
-                      className={`px-2 py-0.5 rounded text-[10px] font-extrabold cursor-pointer ${
+                      className={`px-2.5 py-0.5 rounded text-[11px] font-black tracking-wide cursor-pointer transition-colors ${
                         lang === 'en'
-                          ? 'bg-sky-400 text-slate-950'
-                          : 'bg-slate-800/80 text-slate-300 hover:text-white'
+                          ? 'bg-sky-400 text-slate-950 shadow-sm'
+                          : 'bg-slate-800/90 text-slate-200 hover:text-white'
                       }`}
                     >
                       EN
@@ -7435,10 +7438,10 @@ export default function App() {
                       type="button"
                       data-testid="menu-lang-es-btn"
                       onClick={() => setLang('es')}
-                      className={`px-2 py-0.5 rounded text-[10px] font-extrabold cursor-pointer ${
+                      className={`px-2.5 py-0.5 rounded text-[11px] font-black tracking-wide cursor-pointer transition-colors ${
                         lang === 'es'
-                          ? 'bg-sky-400 text-slate-950'
-                          : 'bg-slate-800/80 text-slate-300 hover:text-white'
+                          ? 'bg-sky-400 text-slate-950 shadow-sm'
+                          : 'bg-slate-800/90 text-slate-200 hover:text-white'
                       }`}
                     >
                       ES
@@ -7452,14 +7455,14 @@ export default function App() {
                   onClick={() => {
                     setActiveDockTab((prev) => (prev === 'base' ? null : 'base'));
                   }}
-                  className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-[12px] font-extrabold leading-tight text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-extrabold tracking-[0.015em] leading-snug text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
                     activeDockTab === 'base'
                       ? 'bg-gradient-to-b from-sky-300 via-sky-400 to-sky-600 text-slate-950 border-t-white border-x-sky-200 border-b-sky-900 translate-y-[1px]'
-                      : 'bg-gradient-to-b from-[#1d3773] via-[#132550] to-[#0a1430] hover:from-[#26468c] hover:to-[#102046] text-white border-t-sky-300/70 border-x-sky-400/40 border-b-[#02050d]'
+                      : 'bg-gradient-to-b from-[#1d3773] via-[#132550] to-[#0a1430] hover:from-[#26468c] hover:to-[#102046] text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] border-t-sky-300/75 border-x-sky-400/45 border-b-[#02050d]'
                   }`}
                 >
-                  <span className="leading-snug">{t.menuBaseDefenses}</span>
-                  <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-black/45 text-sky-200 shrink-0">
+                  <span className="min-w-0 break-words leading-snug">{t.menuBaseDefenses}</span>
+                  <span className="text-[10.5px] font-bold font-mono-num px-1.5 py-0.5 rounded bg-black/55 text-sky-100 shrink-0">
                     [1]
                   </span>
                 </button>
@@ -7469,14 +7472,14 @@ export default function App() {
                   onClick={() => {
                     setActiveDockTab((prev) => (prev === 'hangar' ? null : 'hangar'));
                   }}
-                  className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-[12px] font-extrabold leading-tight text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-extrabold tracking-[0.015em] leading-snug text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
                     activeDockTab === 'hangar'
                       ? 'bg-gradient-to-b from-sky-300 via-sky-400 to-sky-600 text-slate-950 border-t-white border-x-sky-200 border-b-sky-900 translate-y-[1px]'
-                      : 'bg-gradient-to-b from-[#1d3773] via-[#132550] to-[#0a1430] hover:from-[#26468c] hover:to-[#102046] text-white border-t-sky-300/70 border-x-sky-400/40 border-b-[#02050d]'
+                      : 'bg-gradient-to-b from-[#1d3773] via-[#132550] to-[#0a1430] hover:from-[#26468c] hover:to-[#102046] text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] border-t-sky-300/75 border-x-sky-400/45 border-b-[#02050d]'
                   }`}
                 >
-                  <span className="leading-snug">{t.menuHangar}</span>
-                  <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-black/45 text-amber-200 shrink-0">
+                  <span className="min-w-0 break-words leading-snug">{t.menuHangar}</span>
+                  <span className="text-[10.5px] font-bold font-mono-num px-1.5 py-0.5 rounded bg-black/55 text-amber-100 shrink-0">
                     [2]
                   </span>
                 </button>
@@ -7490,14 +7493,14 @@ export default function App() {
                       prev === 'super_weapons' ? null : 'super_weapons'
                     );
                   }}
-                  className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-[12px] font-extrabold leading-tight text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-extrabold tracking-[0.015em] leading-snug text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
                     activeDockTab === 'super_weapons'
                       ? 'bg-gradient-to-b from-amber-300 via-orange-400 to-rose-600 text-slate-950 border-t-white border-x-amber-200 border-b-rose-950 translate-y-[1px]'
-                      : 'bg-gradient-to-b from-[#44205b] via-[#2b133d] to-[#150924] hover:from-[#562973] hover:to-[#1e0d33] text-amber-100 border-t-amber-300/75 border-x-rose-400/45 border-b-[#030712]'
+                      : 'bg-gradient-to-b from-[#44205b] via-[#2b133d] to-[#150924] hover:from-[#562973] hover:to-[#1e0d33] text-amber-50 [text-shadow:0_1px_2px_rgba(0,0,0,0.9)] border-t-amber-300/75 border-x-rose-400/45 border-b-[#030712]'
                   }`}
                 >
-                  <span className="leading-snug">⚡ [5] {lang === 'en' ? 'Super Weapons' : 'Super Armas'}</span>
-                  <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-black/45 text-amber-200 shrink-0">
+                  <span className="min-w-0 break-words leading-snug">⚡ [5] {lang === 'en' ? 'Super Weapons' : 'Super Armas'}</span>
+                  <span className="text-[10.5px] font-bold font-mono-num px-1.5 py-0.5 rounded bg-black/55 text-amber-100 shrink-0">
                     {Array.isArray(myBase?.superWeapons) ? myBase.superWeapons.length : 0}/5
                   </span>
                 </button>
@@ -7509,14 +7512,14 @@ export default function App() {
                       prev === 'diplomacy' ? null : 'diplomacy'
                     );
                   }}
-                  className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-[12px] font-extrabold leading-tight text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-extrabold tracking-[0.015em] leading-snug text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
                     activeDockTab === 'diplomacy'
                       ? 'bg-gradient-to-b from-sky-300 via-sky-400 to-sky-600 text-slate-950 border-t-white border-x-sky-200 border-b-sky-900 translate-y-[1px]'
-                      : 'bg-gradient-to-b from-[#1d3773] via-[#132550] to-[#0a1430] hover:from-[#26468c] hover:to-[#102046] text-white border-t-sky-300/70 border-x-sky-400/40 border-b-[#02050d]'
+                      : 'bg-gradient-to-b from-[#1d3773] via-[#132550] to-[#0a1430] hover:from-[#26468c] hover:to-[#102046] text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] border-t-sky-300/75 border-x-sky-400/45 border-b-[#02050d]'
                   }`}
                 >
-                  <span className="leading-snug">{t.menuAlliances} ({currentPlayer.alliedPlayerIds.length})</span>
-                  <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-black/45 text-emerald-200 shrink-0">
+                  <span className="min-w-0 break-words leading-snug">{t.menuAlliances} ({currentPlayer.alliedPlayerIds.length})</span>
+                  <span className="text-[10.5px] font-bold font-mono-num px-1.5 py-0.5 rounded bg-black/55 text-emerald-100 shrink-0">
                     [3]
                   </span>
                 </button>
@@ -7528,14 +7531,14 @@ export default function App() {
                       prev === 'galaxy_map' ? null : 'galaxy_map'
                     );
                   }}
-                  className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-[12px] font-extrabold leading-tight text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-extrabold tracking-[0.015em] leading-snug text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
                     activeDockTab === 'galaxy_map'
                       ? 'bg-gradient-to-b from-sky-300 via-sky-400 to-sky-600 text-slate-950 border-t-white border-x-sky-200 border-b-sky-900 translate-y-[1px]'
-                      : 'bg-gradient-to-b from-[#1d3773] via-[#132550] to-[#0a1430] hover:from-[#26468c] hover:to-[#102046] text-white border-t-sky-300/70 border-x-sky-400/40 border-b-[#02050d]'
+                      : 'bg-gradient-to-b from-[#1d3773] via-[#132550] to-[#0a1430] hover:from-[#26468c] hover:to-[#102046] text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] border-t-sky-300/75 border-x-sky-400/45 border-b-[#02050d]'
                   }`}
                 >
-                  <span className="leading-snug">{t.menuMap200}</span>
-                  <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-black/45 text-indigo-200 shrink-0">
+                  <span className="min-w-0 break-words leading-snug">{t.menuMap200}</span>
+                  <span className="text-[10.5px] font-bold font-mono-num px-1.5 py-0.5 rounded bg-black/55 text-indigo-100 shrink-0">
                     [4]
                   </span>
                 </button>
@@ -7548,14 +7551,14 @@ export default function App() {
                       prev === 'history' ? null : 'history'
                     );
                   }}
-                  className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-[12px] font-extrabold leading-tight text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-extrabold tracking-[0.015em] leading-snug text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
                     activeDockTab === 'history'
                       ? 'bg-gradient-to-b from-sky-300 via-sky-400 to-sky-600 text-slate-950 border-t-white border-x-sky-200 border-b-sky-900 translate-y-[1px]'
-                      : 'bg-gradient-to-b from-[#1d3773] via-[#132550] to-[#0a1430] hover:from-[#26468c] hover:to-[#102046] text-white border-t-sky-300/70 border-x-sky-400/40 border-b-[#02050d]'
+                      : 'bg-gradient-to-b from-[#1d3773] via-[#132550] to-[#0a1430] hover:from-[#26468c] hover:to-[#102046] text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] border-t-sky-300/75 border-x-sky-400/45 border-b-[#02050d]'
                   }`}
                 >
-                  <span className="leading-snug">[6] {t.menuHistory}</span>
-                  <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-black/45 text-rose-200 shrink-0">
+                  <span className="min-w-0 break-words leading-snug">[6] {t.menuHistory}</span>
+                  <span className="text-[10.5px] font-bold font-mono-num px-1.5 py-0.5 rounded bg-black/55 text-rose-100 shrink-0">
                     [6]
                   </span>
                 </button>
@@ -7569,14 +7572,14 @@ export default function App() {
                       prev === 'war_allies' ? null : 'war_allies'
                     );
                   }}
-                  className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-[12px] font-extrabold leading-tight text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-extrabold tracking-[0.015em] leading-snug text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
                     activeDockTab === 'war_allies'
                       ? 'bg-gradient-to-b from-sky-300 via-sky-400 to-sky-600 text-slate-950 border-t-white border-x-sky-200 border-b-sky-900 translate-y-[1px]'
-                      : 'bg-gradient-to-b from-[#1d3773] via-[#132550] to-[#0a1430] hover:from-[#26468c] hover:to-[#102046] text-white border-t-sky-300/70 border-x-sky-400/40 border-b-[#02050d]'
+                      : 'bg-gradient-to-b from-[#1d3773] via-[#132550] to-[#0a1430] hover:from-[#26468c] hover:to-[#102046] text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] border-t-sky-300/75 border-x-sky-400/45 border-b-[#02050d]'
                   }`}
                 >
-                  <span className="leading-snug">[7] {t.menuWarAllies}</span>
-                  <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-black/45 text-rose-200 shrink-0">
+                  <span className="min-w-0 break-words leading-snug">[7] {t.menuWarAllies}</span>
+                  <span className="text-[10.5px] font-bold font-mono-num px-1.5 py-0.5 rounded bg-black/55 text-rose-100 shrink-0">
                     {activeWarCount}{lang === 'en' ? 'W' : 'G'} · {currentPlayer.alliedPlayerIds.length}A
                   </span>
                 </button>
@@ -7590,18 +7593,18 @@ export default function App() {
                       prev === 'messages' ? null : 'messages'
                     );
                   }}
-                  className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-[12px] font-extrabold leading-tight text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-extrabold tracking-[0.015em] leading-snug text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
                     activeDockTab === 'messages'
                       ? 'bg-gradient-to-b from-sky-300 via-sky-400 to-sky-600 text-slate-950 border-t-white border-x-sky-200 border-b-sky-900 translate-y-[1px]'
-                      : 'bg-gradient-to-b from-[#1d3773] via-[#132550] to-[#0a1430] hover:from-[#26468c] hover:to-[#102046] text-white border-t-sky-300/70 border-x-sky-400/40 border-b-[#02050d]'
+                      : 'bg-gradient-to-b from-[#1d3773] via-[#132550] to-[#0a1430] hover:from-[#26468c] hover:to-[#102046] text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] border-t-sky-300/75 border-x-sky-400/45 border-b-[#02050d]'
                   }`}
                 >
-                  <span className="leading-snug">[8] {t.menuMessages}</span>
+                  <span className="min-w-0 break-words leading-snug">[8] {t.menuMessages}</span>
                   <span
-                    className={`text-[10px] font-mono-num px-1.5 py-0.5 rounded shrink-0 ${
+                    className={`text-[10.5px] font-bold font-mono-num px-1.5 py-0.5 rounded shrink-0 ${
                       unreadMessagesCount > 0
                         ? 'bg-rose-500 text-white font-extrabold animate-pulse'
-                        : 'bg-black/45 text-sky-200'
+                        : 'bg-black/55 text-sky-100'
                     }`}
                   >
                     {unreadMessagesCount > 0 ? `${unreadMessagesCount} ${t.newBadge}` : `${myMessages.length}`}
@@ -7617,14 +7620,14 @@ export default function App() {
                       prev === 'ranking' ? null : 'ranking'
                     );
                   }}
-                  className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-[12px] font-extrabold leading-tight text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-extrabold tracking-[0.015em] leading-snug text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
                     activeDockTab === 'ranking'
                       ? 'bg-gradient-to-b from-amber-300 via-amber-400 to-amber-600 text-slate-950 border-t-white border-x-amber-200 border-b-amber-900 translate-y-[1px]'
-                      : 'bg-gradient-to-b from-[#1d3773] via-[#132550] to-[#0a1430] hover:from-[#26468c] hover:to-[#102046] text-white border-t-sky-300/70 border-x-sky-400/40 border-b-[#02050d]'
+                      : 'bg-gradient-to-b from-[#1d3773] via-[#132550] to-[#0a1430] hover:from-[#26468c] hover:to-[#102046] text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] border-t-sky-300/75 border-x-sky-400/45 border-b-[#02050d]'
                   }`}
                 >
-                  <span className="leading-snug">[9] Ranking</span>
-                  <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-black/45 text-amber-200 shrink-0">
+                  <span className="min-w-0 break-words leading-snug">[9] Ranking</span>
+                  <span className="text-[10.5px] font-bold font-mono-num px-1.5 py-0.5 rounded bg-black/55 text-amber-100 shrink-0">
                     [9]
                   </span>
                 </button>
@@ -7638,13 +7641,13 @@ export default function App() {
                       prev === 'comercio' ? null : 'comercio'
                     );
                   }}
-                  className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-[12px] font-extrabold leading-tight text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] ${
+                  className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-black tracking-[0.015em] leading-snug text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] ${
                     activeDockTab === 'comercio'
                       ? 'bg-gradient-to-b from-emerald-200 via-teal-300 to-emerald-500 text-slate-950 border-t-white border-x-emerald-200 border-b-emerald-950 shadow-[0_2px_10px_rgba(16,185,129,0.55)] translate-y-[1px]'
                       : 'bg-gradient-to-b from-emerald-300 via-teal-400 to-emerald-600 hover:from-emerald-200 hover:via-teal-300 hover:to-emerald-500 text-slate-950 border-t-white border-x-emerald-300 border-b-emerald-950 shadow-[0_4px_12px_rgba(16,185,129,0.35)]'
                   }`}
                 >
-                  <span className="flex items-center gap-1.5 leading-snug">
+                  <span className="flex items-center gap-1.5 min-w-0 break-words leading-snug">
                     <svg
                       viewBox="0 0 24 24"
                       className="w-4 h-4 shrink-0 drop-shadow-[0_1px_1px_rgba(0,0,0,0.45)]"
@@ -7674,7 +7677,7 @@ export default function App() {
                     </svg>
                     <span>[0] {lang === 'en' ? 'Trading' : 'Comercio'}</span>
                   </span>
-                  <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-slate-950 text-emerald-300 shadow-inner shrink-0">
+                  <span className="text-[10.5px] font-bold font-mono-num px-1.5 py-0.5 rounded bg-slate-950 text-emerald-300 shadow-inner shrink-0">
                     {(world.marketOrders || []).length}
                   </span>
                 </button>
@@ -7687,7 +7690,7 @@ export default function App() {
                     setOpenExchangeWithDivi(false);
                     setIsTokenSwapOpen(true);
                   }}
-                  className="w-full flex items-center justify-center gap-2 px-2.5 py-2 rounded-xl text-[12px] font-extrabold leading-tight text-center transition-all cursor-pointer bg-gradient-to-b from-amber-300 via-amber-400 to-amber-600 hover:from-amber-200 hover:to-amber-500 text-slate-950 border-t-2 border-t-white border-x border-x-amber-300 border-b-[4px] border-b-amber-900 shadow-[0_4px_10px_rgba(0,0,0,0.45)]"
+                  className="w-full flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-[13px] font-black tracking-[0.02em] leading-snug text-center transition-all cursor-pointer bg-gradient-to-b from-amber-300 via-amber-400 to-amber-600 hover:from-amber-200 hover:to-amber-500 text-slate-950 border-t-2 border-t-white border-x border-x-amber-300 border-b-[4px] border-b-amber-900 shadow-[0_4px_10px_rgba(0,0,0,0.45)]"
                 >
                   <TradingCandlestickIcon className="w-4 h-4 shrink-0" />
                   <span>Exchange</span>
@@ -7700,21 +7703,21 @@ export default function App() {
                   onClick={() => {
                     setIsDiviWalletOpen(true);
                   }}
-                  className={`col-span-2 w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[12px] font-extrabold leading-tight transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
+                  className={`col-span-2 w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-[13px] font-extrabold tracking-[0.02em] leading-snug transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
                     world.diviWalletEnabledForUsers
-                      ? 'bg-gradient-to-b from-rose-500 via-rose-600 to-rose-800 hover:from-rose-400 hover:to-rose-700 text-white border-t-rose-200 border-x-rose-400 border-b-rose-950'
-                      : 'bg-gradient-to-b from-slate-800 via-slate-900 to-slate-950 hover:from-slate-700 hover:to-slate-900 text-slate-300 border-t-slate-500/60 border-x-slate-600/50 border-b-black'
+                      ? 'bg-gradient-to-b from-rose-500 via-rose-600 to-rose-800 hover:from-rose-400 hover:to-rose-700 text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] border-t-rose-200 border-x-rose-400 border-b-rose-950'
+                      : 'bg-gradient-to-b from-slate-800 via-slate-900 to-slate-950 hover:from-slate-700 hover:to-slate-900 text-slate-200 [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] border-t-slate-500/65 border-x-slate-600/50 border-b-black'
                   }`}
                 >
-                  <span className="flex items-center gap-2">
+                  <span className="flex items-center gap-2 min-w-0">
                     <DiviLogoIcon className="w-4 h-4 shrink-0" />
-                    <span>WALLET DIVI</span>
+                    <span className="truncate">WALLET DIVI</span>
                   </span>
                   <span
-                    className={`text-[10px] font-mono-num px-1.5 py-0.5 rounded shrink-0 ${
+                    className={`text-[10.5px] font-bold font-mono-num px-2 py-0.5 rounded shrink-0 ${
                       world.diviWalletEnabledForUsers
                         ? 'bg-rose-950/90 text-rose-100'
-                        : 'bg-slate-950 text-slate-400'
+                        : 'bg-slate-950 text-slate-300'
                     }`}
                   >
                     {world.diviWalletEnabledForUsers
@@ -7732,10 +7735,10 @@ export default function App() {
                   onClick={() => {
                     setIsEncyclopediaOpen(true);
                   }}
-                  className="w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl text-[12px] font-extrabold leading-tight text-left transition-all cursor-pointer bg-gradient-to-b from-[#FAF3E8] via-[#EAD7C0] to-[#D4B48F] hover:from-[#FFFFFF] hover:to-[#E2C8A8] text-[#2D1808] border-t-2 border-t-white border-x border-x-[#B88958] border-b-[4px] border-b-[#7A4E24] shadow-[0_4px_10px_rgba(0,0,0,0.45)]"
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13px] font-black tracking-[0.015em] leading-snug text-left transition-all cursor-pointer bg-gradient-to-b from-[#FAF3E8] via-[#EAD7C0] to-[#D4B48F] hover:from-[#FFFFFF] hover:to-[#E2C8A8] text-[#2D1808] border-t-2 border-t-white border-x border-x-[#B88958] border-b-[4px] border-b-[#7A4E24] shadow-[0_4px_10px_rgba(0,0,0,0.45)]"
                 >
-                  <span className="leading-snug">📘 [I] {t.menuGameInfo}</span>
-                  <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-[#7A4E24] text-white shrink-0">
+                  <span className="min-w-0 break-words leading-snug">📘 [I] {t.menuGameInfo}</span>
+                  <span className="text-[10.5px] font-bold font-mono-num px-1.5 py-0.5 rounded bg-[#7A4E24] text-white shrink-0">
                     [I]
                   </span>
                 </button>
@@ -7749,18 +7752,18 @@ export default function App() {
                       prev === 'away_mode' ? null : 'away_mode'
                     );
                   }}
-                  className={`col-span-2 w-full flex items-center justify-between gap-1.5 px-3 py-2 rounded-xl text-[12px] font-extrabold leading-tight text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
+                  className={`col-span-2 w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-[13px] font-extrabold tracking-[0.015em] leading-snug text-left transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
                     activeDockTab === 'away_mode'
                       ? 'bg-gradient-to-b from-teal-200 via-emerald-300 to-teal-500 text-slate-950 border-t-white border-x-teal-200 border-b-teal-950 translate-y-[1px]'
                       : isAwayModeDomeActive(myBase?.awayModeUntil ?? currentPlayer.awayModeUntil)
-                      ? 'bg-gradient-to-b from-emerald-500 via-teal-600 to-emerald-800 hover:from-emerald-400 hover:to-teal-600 text-white border-t-emerald-200 border-x-emerald-400 border-b-emerald-950'
-                      : 'bg-gradient-to-b from-[#133b3a] via-[#0d292a] to-[#061718] hover:from-[#1a4f4d] hover:to-[#0b2324] text-teal-100 border-t-teal-300/70 border-x-teal-400/45 border-b-[#02050d]'
+                      ? 'bg-gradient-to-b from-emerald-500 via-teal-600 to-emerald-800 hover:from-emerald-400 hover:to-teal-600 text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] border-t-emerald-200 border-x-emerald-400 border-b-emerald-950'
+                      : 'bg-gradient-to-b from-[#133b3a] via-[#0d292a] to-[#061718] hover:from-[#1a4f4d] hover:to-[#0b2324] text-teal-50 [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] border-t-teal-300/75 border-x-teal-400/45 border-b-[#02050d]'
                   }`}
                 >
-                  <span className="leading-snug">
+                  <span className="min-w-0 break-words leading-snug">
                     🛡 {lang === 'en' ? 'Away Mode (Protective Dome · 4h/Day Free)' : 'Modo Ausente (Cúpula Protectora · 4h/Día Gratis)'}
                   </span>
-                  <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-black/45 text-teal-200 shrink-0">
+                  <span className="text-[10.5px] font-bold font-mono-num px-2 py-0.5 rounded bg-black/55 text-teal-100 shrink-0">
                     {isAwayModeDomeActive(myBase?.awayModeUntil ?? currentPlayer.awayModeUntil)
                       ? getAwayModeRemainingTime(
                           myBase?.awayModeUntil ?? currentPlayer.awayModeUntil
@@ -7769,11 +7772,13 @@ export default function App() {
                       ? lang === 'en'
                         ? 'SCHEDULED'
                         : 'PROGRAMADA'
+                      : lang === 'en'
+                      ? '4h FREE'
                       : '4h GRATIS'}
                   </span>
                 </button>
 
-                <div className="col-span-2 pt-1.5 mt-0.5 border-t border-sky-500/30 grid grid-cols-2 gap-1.5">
+                <div className="col-span-2 pt-2 mt-0.5 border-t border-sky-500/35 grid grid-cols-2 gap-2">
                   {/* Segmento Configuración: al presionarlo abre la Ventana de Configuración */}
                   <button
                     type="button"
@@ -7781,14 +7786,14 @@ export default function App() {
                     onClick={() => {
                       setActiveDockTab((prev) => (prev === 'config' ? null : 'config'));
                     }}
-                    className={`col-span-2 w-full flex items-center justify-between gap-1.5 px-3 py-2 rounded-xl text-[12px] font-extrabold leading-tight transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
+                    className={`col-span-2 w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-[13px] font-extrabold tracking-[0.015em] leading-snug transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
                       activeDockTab === 'config'
                         ? 'bg-gradient-to-b from-sky-300 via-sky-400 to-sky-600 text-slate-950 border-t-white border-x-sky-200 border-b-sky-900 translate-y-[1px]'
-                        : 'bg-gradient-to-b from-[#1d3773] via-[#132550] to-[#0a1430] hover:from-[#26468c] hover:to-[#102046] text-white border-t-sky-300/70 border-x-sky-400/40 border-b-[#02050d]'
+                        : 'bg-gradient-to-b from-[#1d3773] via-[#132550] to-[#0a1430] hover:from-[#26468c] hover:to-[#102046] text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] border-t-sky-300/75 border-x-sky-400/45 border-b-[#02050d]'
                     }`}
                   >
-                    <span>[X] {t.menuSettings}</span>
-                    <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-black/45 text-sky-200 shrink-0">
+                    <span className="min-w-0 break-words">[X] {t.menuSettings}</span>
+                    <span className="text-[10.5px] font-bold font-mono-num px-2 py-0.5 rounded bg-black/55 text-sky-100 shrink-0">
                       [X] · {isMuted || audioVolume <= 0 ? 'MUTE' : `${audioVolume}%`}
                     </span>
                   </button>
@@ -7815,19 +7820,19 @@ export default function App() {
                         );
                       }
                     }}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
+                    className={`w-full text-left px-3 py-2 rounded-xl text-[12px] font-extrabold tracking-[0.01em] transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
                       autoHideHud
                         ? 'bg-gradient-to-b from-emerald-300 via-emerald-400 to-emerald-600 text-slate-950 border-t-white border-x-emerald-200 border-b-emerald-900'
-                        : 'bg-gradient-to-b from-[#2a234b] via-[#1a1532] to-[#0d0b1d] hover:from-[#362d60] hover:to-[#141129] text-amber-200 border-t-amber-300/70 border-x-amber-500/40 border-b-[#04060e]'
+                        : 'bg-gradient-to-b from-[#2a234b] via-[#1a1532] to-[#0d0b1d] hover:from-[#362d60] hover:to-[#141129] text-amber-100 [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] border-t-amber-300/75 border-x-amber-500/45 border-b-[#04060e]'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="leading-tight">[H] {t.menuAutoHide}</span>
-                      <span className="text-[9.5px] font-mono-num px-1.5 py-0.5 rounded bg-black/45 shrink-0">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="min-w-0 break-words leading-snug">[H] {t.menuAutoHide}</span>
+                      <span className="text-[10px] font-bold font-mono-num px-1.5 py-0.5 rounded bg-black/55 shrink-0">
                         {autoHideHud ? t.activeTag : t.offTag}
                       </span>
                     </div>
-                    <div className="text-[10px] font-normal opacity-90 mt-0.5 leading-snug">
+                    <div className={`text-[11px] font-medium mt-1 leading-snug ${autoHideHud ? 'text-slate-900' : 'text-amber-100/90'}`}>
                       {t.menuAutoHideHint}
                     </div>
                   </button>
@@ -7842,19 +7847,19 @@ export default function App() {
                         setStatusBanner(null);
                       }
                     }}
-                    className={`w-full text-left px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
+                    className={`w-full text-left px-3 py-2 rounded-xl text-[12px] font-extrabold tracking-[0.01em] transition-all cursor-pointer border-t-2 border-x border-b-[4px] shadow-[0_4px_10px_rgba(0,0,0,0.45)] ${
                       hideTutorialInfo
                         ? 'bg-gradient-to-b from-emerald-300 via-emerald-400 to-emerald-600 text-slate-950 border-t-white border-x-emerald-200 border-b-emerald-900'
-                        : 'bg-gradient-to-b from-[#1a375e] via-[#102340] to-[#081326] hover:from-[#23487a] hover:to-[#0e1f3a] text-sky-100 border-t-sky-300/70 border-x-sky-500/40 border-b-[#04060e]'
+                        : 'bg-gradient-to-b from-[#1a375e] via-[#102340] to-[#081326] hover:from-[#23487a] hover:to-[#0e1f3a] text-sky-50 [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] border-t-sky-300/75 border-x-sky-500/45 border-b-[#04060e]'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="leading-tight">[U] {t.menuHideTutorial}</span>
-                      <span className="text-[9.5px] font-mono-num px-1.5 py-0.5 rounded bg-black/45 shrink-0">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="min-w-0 break-words leading-snug">[U] {t.menuHideTutorial}</span>
+                      <span className="text-[10px] font-bold font-mono-num px-1.5 py-0.5 rounded bg-black/55 shrink-0">
                         {hideTutorialInfo ? t.activeTag : t.offTag}
                       </span>
                     </div>
-                    <div className="text-[10px] font-normal opacity-90 mt-0.5 leading-snug">
+                    <div className={`text-[11px] font-medium mt-1 leading-snug ${hideTutorialInfo ? 'text-slate-900' : 'text-sky-100/90'}`}>
                       {t.menuHideTutorialHint}
                     </div>
                   </button>
@@ -7864,12 +7869,12 @@ export default function App() {
                     type="button"
                     data-testid="menu-return-main-menu-btn"
                     onClick={handleReturnToMainMenu}
-                    className="col-span-2 w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-[12px] font-extrabold leading-tight transition-all cursor-pointer bg-gradient-to-b from-rose-500 via-rose-600 to-rose-800 hover:from-rose-400 hover:to-rose-700 text-white border-t-2 border-t-rose-200 border-x border-x-rose-400/60 border-b-[4px] border-b-rose-950 shadow-[0_4px_12px_rgba(0,0,0,0.5)]"
+                    className="col-span-2 w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-[13px] font-extrabold tracking-[0.015em] leading-snug transition-all cursor-pointer bg-gradient-to-b from-rose-500 via-rose-600 to-rose-800 hover:from-rose-400 hover:to-rose-700 text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)] border-t-2 border-t-rose-200 border-x border-x-rose-400/60 border-b-[4px] border-b-rose-950 shadow-[0_4px_12px_rgba(0,0,0,0.5)]"
                   >
-                    <span>
+                    <span className="min-w-0 break-words">
                       🏠 [Q] {lang === 'en' ? 'Return to Main Menu' : 'Regresar al Menú Principal'}
                     </span>
-                    <span className="text-[10px] font-mono-num px-1.5 py-0.5 rounded bg-black/45 text-rose-100 shrink-0">
+                    <span className="text-[10.5px] font-bold font-mono-num px-2 py-0.5 rounded bg-black/55 text-rose-100 shrink-0">
                       [Q]
                     </span>
                   </button>

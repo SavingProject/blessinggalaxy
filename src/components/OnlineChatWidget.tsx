@@ -325,7 +325,7 @@ export const OnlineChatWidget: React.FC<OnlineChatWidgetProps> = ({
           {/* Quick Tag Bar: Click any online commander to @tag them */}
           <div
             data-testid="chat-online-players-bar"
-            className="px-3 py-1.5 bg-slate-900/60 border-b border-slate-800/80 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
+            className="scrollbar-chat-x px-3 py-1.5 bg-slate-900/60 border-b border-slate-800/80 flex items-center gap-1.5 overflow-x-auto"
           >
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 shrink-0 flex items-center gap-0.5">
               <AtSign className="w-3 h-3 text-cyan-400" />

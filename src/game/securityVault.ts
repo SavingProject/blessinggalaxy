@@ -5231,6 +5231,231 @@ export function buildTarArchiveFromBackupFiles(
   return Buffer.concat(chunks);
 }
 
+export interface AdminProjectUploadFileInput {
+  relativePath: string;
+  contentBase64: string;
+}
+
+export interface AdminProjectUploadSkippedItem {
+  relativePath: string;
+  reason: string;
+}
+
+export interface AdminProjectUploadResult {
+  overwrittenPaths: string[];
+  createdPaths: string[];
+  skipped: AdminProjectUploadSkippedItem[];
+  totalBytesWritten: number;
+}
+
+const UPLOAD_BLOCKED_FILE_NAMES = new Set<string>([
+  '.DS_Store',
+  '.env',
+  '.env.local',
+  '.env.production',
+  'player-ingame-wallets.enc',
+  'player-ingame-wallets.backup.enc',
+  'divi-wallets.enc',
+  'divi-wallets.backup.enc',
+]);
+
+const MAX_ADMIN_UPLOAD_FILES_PER_BATCH = 300;
+const MAX_ADMIN_UPLOAD_SINGLE_FILE_BYTES = MAX_SINGLE_BACKUP_FILE_BYTES; // 15 MB por archivo
+
+export function sanitizeAdminUploadRelativePath(
+  rawPath: string
+): { ok: true; normalizedPath: string; segments: string[] } | { ok: false; reason: string } {
+  if (typeof rawPath !== 'string') {
+    return { ok: false, reason: 'Ruta de archivo inválida.' };
+  }
+  if (rawPath.includes('\0')) {
+    return { ok: false, reason: 'La ruta contiene caracteres nulos no permitidos.' };
+  }
+  const normalizedSlashes = rawPath.replace(/\\/g, '/').trim();
+  if (/^[a-zA-Z]:/.test(normalizedSlashes)) {
+    return { ok: false, reason: 'No se permiten rutas absolutas con letra de unidad.' };
+  }
+  const stripped = normalizedSlashes.replace(/^\/+/, '').replace(/\/+$/, '');
+  if (!stripped) {
+    return { ok: false, reason: 'La ruta del archivo está vacía.' };
+  }
+
+  const rawSegments = stripped.split('/').filter((seg) => seg.length > 0 && seg !== '.');
+  if (rawSegments.length === 0) {
+    return { ok: false, reason: 'La ruta del archivo está vacía.' };
+  }
+
+  for (const seg of rawSegments) {
+    if (seg === '..') {
+      return { ok: false, reason: 'Ruta rechazada por seguridad (navegación fuera del proyecto).' };
+    }
+    if (BACKUP_EXCLUDED_DIR_NAMES.has(seg)) {
+      return {
+        ok: false,
+        reason: `La carpeta del sistema "${seg}" está protegida y no puede sobrescribirse.`,
+      };
+    }
+  }
+
+  const fileName = rawSegments[rawSegments.length - 1];
+  if (UPLOAD_BLOCKED_FILE_NAMES.has(fileName)) {
+    return {
+      ok: false,
+      reason: `El archivo protegido "${fileName}" no puede sobrescribirse desde esta sección.`,
+    };
+  }
+
+  return {
+    ok: true,
+    normalizedPath: rawSegments.join('/'),
+    segments: rawSegments,
+  };
+}
+
+/**
+ * Copia/sube uno o varios archivos y carpetas al directorio del juego, creando
+ * subcarpetas faltantes y sustituyendo automáticamente los archivos existentes,
+ * con confinamiento estricto dentro del proyecto y protección contra symlinks/traversal.
+ */
+export function writeUploadedGameProjectFiles(
+  rootDir: string,
+  files: AdminProjectUploadFileInput[],
+  targetBaseDir = ''
+): AdminProjectUploadResult {
+  const resolvedRoot = path.resolve(rootDir);
+  const overwrittenPaths: string[] = [];
+  const createdPaths: string[] = [];
+  const skipped: AdminProjectUploadSkippedItem[] = [];
+  let totalBytesWritten = 0;
+
+  if (!Array.isArray(files) || files.length === 0) {
+    return { overwrittenPaths, createdPaths, skipped, totalBytesWritten };
+  }
+
+  if (files.length > MAX_ADMIN_UPLOAD_FILES_PER_BATCH) {
+    throw new Error(
+      `Se excedió el límite de ${MAX_ADMIN_UPLOAD_FILES_PER_BATCH} archivos por lote.`
+    );
+  }
+
+  // Normalizar carpeta base destino opcional (vacío, '/' o '.' = raíz del proyecto)
+  let cleanBasePrefix = '';
+  const trimmedBaseDir = typeof targetBaseDir === 'string' ? targetBaseDir.trim() : '';
+  const isExplicitRoot =
+    trimmedBaseDir === '' || trimmedBaseDir === '/' || trimmedBaseDir === '.' || trimmedBaseDir === './';
+  if (!isExplicitRoot) {
+    const baseCheck = sanitizeAdminUploadRelativePath(trimmedBaseDir);
+    if (!baseCheck.ok) {
+      throw new Error(`Carpeta destino inválida: ${baseCheck.reason}`);
+    }
+    cleanBasePrefix = baseCheck.normalizedPath;
+  }
+
+  for (const item of files) {
+    const rawRel = typeof item?.relativePath === 'string' ? item.relativePath : '';
+    const combinedRaw = cleanBasePrefix
+      ? `${cleanBasePrefix}/${rawRel.replace(/\\/g, '/').replace(/^\/+/, '')}`
+      : rawRel;
+
+    const pathCheck = sanitizeAdminUploadRelativePath(combinedRaw);
+    if (!pathCheck.ok) {
+      skipped.push({
+        relativePath: rawRel || '(sin nombre)',
+        reason: pathCheck.reason,
+      });
+      continue;
+    }
+
+    const finalRelPath = pathCheck.normalizedPath;
+    const absTargetPath = path.resolve(resolvedRoot, ...pathCheck.segments);
+    if (!absTargetPath.startsWith(resolvedRoot + path.sep)) {
+      skipped.push({
+        relativePath: finalRelPath,
+        reason: 'Ruta fuera del directorio permitido del proyecto.',
+      });
+      continue;
+    }
+
+    if (typeof item?.contentBase64 !== 'string') {
+      skipped.push({
+        relativePath: finalRelPath,
+        reason: 'Contenido de archivo inválido.',
+      });
+      continue;
+    }
+
+    const contentBuf = Buffer.from(item.contentBase64, 'base64');
+    if (contentBuf.length > MAX_ADMIN_UPLOAD_SINGLE_FILE_BYTES) {
+      skipped.push({
+        relativePath: finalRelPath,
+        reason: `El archivo supera el límite máximo permitido de ${Math.round(
+          MAX_ADMIN_UPLOAD_SINGLE_FILE_BYTES / (1024 * 1024)
+        )} MB.`,
+      });
+      continue;
+    }
+
+    // Verificar que ningún directorio intermedio existente ni el archivo destino sea symlink
+    let symlinkBlocked = false;
+    let cursorPath = resolvedRoot;
+    for (let i = 0; i < pathCheck.segments.length; i++) {
+      cursorPath = path.join(cursorPath, pathCheck.segments[i]);
+      if (fs.existsSync(cursorPath)) {
+        const st = fs.lstatSync(cursorPath);
+        if (st.isSymbolicLink()) {
+          symlinkBlocked = true;
+          break;
+        }
+        // Si es un segmento de carpeta pero existe un archivo regular con ese nombre, abortar ese ítem
+        if (i < pathCheck.segments.length - 1 && !st.isDirectory()) {
+          symlinkBlocked = true;
+          break;
+        }
+        // Si es el archivo destino pero existe una carpeta con ese mismo nombre, abortar ese ítem
+        if (i === pathCheck.segments.length - 1 && st.isDirectory()) {
+          symlinkBlocked = true;
+          break;
+        }
+      }
+    }
+
+    if (symlinkBlocked) {
+      skipped.push({
+        relativePath: finalRelPath,
+        reason: 'Ruta bloqueada (enlace simbólico o conflicto entre archivo y carpeta).',
+      });
+      continue;
+    }
+
+    const parentDir = path.dirname(absTargetPath);
+    if (parentDir !== resolvedRoot && !parentDir.startsWith(resolvedRoot + path.sep)) {
+      skipped.push({
+        relativePath: finalRelPath,
+        reason: 'Carpeta padre fuera del directorio permitido.',
+      });
+      continue;
+    }
+
+    const existedBefore = fs.existsSync(absTargetPath);
+    fs.mkdirSync(parentDir, { recursive: true });
+    fs.writeFileSync(absTargetPath, contentBuf);
+    totalBytesWritten += contentBuf.length;
+
+    if (existedBefore) {
+      overwrittenPaths.push(finalRelPath);
+    } else {
+      createdPaths.push(finalRelPath);
+    }
+  }
+
+  return {
+    overwrittenPaths,
+    createdPaths,
+    skipped,
+    totalBytesWritten,
+  };
+}
+
 export interface FreeBaseClaimRegistryRecord {
   claimedPlayerIds: string[];
   claimedIpHashes: string[];

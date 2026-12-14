@@ -2804,7 +2804,7 @@ export const BlessExchangeSwapModal: React.FC<BlessExchangeSwapModalProps> = ({
           </button>
         </header>
 
-        <div className="p-5 space-y-4 max-h-[84vh] overflow-y-auto">
+        <div className="scrollbar-amber p-5 space-y-4 max-h-[84vh] overflow-y-auto">
           {/* Selector de Red Blockchain (EVM) y Token a Utilizar (Configurados y Habilitados por el Admin) */}
           <div
             data-testid="exchange-network-token-selector-panel"

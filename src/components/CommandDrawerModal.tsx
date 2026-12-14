@@ -753,7 +753,7 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                             ? 'Assigning Free Base...'
                             : 'Asignando Base Gratis...'
                           : lang === 'en'
-                          ? 'Base Gratis (Claim Now)'
+                          ? 'Free Base (Claim Now)'
                           : 'Base Gratis'}
                       </button>
                     </div>
@@ -883,7 +883,7 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                                     ? 'Claiming...'
                                     : 'Procesando...'
                                   : lang === 'en'
-                                  ? 'Base Gratis'
+                                  ? 'Free Base'
                                   : 'Base Gratis'}
                               </button>
                             )}

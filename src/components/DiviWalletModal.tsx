@@ -742,7 +742,7 @@ export const DiviWalletModal: React.FC<DiviWalletModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-2 sm:p-4 overflow-y-auto"
+      className="scrollbar-divi fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-2 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-label="WALLET DIVI"
@@ -816,7 +816,7 @@ export const DiviWalletModal: React.FC<DiviWalletModalProps> = ({
         </div>
 
         {/* Contenido Scrollable */}
-        <div className="p-4 sm:p-6 overflow-y-auto space-y-4 flex-1">
+        <div className="scrollbar-divi p-4 sm:p-6 overflow-y-auto space-y-4 flex-1">
           {!effectiveEnabled ? (
             <div
               data-testid="divi-wallet-disabled-banner"

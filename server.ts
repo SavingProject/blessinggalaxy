@@ -557,6 +557,7 @@ import {
   listGameProjectBackupTree,
   readSelectedGameProjectBackupFiles,
   buildTarArchiveFromBackupFiles,
+  writeUploadedGameProjectFiles,
   checkFreeBaseClaimEligibility,
   recordFreeBaseClaim,
   normalizeClientIpForFreeBase,
@@ -14817,6 +14818,90 @@ async function startServer() {
         error:
           (err as Error)?.message ||
           'No se pudo preparar la descarga del backup seleccionado.',
+      });
+    }
+  });
+
+  // Permite al administrador enviar o copiar uno o varios archivos y carpetas al juego sustituyendo los existentes
+  app.post('/api/admin/files/upload', (req, res) => {
+    try {
+      const authHeader = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+      const tokenHeader = String(req.headers['x-admin-token'] || '').trim();
+      const sessionToken =
+        authHeader || tokenHeader || String(req.body?.sessionToken || '').trim();
+      if (!verifyAdminSessionToken(DATA_DIR, sessionToken)) {
+        res.status(401).json({
+          ok: false,
+          error: 'Sesión de administrador no válida o expirada.',
+        });
+        return;
+      }
+
+      const rawFiles = Array.isArray(req.body?.files) ? req.body.files : [];
+      if (rawFiles.length === 0) {
+        res.status(400).json({
+          ok: false,
+          error: 'Selecciona al menos un archivo o carpeta para enviar al juego.',
+        });
+        return;
+      }
+
+      const sanitizedInput = rawFiles
+        .filter(
+          (item: unknown): item is { relativePath: string; contentBase64: string } =>
+            Boolean(
+              item &&
+                typeof item === 'object' &&
+                typeof (item as { relativePath?: unknown }).relativePath === 'string' &&
+                typeof (item as { contentBase64?: unknown }).contentBase64 === 'string'
+            )
+        )
+        .map((item: { relativePath: string; contentBase64: string }) => ({
+          relativePath: item.relativePath,
+          contentBase64: item.contentBase64,
+        }));
+
+      if (sanitizedInput.length === 0) {
+        res.status(400).json({
+          ok: false,
+          error: 'No se recibieron archivos válidos para subir.',
+        });
+        return;
+      }
+
+      const targetBaseDir =
+        typeof req.body?.targetBaseDir === 'string' ? req.body.targetBaseDir.trim() : '';
+
+      const result = writeUploadedGameProjectFiles(
+        process.cwd(),
+        sanitizedInput,
+        targetBaseDir
+      );
+
+      const overwrittenCount = result.overwrittenPaths.length;
+      const createdCount = result.createdPaths.length;
+      const skippedCount = result.skipped.length;
+
+      res.json({
+        ok: true,
+        overwrittenCount,
+        createdCount,
+        skippedCount,
+        totalWrittenCount: overwrittenCount + createdCount,
+        totalBytesWritten: result.totalBytesWritten,
+        overwrittenPaths: result.overwrittenPaths,
+        createdPaths: result.createdPaths,
+        skipped: result.skipped,
+        message: `Actualización completada: ${overwrittenCount} archivo(s) sustituido(s), ${createdCount} nuevo(s)${
+          skippedCount > 0 ? `, ${skippedCount} omitido(s)` : ''
+        }.`,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error:
+          (err as Error)?.message ||
+          'No se pudieron copiar los archivos y carpetas seleccionados al juego.',
       });
     }
   });
