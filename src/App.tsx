@@ -119,12 +119,14 @@ import {
   setGlobalAdminWarModeConfig,
   findPlayerActiveWarModeBattleRoom,
   findJoinableWarModeBattlesForClanAlly,
+  evaluateOpenMapInBattleBaseInteraction,
   getEffectivePlayerMaxZoom,
   getEffectivePlayerMinZoom,
   clampPointToPlayerHomeBasePerimeter,
   getEffectiveAtomicPlasmaMaxDomeRadius,
   shouldEnforceWarModeOutsideBattleShipPerimeter,
   getWarModeWithdrawRequestRemainingMs,
+  canRequestWarModeWithdraw,
   normalizeAdminUnitStatsConfig,
   setGlobalAdminUnitStatsConfig,
 } from './game/rules';
@@ -3806,6 +3808,14 @@ export default function App() {
       }
 
       if (targetBase && !shouldTreatAsMove) {
+        if (!inBattle && targetBase.inBattleZone) {
+          showNotice(
+            lang === 'en'
+              ? `${targetBase.name} is in a Battle Zone. Click the base to check if you can enter the battle for your ally.`
+              : `${targetBase.name} está en Zona de Batalla. Haz clic en la base para ver si puedes acceder a la batalla por tu aliado.`
+          );
+          return;
+        }
         sendAction('fleet_order', {
           order: 'attack_base',
           targetBaseId: targetBase.id,
@@ -3823,9 +3833,11 @@ export default function App() {
     [
       currentPlayerId,
       getActiveSelectedWarshipIds,
+      lang,
       myBase,
       playSelectedFleetTurbineSound,
       sendAction,
+      showNotice,
     ]
   );
 
@@ -3883,8 +3895,12 @@ export default function App() {
             true
           );
         }
-      } else if (wasInBattle && !currentRoomId && myBase) {
-        focusCameraOn(myBase.x, myBase.y, 1.0);
+      } else if (wasInBattle && !currentRoomId) {
+        setSelectedBaseId(null);
+        setSelectedShipIds([]);
+        if (myBase) {
+          focusCameraOn(myBase.x, myBase.y, 1.0);
+        }
       }
     }
   }, [myActiveBattleRoom, currentPlayerId, myBase, focusCameraOn, showNotice]);
@@ -4351,6 +4367,7 @@ export default function App() {
         flagPlacementMode={flagPlacementMode}
         selectedDefenseId={selectedDefenseId}
         graphicsQuality={graphicsQuality}
+        lang={lang}
         shipMovementBufferRef={shipMovementBufferRef}
         onFrameDiagnostics={handleFrameDiagnostics}
         onSelectBase={(b) => {
@@ -5518,87 +5535,192 @@ export default function App() {
                 selectedBase.ownerId &&
                 !selectedBase.isDestroyed &&
                 selectedBase.energy > 0 &&
-                selectedBase.ownerId !== currentPlayer.id && (
-                  <div
-                    data-testid="selected-base-war-only-banner"
-                    className="pointer-events-auto flex flex-wrap items-center gap-2.5 px-4 py-2 rounded-xl bg-[#070d1d]/90 backdrop-blur-md border border-rose-500/55 shadow-lg text-xs"
-                  >
-                    <span className="font-bold text-white">
-                      {selectedBase.name} · {selectedBase.ownerName}
-                    </span>
-                    {(() => {
-                      const sbOwner = world.players[selectedBase.ownerId!];
-                      const sbClan = (world.clans || []).find(
-                        (c) =>
-                          (sbOwner?.clanId && c.id === sbOwner.clanId) ||
-                          (Array.isArray(c.memberIds) && c.memberIds.includes(selectedBase.ownerId!))
-                      );
-                      return sbClan ? (
+                selectedBase.ownerId !== currentPlayer.id &&
+                (() => {
+                  const battleZoneEval = !myActiveBattleRoom
+                    ? evaluateOpenMapInBattleBaseInteraction({
+                        base: selectedBase,
+                        currentPlayerId: currentPlayer.id,
+                        currentPlayerClanId: currentPlayer.clanId,
+                        currentPlayerZoneId: currentPlayer.zoneId,
+                        currentPlayerHasActiveBase: Boolean(
+                          myBase && !myBase.isDestroyed && myBase.energy > 0
+                        ),
+                        activeBattleRooms: world.activeBattleRooms,
+                        clans: world.clans,
+                        warModeConfig: world.warModeConfig,
+                      })
+                    : null;
+                  const isInBattleZone = Boolean(battleZoneEval?.isInBattleZone);
+                  const sbOwner = world.players[selectedBase.ownerId!];
+                  const sbClan = (world.clans || []).find(
+                    (c) =>
+                      (sbOwner?.clanId && c.id === sbOwner.clanId) ||
+                      (Array.isArray(c.memberIds) && c.memberIds.includes(selectedBase.ownerId!))
+                  );
+                  return (
+                    <div
+                      data-testid="selected-base-war-only-banner"
+                      className={`pointer-events-auto flex flex-wrap items-center gap-2.5 px-4 py-2 rounded-xl bg-[#070d1d]/90 backdrop-blur-md border shadow-lg text-xs ${
+                        isInBattleZone ? 'border-amber-500/70' : 'border-rose-500/55'
+                      }`}
+                    >
+                      <span className="font-bold text-white">
+                        {selectedBase.name} · {selectedBase.ownerName}
+                      </span>
+                      {sbClan && (
                         <span
                           data-testid="selected-base-clan-badge"
                           className="px-2 py-0.5 rounded bg-violet-950/90 border border-violet-400/60 text-violet-200 font-bold whitespace-nowrap"
                         >
                           🛡 Clan: {sbClan.name}
                         </span>
-                      ) : null;
-                    })()}
-                    {areOwnersAllied(currentPlayer.id, selectedBase.ownerId, alliancesMap) ? (
-                      <span className="px-2.5 py-0.5 rounded bg-emerald-950/85 border border-emerald-400/60 text-emerald-300 font-bold whitespace-nowrap">
-                        🛡 Aliado de Clan
-                      </span>
-                    ) : !areOwnersAtWar(currentPlayer.id, selectedBase.ownerId, warsMap) ? (
-                      <button
-                        type="button"
-                        data-testid="top-center-declare-war-btn"
-                        onClick={() =>
-                          sendAction('declare_war', {
-                            targetBaseId: selectedBase.id,
-                            targetPlayerId: selectedBase.ownerId,
-                          })
-                        }
-                        className="px-3.5 py-1 rounded-lg bg-gradient-to-b from-rose-500 to-rose-700 hover:from-rose-400 hover:to-rose-600 border-t border-rose-300 border-b-2 border-rose-950 text-white font-extrabold whitespace-nowrap shadow-[0_0_14px_rgba(244,63,94,0.55)] cursor-pointer"
-                      >
-                        Atacar
-                      </button>
-                    ) : (
-                      <>
-                        <span className="px-2 py-0.5 rounded bg-rose-950/90 border border-rose-500/60 text-[10px] font-extrabold uppercase text-rose-300">
-                          En Guerra
+                      )}
+                      {isInBattleZone && battleZoneEval ? (
+                        <>
+                          <span
+                            data-testid="selected-base-in-battle-zone-badge"
+                            className="px-2.5 py-0.5 rounded bg-amber-950/90 border border-amber-400/70 text-amber-200 font-extrabold whitespace-nowrap"
+                          >
+                            {lang === 'en' ? '⚔ In Battle Zone' : '⚔ En Zona de Batalla'}
+                          </span>
+                          {battleZoneEval.relation === 'ally_in_battle' ? (
+                            battleZoneEval.canEnterBattle && battleZoneEval.battleRoomId ? (
+                              <button
+                                type="button"
+                                data-testid="selected-base-join-ally-battle-btn"
+                                onClick={() =>
+                                  sendAction('war_mode_join_battle', {
+                                    battleId: battleZoneEval.battleRoomId,
+                                  })
+                                }
+                                className="px-3.5 py-1 rounded-lg bg-gradient-to-b from-sky-500 to-sky-700 hover:from-sky-400 hover:to-sky-600 border-t border-sky-300 border-b-2 border-sky-950 text-white font-extrabold whitespace-nowrap shadow-[0_0_14px_rgba(56,189,248,0.5)] cursor-pointer"
+                              >
+                                {lang === 'en'
+                                  ? '⚔ Enter Battle & Help Ally'
+                                  : '⚔ Acceder a la Batalla y Ayudar'}
+                              </button>
+                            ) : (
+                              <span
+                                data-testid="selected-base-battle-zone-blocked-badge"
+                                className="px-2.5 py-0.5 rounded bg-slate-800/90 border border-slate-600 text-slate-300 font-semibold whitespace-nowrap"
+                              >
+                                {battleZoneEval.blockedReason === 'side_full'
+                                  ? lang === 'en'
+                                    ? `Ally side full (${battleZoneEval.allySideCount}/${battleZoneEval.maxPlayersPerSide})`
+                                    : `Bando aliado lleno (${battleZoneEval.allySideCount}/${battleZoneEval.maxPlayersPerSide})`
+                                  : battleZoneEval.blockedReason === 'no_active_base'
+                                  ? lang === 'en'
+                                    ? 'Active Star Base required to join'
+                                    : 'Requiere Base Estelar activa para entrar'
+                                  : lang === 'en'
+                                  ? 'Cannot join under battle conditions'
+                                  : 'No disponible según condiciones de batalla'}
+                              </span>
+                            )
+                          ) : battleZoneEval.relation === 'enemy_battling_ally' ? (
+                            battleZoneEval.canEnterBattle && battleZoneEval.battleRoomId ? (
+                              <button
+                                type="button"
+                                data-testid="selected-base-attack-ally-battle-btn"
+                                onClick={() =>
+                                  sendAction('war_mode_join_battle', {
+                                    battleId: battleZoneEval.battleRoomId,
+                                  })
+                                }
+                                className="px-3.5 py-1 rounded-lg bg-gradient-to-b from-rose-500 to-rose-700 hover:from-rose-400 hover:to-rose-600 border-t border-rose-300 border-b-2 border-rose-950 text-white font-extrabold whitespace-nowrap shadow-[0_0_14px_rgba(244,63,94,0.55)] cursor-pointer"
+                              >
+                                {lang === 'en'
+                                  ? '⚔ Attack & Enter Battle (Help Ally)'
+                                  : '⚔ Atacar y Entrar a la Batalla (Ayudar Aliado)'}
+                              </button>
+                            ) : (
+                              <span
+                                data-testid="selected-base-battle-zone-blocked-badge"
+                                className="px-2.5 py-0.5 rounded bg-slate-800/90 border border-slate-600 text-slate-300 font-semibold whitespace-nowrap"
+                              >
+                                {battleZoneEval.blockedReason === 'side_full'
+                                  ? lang === 'en'
+                                    ? `Ally side full (${battleZoneEval.allySideCount}/${battleZoneEval.maxPlayersPerSide})`
+                                    : `Bando aliado lleno (${battleZoneEval.allySideCount}/${battleZoneEval.maxPlayersPerSide})`
+                                  : battleZoneEval.blockedReason === 'no_active_base'
+                                  ? lang === 'en'
+                                    ? 'Active Star Base required'
+                                    : 'Requiere Base Estelar activa'
+                                  : lang === 'en'
+                                  ? 'Cannot attack under battle conditions'
+                                  : 'No disponible según condiciones de batalla'}
+                              </span>
+                            )
+                          ) : (
+                            <span
+                              data-testid="selected-base-battle-zone-locked-badge"
+                              className="px-2.5 py-0.5 rounded bg-rose-950/85 border border-rose-500/50 text-rose-200 font-bold whitespace-nowrap"
+                            >
+                              {lang === 'en'
+                                ? '🔒 Cannot be attacked'
+                                : '🔒 No se puede atacar'}
+                            </span>
+                          )}
+                        </>
+                      ) : areOwnersAllied(currentPlayer.id, selectedBase.ownerId, alliancesMap) ? (
+                        <span className="px-2.5 py-0.5 rounded bg-emerald-950/85 border border-emerald-400/60 text-emerald-300 font-bold whitespace-nowrap">
+                          {lang === 'en' ? '🛡 Clan Ally' : '🛡 Aliado de Clan'}
                         </span>
-                        {world.warModeConfig?.enabled && !myActiveBattleRoom && (
-                          <button
-                            type="button"
-                            data-testid="top-center-declare-war-btn"
-                            onClick={() =>
-                              sendAction('declare_war', {
-                                targetBaseId: selectedBase.id,
-                                targetPlayerId: selectedBase.ownerId,
-                              })
-                            }
-                            className="px-3.5 py-1 rounded-lg bg-gradient-to-b from-rose-500 to-rose-700 hover:from-rose-400 hover:to-rose-600 border-t border-rose-300 border-b-2 border-rose-950 text-white font-extrabold whitespace-nowrap shadow-[0_0_14px_rgba(244,63,94,0.55)] cursor-pointer"
-                          >
-                            Atacar
-                          </button>
-                        )}
-                        {(currentPlayer.declaredWarOnIds || []).includes(selectedBase.ownerId) && (
-                          <button
-                            type="button"
-                            data-testid="top-center-suspend-war-btn"
-                            onClick={() =>
-                              sendAction('suspend_war', {
-                                targetBaseId: selectedBase.id,
-                                targetPlayerId: selectedBase.ownerId,
-                              })
-                            }
-                            className="px-3 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold whitespace-nowrap cursor-pointer"
-                          >
-                            Suspender Guerra
-                          </button>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )}
+                      ) : !areOwnersAtWar(currentPlayer.id, selectedBase.ownerId, warsMap) ? (
+                        <button
+                          type="button"
+                          data-testid="top-center-declare-war-btn"
+                          onClick={() =>
+                            sendAction('declare_war', {
+                              targetBaseId: selectedBase.id,
+                              targetPlayerId: selectedBase.ownerId,
+                            })
+                          }
+                          className="px-3.5 py-1 rounded-lg bg-gradient-to-b from-rose-500 to-rose-700 hover:from-rose-400 hover:to-rose-600 border-t border-rose-300 border-b-2 border-rose-950 text-white font-extrabold whitespace-nowrap shadow-[0_0_14px_rgba(244,63,94,0.55)] cursor-pointer"
+                        >
+                          {lang === 'en' ? 'Attack' : 'Atacar'}
+                        </button>
+                      ) : (
+                        <>
+                          <span className="px-2 py-0.5 rounded bg-rose-950/90 border border-rose-500/60 text-[10px] font-extrabold uppercase text-rose-300">
+                            {lang === 'en' ? 'At War' : 'En Guerra'}
+                          </span>
+                          {world.warModeConfig?.enabled && !myActiveBattleRoom && (
+                            <button
+                              type="button"
+                              data-testid="top-center-declare-war-btn"
+                              onClick={() =>
+                                sendAction('declare_war', {
+                                  targetBaseId: selectedBase.id,
+                                  targetPlayerId: selectedBase.ownerId,
+                                })
+                              }
+                              className="px-3.5 py-1 rounded-lg bg-gradient-to-b from-rose-500 to-rose-700 hover:from-rose-400 hover:to-rose-600 border-t border-rose-300 border-b-2 border-rose-950 text-white font-extrabold whitespace-nowrap shadow-[0_0_14px_rgba(244,63,94,0.55)] cursor-pointer"
+                            >
+                              {lang === 'en' ? 'Attack' : 'Atacar'}
+                            </button>
+                          )}
+                          {(currentPlayer.declaredWarOnIds || []).includes(selectedBase.ownerId) && (
+                            <button
+                              type="button"
+                              data-testid="top-center-suspend-war-btn"
+                              onClick={() =>
+                                sendAction('suspend_war', {
+                                  targetBaseId: selectedBase.id,
+                                  targetPlayerId: selectedBase.ownerId,
+                                })
+                              }
+                              className="px-3 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold whitespace-nowrap cursor-pointer"
+                            >
+                              {lang === 'en' ? 'Suspend War' : 'Suspender Guerra'}
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
 
               {!hideTutorialInfo && selectedBase && (
                 <div
@@ -5780,8 +5902,132 @@ export default function App() {
                       !selectedBase.isDestroyed &&
                       selectedBase.energy > 0 &&
                       selectedBase.ownerId !== currentPlayer.id &&
-                      !areOwnersAllied(currentPlayer.id, selectedBase.ownerId, alliancesMap) &&
                       (() => {
+                        const battleZoneEval = !myActiveBattleRoom
+                          ? evaluateOpenMapInBattleBaseInteraction({
+                              base: selectedBase,
+                              currentPlayerId: currentPlayer.id,
+                              currentPlayerClanId: currentPlayer.clanId,
+                              currentPlayerZoneId: currentPlayer.zoneId,
+                              currentPlayerHasActiveBase: Boolean(
+                                myBase && !myBase.isDestroyed && myBase.energy > 0
+                              ),
+                              activeBattleRooms: world.activeBattleRooms,
+                              clans: world.clans,
+                              warModeConfig: world.warModeConfig,
+                            })
+                          : null;
+
+                        if (battleZoneEval?.isInBattleZone) {
+                          return (
+                            <div className="flex flex-wrap items-center gap-2">
+                              {areOwnersAllied(
+                                currentPlayer.id,
+                                selectedBase.ownerId,
+                                alliancesMap
+                              ) && (
+                                <span className="px-2.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-500/50 text-emerald-300 font-bold">
+                                  {lang === 'en' ? '🛡 Clan Ally Base' : '🛡 Base Aliada de Clan'}
+                                </span>
+                              )}
+                              <span
+                                data-testid="selected-base-in-battle-zone-badge"
+                                className="px-2.5 py-0.5 rounded bg-amber-950/90 border border-amber-400/70 text-amber-200 font-extrabold whitespace-nowrap"
+                              >
+                                {lang === 'en' ? '⚔ In Battle Zone' : '⚔ En Zona de Batalla'}
+                              </span>
+                              {battleZoneEval.relation === 'ally_in_battle' ? (
+                                battleZoneEval.canEnterBattle && battleZoneEval.battleRoomId ? (
+                                  <button
+                                    type="button"
+                                    data-testid="selected-base-join-ally-battle-btn"
+                                    onClick={() =>
+                                      sendAction('war_mode_join_battle', {
+                                        battleId: battleZoneEval.battleRoomId,
+                                      })
+                                    }
+                                    className="px-3.5 py-1 rounded-lg bg-gradient-to-b from-sky-500 to-sky-700 hover:from-sky-400 hover:to-sky-600 border-t border-sky-300 border-b-2 border-sky-950 text-white font-extrabold whitespace-nowrap shadow-[0_0_14px_rgba(56,189,248,0.5)] cursor-pointer"
+                                  >
+                                    {lang === 'en'
+                                      ? '⚔ Enter Battle & Help Ally'
+                                      : '⚔ Acceder a la Batalla y Ayudar'}
+                                  </button>
+                                ) : (
+                                  <span
+                                    data-testid="selected-base-battle-zone-blocked-badge"
+                                    className="px-2.5 py-0.5 rounded bg-slate-800/90 border border-slate-600 text-slate-300 font-semibold whitespace-nowrap"
+                                  >
+                                    {battleZoneEval.blockedReason === 'side_full'
+                                      ? lang === 'en'
+                                        ? `Ally side full (${battleZoneEval.allySideCount}/${battleZoneEval.maxPlayersPerSide})`
+                                        : `Bando aliado lleno (${battleZoneEval.allySideCount}/${battleZoneEval.maxPlayersPerSide})`
+                                      : battleZoneEval.blockedReason === 'no_active_base'
+                                      ? lang === 'en'
+                                        ? 'Active Star Base required to join'
+                                        : 'Requiere Base Estelar activa para entrar'
+                                      : lang === 'en'
+                                      ? 'Cannot join under battle conditions'
+                                      : 'No disponible según condiciones de batalla'}
+                                  </span>
+                                )
+                              ) : battleZoneEval.relation === 'enemy_battling_ally' ? (
+                                battleZoneEval.canEnterBattle && battleZoneEval.battleRoomId ? (
+                                  <button
+                                    type="button"
+                                    data-testid="selected-base-attack-ally-battle-btn"
+                                    onClick={() =>
+                                      sendAction('war_mode_join_battle', {
+                                        battleId: battleZoneEval.battleRoomId,
+                                      })
+                                    }
+                                    className="px-3.5 py-1 rounded-lg bg-gradient-to-b from-rose-500 to-rose-700 hover:from-rose-400 hover:to-rose-600 border-t border-rose-300 border-b-2 border-rose-950 text-white font-extrabold whitespace-nowrap shadow-[0_0_14px_rgba(244,63,94,0.55)] cursor-pointer"
+                                  >
+                                    {lang === 'en'
+                                      ? '⚔ Attack & Enter Battle (Help Ally)'
+                                      : '⚔ Atacar y Entrar a la Batalla (Ayudar Aliado)'}
+                                  </button>
+                                ) : (
+                                  <span
+                                    data-testid="selected-base-battle-zone-blocked-badge"
+                                    className="px-2.5 py-0.5 rounded bg-slate-800/90 border border-slate-600 text-slate-300 font-semibold whitespace-nowrap"
+                                  >
+                                    {battleZoneEval.blockedReason === 'side_full'
+                                      ? lang === 'en'
+                                        ? `Ally side full (${battleZoneEval.allySideCount}/${battleZoneEval.maxPlayersPerSide})`
+                                        : `Bando aliado lleno (${battleZoneEval.allySideCount}/${battleZoneEval.maxPlayersPerSide})`
+                                      : battleZoneEval.blockedReason === 'no_active_base'
+                                      ? lang === 'en'
+                                        ? 'Active Star Base required'
+                                        : 'Requiere Base Estelar activa'
+                                      : lang === 'en'
+                                      ? 'Cannot attack under battle conditions'
+                                      : 'No disponible según condiciones de batalla'}
+                                  </span>
+                                )
+                              ) : (
+                                <span
+                                  data-testid="selected-base-battle-zone-locked-badge"
+                                  className="px-2.5 py-0.5 rounded bg-rose-950/85 border border-rose-500/50 text-rose-200 font-bold whitespace-nowrap"
+                                >
+                                  {lang === 'en'
+                                    ? '🔒 Cannot be attacked'
+                                    : '🔒 No se puede atacar'}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        }
+
+                        if (areOwnersAllied(currentPlayer.id, selectedBase.ownerId, alliancesMap)) {
+                          return (
+                            <div className="flex items-center gap-2">
+                              <span className="px-2.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-500/50 text-emerald-300 font-bold">
+                                {lang === 'en' ? '🛡 Clan Ally Base' : '🛡 Base Aliada de Clan'}
+                              </span>
+                            </div>
+                          );
+                        }
+
                         const isAtWar = areOwnersAtWar(
                           currentPlayer.id,
                           selectedBase.ownerId,
@@ -5790,7 +6036,7 @@ export default function App() {
                         const iDeclaredWar = (
                           currentPlayer.declaredWarOnIds || []
                         ).includes(selectedBase.ownerId);
-                         const minWarDist = Math.round(
+                        const minWarDist = Math.round(
                           getMinWarDeclarationDistanceFromBase(selectedBase.level)
                             .minCenterDistance
                         );
@@ -5866,15 +6112,6 @@ export default function App() {
                           </div>
                         );
                       })()}
-                    {selectedBase.ownerId &&
-                      selectedBase.ownerId !== currentPlayer.id &&
-                      areOwnersAllied(currentPlayer.id, selectedBase.ownerId, alliancesMap) && (
-                        <div className="flex items-center gap-2">
-                          <span className="px-2.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-500/50 text-emerald-300 font-bold">
-                            🛡 Base Aliada de Clan
-                          </span>
-                        </div>
-                      )}
                   </div>
 
                   {/* When the player selects their own base, allow 1-click selection of any installed defense to place it anywhere in range */}
@@ -5936,7 +6173,12 @@ export default function App() {
                         : selectedShip.isPirate
                         ? (() => {
                             const pSt = getPirateStatsForLevel(selectedShip.level || 1);
-                            return `Vida ${Math.round(selectedShip.energy)}/${pSt.maxEnergy} · Cañones Plasma ${pSt.plasmaCannonPower} / Láser Corto ${pSt.shortLaserPower} (280°) · Vel ${Math.round(Math.hypot(selectedShip.vx, selectedShip.vy) || selectedShip.speed)} · Cristal Robado: ${Math.round(selectedShip.cargoCrystals)} (${selectedShip.pirateBasesRobbed || 0}/10 bases)`;
+                            const pBlocks = Math.round(
+                              typeof selectedShip.pirateStoredBlocks === 'number'
+                                ? selectedShip.pirateStoredBlocks
+                                : pSt.initialBlocks
+                            );
+                            return `Vida ${Math.round(selectedShip.energy)}/${pSt.maxEnergy} · Cañones Plasma ${pSt.plasmaCannonPower} / Láser Corto ${pSt.shortLaserPower} (280°) · Vel ${Math.round(Math.hypot(selectedShip.vx, selectedShip.vy) || selectedShip.speed)} · Block: ${pBlocks.toLocaleString()} · Cristal Robado: ${Math.round(selectedShip.cargoCrystals)} (${selectedShip.pirateBasesRobbed || 0}/10 bases)`;
                           })()
                         : SHIP_CATALOG[selectedShip.typeId].isHarvester
                         ? `Vida ${Math.round(selectedShip.energy)}/${selectedShip.maxEnergy} · Recolecta ${selectedShip.cargoCapacity} Cristal · Vel ${selectedShip.speed}`
@@ -6087,23 +6329,46 @@ export default function App() {
                 </button>
               )}
 
-              {myActiveBattleRoom && !myActiveBattleRoom.conclusionState && (
-                <button
-                  type="button"
-                  data-testid="war-mode-withdraw-battle-btn"
-                  onClick={() =>
-                    sendAction('war_mode_leave_battle', { battleId: myActiveBattleRoom.id })
-                  }
-                  title={
-                    lang === 'en'
+              {myActiveBattleRoom &&
+                !myActiveBattleRoom.conclusionState &&
+                (() => {
+                  const withdrawCheck = canRequestWarModeWithdraw({
+                    room: myActiveBattleRoom,
+                    playerId: currentPlayerId,
+                  });
+                  const isWithdrawBlocked = !withdrawCheck.allowed;
+                  const blockedTitle =
+                    withdrawCheck.reason === 'own_request_pending'
+                      ? lang === 'en'
+                        ? `Your surrender request is already active waiting for ${withdrawCheck.targetApproverName || 'your opponent'}`
+                        : `Tu solicitud de rendición ya está vigente esperando respuesta de ${withdrawCheck.targetApproverName || 'tu contrincante'}`
+                      : withdrawCheck.reason === 'other_request_pending'
+                      ? lang === 'en'
+                        ? `You cannot request surrender while ${withdrawCheck.activeRequesterName || 'your opponent'}'s surrender request is active`
+                        : `No puedes solicitar rendición mientras la solicitud de rendición de ${withdrawCheck.activeRequesterName || 'tu contrincante'} esté vigente`
+                      : lang === 'en'
                       ? 'Withdraw from the Battle Room (primary opponents require opponent approval and pay BLOCK; allies withdraw immediately paying BLOCK)'
-                      : 'Retirarse de la Sala de Batalla (los primeros contrincantes requieren visto bueno del rival y pagan BLOCK; aliados pagan BLOCK)'
-                  }
-                  className="px-2 py-1 rounded bg-gradient-to-b from-rose-500 to-rose-700 hover:from-rose-400 hover:to-rose-600 border-b-2 border-rose-950 text-white text-[11px] font-extrabold whitespace-nowrap shadow cursor-pointer"
-                >
-                  🏳 {lang === 'en' ? 'Withdraw' : 'Retirarse'}
-                </button>
-              )}
+                      : 'Retirarse de la Sala de Batalla (los primeros contrincantes requieren visto bueno del rival y pagan BLOCK; aliados pagan BLOCK)';
+                  return (
+                    <button
+                      type="button"
+                      data-testid="war-mode-withdraw-battle-btn"
+                      disabled={isWithdrawBlocked}
+                      onClick={() => {
+                        if (isWithdrawBlocked) return;
+                        sendAction('war_mode_leave_battle', { battleId: myActiveBattleRoom.id });
+                      }}
+                      title={blockedTitle}
+                      className={`px-2 py-1 rounded border-b-2 text-white text-[11px] font-extrabold whitespace-nowrap shadow ${
+                        isWithdrawBlocked
+                          ? 'bg-slate-700/80 border-slate-900 opacity-55 cursor-not-allowed'
+                          : 'bg-gradient-to-b from-rose-500 to-rose-700 hover:from-rose-400 hover:to-rose-600 border-rose-950 cursor-pointer'
+                      }`}
+                    >
+                      🏳 {lang === 'en' ? 'Withdraw' : 'Retirarse'}
+                    </button>
+                  );
+                })()}
             </div>
           </div>
 

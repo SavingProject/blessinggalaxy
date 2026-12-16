@@ -72,9 +72,14 @@ import {
   PIRATE_MAX_BASES_ROBBED,
   PIRATE_HEAL_LIFE_PER_CRYSTAL,
   PIRATE_DESTRUCTION_CRYSTAL_REWARD_RATIO,
+  PIRATE_LEVEL_1_BLOCKS,
+  PIRATE_BLOCKS_INCREMENT_PER_LEVEL,
+  PIRATE_HITS_PER_BLOCK_DROP,
+  PIRATE_DESTRUCTION_BLOCK_REWARD_RATIO,
   getInitialPirateSpawnTimestamp,
   getNextPirateLevelAfterCycle,
   getNextPirateRespawnTimestamp,
+  getPirateInitialBlocksForLevel,
   getPirateStatsForLevel,
   shouldPirateActivateEscapeBooster,
   getPirateEffectiveSpeed,
@@ -82,6 +87,9 @@ import {
   calculatePirateCrystalStealAmount,
   recoverPirateEnergyWithCrystals,
   calculatePirateDestructionCrystalReward,
+  applyPlayerHitToPirateBlocks,
+  calculatePirateDestructionBlockReward,
+  getCrystalNodeRegenDurationMs,
   getGalaxyBaseBandBounds,
   isPointOutsideBaseBand,
   findRandomPirateSpawnPosition,
@@ -310,6 +318,7 @@ import {
   getWarModeWithdrawRequestAutoApproveAt,
   isWarModeWithdrawRequestAutoApproveDue,
   getWarModeWithdrawRequestRemainingMs,
+  canRequestWarModeWithdraw,
   generateUniqueRandomCommanderUsername,
   rollRebuiltBaseKit,
   getDestroyedBaseReconstructionStatus,
@@ -473,7 +482,7 @@ test('galaxy constants match specification (180 bases across 6 zones, 0 initial 
   assert.equal(world.bases.length, 180);
   assert.equal(INITIAL_PLAYER_BLOCKS, 0);
   assert.equal(MAX_CRYSTAL_CAPACITY, 5000);
-  assert.equal(CRYSTAL_REGEN_DURATION_MS, 1_200_000);
+  assert.equal(CRYSTAL_REGEN_DURATION_MS, 1_680_000);
   assert.equal(HARVESTER_MINING_DURATION_MS, 7000);
   assert.equal(HARVESTER_DEPOSIT_DURATION_MS, 2000);
   assert.equal(HARVESTER_BASE_DOCK_DISTANCE, 152);
@@ -705,7 +714,11 @@ test('crystal node starts at 5000, depletes on harvest, blocks harvesting for 5 
   assert.equal(step3.updatedNode.remaining, 0);
 
   const at20Min = t0 + 1000 + 1_200_000;
-  const restored = updateCrystalNodeState(step2.updatedNode, at20Min);
+  const stillDepleted = updateCrystalNodeState(step2.updatedNode, at20Min);
+  assert.equal(stillDepleted.remaining, 0);
+
+  const at28Min = t0 + 1000 + 1_680_000;
+  const restored = updateCrystalNodeState(step2.updatedNode, at28Min);
   assert.equal(restored.remaining, 5000);
   assert.equal(restored.depletedAt, null);
 });
@@ -1088,8 +1101,8 @@ test('pirate ships specification: 15 distinct ships (+5 added), 10m staggered in
   assert.equal(PIRATE_SHORT_LASER_POWER, 18);
   assert.equal(PIRATE_FIRE_ARC_DEGREES, 280);
   assert.equal(PIRATE_BASE_DETECTION_DISTANCE, 10000);
-  assert.equal(PIRATE_STEAL_MIN_CRYSTALS, 10);
-  assert.equal(PIRATE_STEAL_MAX_CRYSTALS, 500);
+  assert.equal(PIRATE_STEAL_MIN_CRYSTALS, 11);
+  assert.equal(PIRATE_STEAL_MAX_CRYSTALS, 560);
   assert.equal(PIRATE_STEAL_DURATION_MS, 7000);
   assert.equal(PIRATE_MAX_BASES_ROBBED, 10);
   assert.equal(PIRATE_HEAL_LIFE_PER_CRYSTAL, 3);
@@ -1185,11 +1198,11 @@ test('pirate ships specification: 15 distinct ships (+5 added), 10m staggered in
   assert.equal(isTargetWithinPirateFireArc(100, 100, 0, 20, 180), true); // ~135 deg (within ±140°)
   assert.equal(isTargetWithinPirateFireArc(100, 100, 0, 0, 100), false); // 180 deg directly behind
 
-  // Crystal stealing amount between 10 and 500, capped by base owner's crystals
+  // Crystal stealing amount between 11 and 560 (+12%), capped by base owner's crystals
   assert.equal(calculatePirateCrystalStealAmount(0, 0.5), 0);
   assert.equal(calculatePirateCrystalStealAmount(7, 0.9), 7);
-  assert.equal(calculatePirateCrystalStealAmount(1000, 0), 10);
-  assert.equal(calculatePirateCrystalStealAmount(1000, 0.99999), 500);
+  assert.equal(calculatePirateCrystalStealAmount(1000, 0), 11);
+  assert.equal(calculatePirateCrystalStealAmount(1000, 0.99999), 560);
   assert.equal(calculatePirateCrystalStealAmount(120, 0.99999), 120);
 
   // Pirate self-healing: 1 crystal recovers 3 life
@@ -2041,28 +2054,28 @@ test('Crystal Mine expansion at Base Level 10 (10,000 Crystal, 2x visual, +30% r
   assert.equal(LEVEL_10_CRYSTAL_REGEN_INCREASE_RATIO, 0.30);
   assert.equal(LEVEL_20_CRYSTAL_REGEN_INCREASE_RATIO, 0.20);
 
-  // Base Levels 1..9 -> 5000 capacity, 1 visual cluster, 1,200,000 ms (20 min) recovery
+  // Base Levels 1..9 -> 5000 capacity, 1 visual cluster, 1,680,000 ms (28 min; +40%) recovery
   const specsLv1 = getCrystalMineSpecsForBaseLevel(1);
   assert.equal(specsLv1.maxCapacity, 5000);
   assert.equal(specsLv1.visualClusterCount, 1);
-  assert.equal(specsLv1.regenDurationMs, 1_200_000);
+  assert.equal(specsLv1.regenDurationMs, 1_680_000);
 
   const specsLv9 = getCrystalMineSpecsForBaseLevel(9);
   assert.equal(specsLv9.maxCapacity, 5000);
   assert.equal(specsLv9.visualClusterCount, 1);
-  assert.equal(specsLv9.regenDurationMs, 1_200_000);
+  assert.equal(specsLv9.regenDurationMs, 1_680_000);
 
-  // Base Levels 10..19 -> 10,000 capacity, 2 visual clusters, +30% recovery time (1,560,000 ms)
+  // Base Levels 10..19 -> 10,000 capacity, 2 visual clusters, +30% recovery time (2,184,000 ms)
   const specsLv10 = getCrystalMineSpecsForBaseLevel(10);
   assert.equal(specsLv10.maxCapacity, 10000);
   assert.equal(specsLv10.visualClusterCount, 2);
-  assert.equal(specsLv10.regenDurationMs, 1_560_000);
+  assert.equal(specsLv10.regenDurationMs, 2_184_000);
 
-  // Base Level 20 -> 15,000 capacity, 3 visual clusters, +20% additional recovery time (1,872,000 ms)
+  // Base Level 20 -> 15,000 capacity, 3 visual clusters, +20% additional recovery time (2,620,800 ms)
   const specsLv20 = getCrystalMineSpecsForBaseLevel(20);
   assert.equal(specsLv20.maxCapacity, 15000);
   assert.equal(specsLv20.visualClusterCount, 3);
-  assert.equal(specsLv20.regenDurationMs, 1_872_000);
+  assert.equal(specsLv20.regenDurationMs, 2_620_800);
 
   // Upgrading base from Lv 9 -> Lv 10 adds +5,000 crystals and sets maxCapacity = 10,000
   let node: CrystalNodeState = {
@@ -2072,30 +2085,30 @@ test('Crystal Mine expansion at Base Level 10 (10,000 Crystal, 2x visual, +30% r
     y: 1000,
     remaining: 4200,
     maxCapacity: 5000,
-    regenDurationMs: 1_200_000,
+    regenDurationMs: 1_680_000,
     depletedAt: null,
   };
   node = syncCrystalNodeForBaseLevel(node, 10);
   assert.equal(node.maxCapacity, 10000);
   assert.equal(node.remaining, 9200);
-  assert.equal(node.regenDurationMs, 1_560_000);
+  assert.equal(node.regenDurationMs, 2_184_000);
 
   // Upgrading base to Lv 20 adds +5,000 crystals and sets maxCapacity = 15,000
   node = syncCrystalNodeForBaseLevel(node, 20);
   assert.equal(node.maxCapacity, 15000);
   assert.equal(node.remaining, 14200);
-  assert.equal(node.regenDurationMs, 1_872_000);
+  assert.equal(node.regenDurationMs, 2_620_800);
 
-  // Depletion and regeneration at Level 20 takes 1,872,000 ms and restores 15,000 crystals
+  // Depletion and regeneration at Level 20 takes 2,620,800 ms and restores 15,000 crystals
   const depletedRes = harvestFromCrystalNode(node, 20000, 1000, 20);
   assert.equal(depletedRes.updatedNode.remaining, 0);
   assert.equal(depletedRes.updatedNode.depletedAt, 1000);
 
-  const midCheck = updateCrystalNodeState(depletedRes.updatedNode, 1000 + 1_560_000, 20);
+  const midCheck = updateCrystalNodeState(depletedRes.updatedNode, 1000 + 2_184_000, 20);
   assert.equal(midCheck.remaining, 0);
   assert.equal(midCheck.depletedAt, 1000);
 
-  const fullCheck = updateCrystalNodeState(depletedRes.updatedNode, 1000 + 1_872_000, 20);
+  const fullCheck = updateCrystalNodeState(depletedRes.updatedNode, 1000 + 2_620_800, 20);
   assert.equal(fullCheck.remaining, 15000);
   assert.equal(fullCheck.depletedAt, null);
 });
@@ -7246,11 +7259,11 @@ import {
 } from './rules';
 
 test('Crystal Mine 20-minute recovery, +25% Crystal cost on all Crystal purchases, Atomic Plasma 50,000 Block cost, and per-player independent Atomic Plasma cooldown on use', () => {
-  // 1. Crystal Mine recovery time is 20 minutes (1,200,000 ms)
-  assert.equal(CRYSTAL_REGEN_DURATION_MS, 20 * 60 * 1000);
-  assert.equal(getCrystalMineSpecsForBaseLevel(1).regenDurationMs, 1_200_000);
-  assert.equal(getCrystalMineSpecsForBaseLevel(10).regenDurationMs, 1_560_000);
-  assert.equal(getCrystalMineSpecsForBaseLevel(20).regenDurationMs, 1_872_000);
+  // 1. Crystal Mine recovery time is 28 minutes (1,680,000 ms; +40% sobre 20 min)
+  assert.equal(CRYSTAL_REGEN_DURATION_MS, 28 * 60 * 1000);
+  assert.equal(getCrystalMineSpecsForBaseLevel(1).regenDurationMs, 1_680_000);
+  assert.equal(getCrystalMineSpecsForBaseLevel(10).regenDurationMs, 2_184_000);
+  assert.equal(getCrystalMineSpecsForBaseLevel(20).regenDurationMs, 2_620_800);
 
   // 2. +25% Crystal cost on all items where Crystal is spent to purchase (Block costs unchanged)
   assert.equal(SHIP_CATALOG.recolector.buildCrystals, 100);
@@ -10573,6 +10586,225 @@ test('War Mode 2-hour automatic withdrawal timeout triggers payment/withdrawal a
     pool.add(nextName.toLowerCase());
   }
 });
+
+test('Pirate ships carry level-scaled Block (25 at Lv1, +15/level, reset to 25 at Lv1), drop 1 Block every 5 player hits, grant 90% remaining Block on destruction, steal +12% crystals, and crystal mines take +40% longer to regenerate', () => {
+  assert.equal(PIRATE_LEVEL_1_BLOCKS, 25);
+  assert.equal(PIRATE_BLOCKS_INCREMENT_PER_LEVEL, 15);
+  assert.equal(PIRATE_HITS_PER_BLOCK_DROP, 5);
+  assert.equal(PIRATE_DESTRUCTION_BLOCK_REWARD_RATIO, 0.9);
+
+  // Level-scaled Block progression and reset to Lv1
+  assert.equal(getPirateInitialBlocksForLevel(1), 25);
+  assert.equal(getPirateInitialBlocksForLevel(2), 40);
+  assert.equal(getPirateInitialBlocksForLevel(3), 55);
+  assert.equal(getPirateInitialBlocksForLevel(10), 160);
+  assert.equal(getPirateStatsForLevel(1).initialBlocks, 25);
+  assert.equal(getPirateStatsForLevel(4).initialBlocks, 70);
+  const nextAfterMax = getNextPirateLevelAfterCycle(10, 'destroyed');
+  assert.equal(nextAfterMax, 1);
+  assert.equal(getPirateInitialBlocksForLevel(nextAfterMax), 25);
+
+  // Spawned pirate ship carries initial Block and +12% crystal cargo capacity
+  const lv1Pirate = createPirateShipInstance({ slotIndex: 0, x: 5000, y: 5000, angle: 0, level: 1 });
+  const lv3Pirate = createPirateShipInstance({ slotIndex: 1, x: 6000, y: 6000, angle: 0, level: 3 });
+  assert.equal(lv1Pirate.pirateStoredBlocks, 25);
+  assert.equal(lv1Pirate.pirateHitCounter, 0);
+  assert.equal(lv1Pirate.cargoCapacity, 5600);
+  assert.equal(lv3Pirate.pirateStoredBlocks, 55);
+
+  // Every 5 player hits subtracts 1 Block from pirate and awards 1 Block to hitting player
+  let pBlocks = 25;
+  let pHits = 0;
+  let playerEarnedFromHits = 0;
+  for (let i = 1; i <= 12; i++) {
+    const res = applyPlayerHitToPirateBlocks({ currentBlocks: pBlocks, currentHitCount: pHits });
+    pBlocks = res.updatedBlocks;
+    pHits = res.updatedHitCount;
+    playerEarnedFromHits += res.blocksAwardedToAttacker;
+    if (i === 4) {
+      assert.equal(playerEarnedFromHits, 0);
+      assert.equal(pBlocks, 25);
+    }
+    if (i === 5) {
+      assert.equal(res.blocksAwardedToAttacker, 1);
+      assert.equal(pBlocks, 24);
+    }
+    if (i === 10) {
+      assert.equal(res.blocksAwardedToAttacker, 1);
+      assert.equal(pBlocks, 23);
+    }
+  }
+  assert.equal(playerEarnedFromHits, 2);
+  assert.equal(pBlocks, 23);
+  assert.equal(pHits, 12);
+
+  // Pirate with 0 Block left awards 0 on 5th hit
+  const zeroHit = applyPlayerHitToPirateBlocks({ currentBlocks: 0, currentHitCount: 4 });
+  assert.equal(zeroHit.blocksAwardedToAttacker, 0);
+  assert.equal(zeroHit.updatedBlocks, 0);
+
+  // Destruction reward is 90% of pirate's remaining Block at that moment
+  assert.equal(calculatePirateDestructionBlockReward(0), 0);
+  assert.equal(calculatePirateDestructionBlockReward(20), 18);
+  assert.equal(calculatePirateDestructionBlockReward(40), 36);
+  assert.equal(calculatePirateDestructionBlockReward(23), 21);
+
+  // +12% pirate crystal steal range (11..560)
+  assert.equal(PIRATE_STEAL_MIN_CRYSTALS, 11);
+  assert.equal(PIRATE_STEAL_MAX_CRYSTALS, 560);
+  assert.equal(calculatePirateCrystalStealAmount(1000, 0), 11);
+  assert.equal(calculatePirateCrystalStealAmount(1000, 0.99999), 560);
+
+  // +40% crystal mine regeneration time + legacy persisted duration migration
+  assert.equal(CRYSTAL_REGEN_DURATION_MS, 1_680_000);
+  assert.equal(
+    getCrystalNodeRegenDurationMs({
+      id: 'c-old-1',
+      baseId: 'b-old-1',
+      x: 0,
+      y: 0,
+      remaining: 0,
+      maxCapacity: 5000,
+      depletedAt: 1000,
+      regenDurationMs: 1_200_000,
+    }),
+    1_680_000
+  );
+  assert.equal(
+    getCrystalNodeRegenDurationMs({
+      id: 'c-old-10',
+      baseId: 'b-old-10',
+      x: 0,
+      y: 0,
+      remaining: 0,
+      maxCapacity: 10000,
+      depletedAt: 1000,
+      regenDurationMs: 1_560_000,
+    }),
+    2_184_000
+  );
+  assert.equal(
+    getCrystalNodeRegenDurationMs({
+      id: 'c-old-20',
+      baseId: 'b-old-20',
+      x: 0,
+      y: 0,
+      remaining: 0,
+      maxCapacity: 15000,
+      depletedAt: 1000,
+      regenDurationMs: 1_872_000,
+    }),
+    2_620_800
+  );
+});
+
+test('War Mode surrender request is mutually exclusive while active, and allows new request only after resolution/cancellation', () => {
+  const baseRoom: WarModeBattleRoom = {
+    id: 'war-room-surrender-test',
+    zoneId: 1,
+    createdAt: 1_700_000_000_000,
+    status: 'active',
+    attackerLeaderId: 'p-att',
+    attackerLeaderName: 'AtacanteAlfa',
+    defenderLeaderId: 'p-def',
+    defenderLeaderName: 'DefensorBeta',
+    arenaBounds: { minX: 0, maxX: 10000, minY: 0, maxY: 10000, centerX: 5000, centerY: 5000 },
+    participants: [
+      {
+        playerId: 'p-att',
+        username: 'AtacanteAlfa',
+        side: 'attackers',
+        isLeader: true,
+        baseId: 'b-att',
+        savedHomeX: 1000,
+        savedHomeY: 1000,
+        battleX: 3000,
+        battleY: 5000,
+        joinedAt: 1_700_000_000_000,
+        luminousPowerUntil: 0,
+      },
+      {
+        playerId: 'p-def',
+        username: 'DefensorBeta',
+        side: 'defenders',
+        isLeader: true,
+        baseId: 'b-def',
+        savedHomeX: 8000,
+        savedHomeY: 5000,
+        battleX: 8000,
+        battleY: 5000,
+        joinedAt: 1_700_000_000_000,
+        luminousPowerUntil: 0,
+      },
+      {
+        playerId: 'p-ally',
+        username: 'AliadoGamma',
+        side: 'defenders',
+        isLeader: false,
+        baseId: 'b-ally',
+        savedHomeX: 9000,
+        savedHomeY: 9000,
+        battleX: 8700,
+        battleY: 5000,
+        joinedAt: 1_700_000_005_000,
+        luminousPowerUntil: 0,
+      },
+    ],
+    pendingWithdrawRequest: null,
+  };
+
+  // Before any request: both sides may request surrender
+  assert.equal(canRequestWarModeWithdraw({ room: baseRoom, playerId: 'p-att' }).allowed, true);
+  assert.equal(canRequestWarModeWithdraw({ room: baseRoom, playerId: 'p-def' }).allowed, true);
+
+  // Attacker submits a surrender request
+  const roomWithPending: WarModeBattleRoom = {
+    ...baseRoom,
+    pendingWithdrawRequest: {
+      requesterId: 'p-att',
+      requesterName: 'AtacanteAlfa',
+      requesterSide: 'attackers',
+      targetApproverId: 'p-def',
+      targetApproverName: 'DefensorBeta',
+      costBlocks: 500,
+      requestedAt: 1_700_000_010_000,
+      autoApproveAt: 1_700_000_010_000 + WAR_MODE_WITHDRAW_AUTO_APPROVE_TIMEOUT_MS,
+    },
+  };
+
+  // While active, Defender CANNOT request surrender
+  const defCheck = canRequestWarModeWithdraw({ room: roomWithPending, playerId: 'p-def' });
+  assert.equal(defCheck.allowed, false);
+  assert.equal(defCheck.reason, 'other_request_pending');
+  assert.equal(defCheck.activeRequesterName, 'AtacanteAlfa');
+
+  // Ally ALSO cannot submit a competing surrender request while one is active
+  const allyCheck = canRequestWarModeWithdraw({ room: roomWithPending, playerId: 'p-ally' });
+  assert.equal(allyCheck.allowed, false);
+  assert.equal(allyCheck.reason, 'other_request_pending');
+
+  // Requester cannot duplicate/reset their own active request
+  const attCheck = canRequestWarModeWithdraw({ room: roomWithPending, playerId: 'p-att' });
+  assert.equal(attCheck.allowed, false);
+  assert.equal(attCheck.reason, 'own_request_pending');
+
+  // Once cancelled/rejected (pendingWithdrawRequest = null), Defender can request surrender
+  const roomAfterReject: WarModeBattleRoom = {
+    ...roomWithPending,
+    pendingWithdrawRequest: null,
+  };
+  assert.equal(canRequestWarModeWithdraw({ room: roomAfterReject, playerId: 'p-def' }).allowed, true);
+
+  // While battle is concluding, surrender is not allowed
+  const concludingRoom: WarModeBattleRoom = {
+    ...baseRoom,
+    status: 'concluding',
+  };
+  const conclCheck = canRequestWarModeWithdraw({ room: concludingRoom, playerId: 'p-att' });
+  assert.equal(conclCheck.allowed, false);
+  assert.equal(conclCheck.reason, 'battle_concluding');
+});
+
 
 
 

@@ -15,6 +15,7 @@ import {
   isAwayModeDomeActive,
   isTruceMagneticFieldActive,
   MIN_DEFENSE_PLACEMENT_RADIUS,
+  getPirateInitialBlocksForLevel,
   PIRATE_MAX_LEVEL,
   PIRATE_SHIP_SIZE,
   SHIP_CATALOG,
@@ -661,7 +662,8 @@ export function draw25DStarBase(
   distanceFromMyBase?: number | null,
   selectedDefenseId?: string | null,
   hitFlashIntensity = 0,
-  clanName?: string | null
+  clanName?: string | null,
+  battleZoneLabel?: string | null
 ) {
   const isDestroyed = Boolean(base.isDestroyed || base.energy <= 0);
   const ringColor = isDestroyed
@@ -1606,6 +1608,39 @@ export function draw25DStarBase(
     ctx.fillStyle = isMine ? '#a7f3d0' : isAlly ? '#bae6fd' : '#ede9fe';
     ctx.textAlign = 'center';
     ctx.fillText(clanTagText, 0, tagY + 13.5);
+    ctx.restore();
+  }
+
+  if (base.inBattleZone && !isDestroyed) {
+    const pulse = 0.55 + 0.45 * Math.sin(nowMs * 0.007);
+    ctx.save();
+    ctx.strokeStyle = `rgba(251, 146, 60, ${(0.45 + 0.45 * pulse).toFixed(3)})`;
+    ctx.lineWidth = 2.8;
+    ctx.setLineDash([14, 10]);
+    ctx.beginPath();
+    ctx.arc(0, 0, 224 + pulse * 6, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    if (isSelected) {
+      const bzText = battleZoneLabel || '⚔ EN ZONA DE BATALLA';
+      ctx.font = '800 12px "Plus Jakarta Sans", sans-serif';
+      const bzTextW = ctx.measureText(bzText).width;
+      const bzW = Math.max(176, bzTextW + 28);
+      const bzH = 24;
+      const bzY = normalizedClanName ? -218 : -194;
+      ctx.fillStyle = 'rgba(127, 29, 29, 0.96)';
+      ctx.strokeStyle = '#fb923c';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.roundRect(-bzW / 2, bzY, bzW, bzH, 7);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#fef3c7';
+      ctx.textAlign = 'center';
+      ctx.fillText(bzText, 0, bzY + 16);
+    }
     ctx.restore();
   }
 
@@ -4965,8 +5000,22 @@ export function draw25DShip(
   );
 
   if (ship.isPirate) {
-    // Placa identificadora de la Nave Pirata con su nombre propio y estado
+    // Placa identificadora de la Nave Pirata con su nombre propio, estado y Block cargado
     const labelY = -sz - 40;
+    const pLv = Math.max(1, Math.min(PIRATE_MAX_LEVEL, Math.floor(ship.level || 1)));
+    const pBlocks = Math.round(
+      typeof ship.pirateStoredBlocks === 'number'
+        ? ship.pirateStoredBlocks
+        : getPirateInitialBlocksForLevel(pLv)
+    );
+    const pirateLabel = ship.pirateBoosterActive
+      ? `${ship.pirateName || 'PIRATA'} · Nv ${pLv}/${PIRATE_MAX_LEVEL} · ${pBlocks} B · PROPULSOR 2X`
+      : ship.pirateStealStartedAt
+      ? `${ship.pirateName || 'PIRATA'} · Nv ${pLv}/${PIRATE_MAX_LEVEL} · ${pBlocks} B · ROBANDO CRISTAL`
+      : `${ship.pirateName || ship.ownerName} · PIRATA Nv ${pLv}/${PIRATE_MAX_LEVEL} · ${pBlocks} B`;
+
+    ctx.font = '700 9.5px "JetBrains Mono", monospace';
+    const plateW = Math.max(176, ctx.measureText(pirateLabel).width + 18);
     ctx.fillStyle = 'rgba(7, 11, 22, 0.92)';
     ctx.strokeStyle = ship.pirateBoosterActive
       ? '#38bdf8'
@@ -4975,20 +5024,13 @@ export function draw25DShip(
       : '#ef4444';
     ctx.lineWidth = 1.3;
     ctx.beginPath();
-    ctx.roundRect(-84, labelY - 9, 168, 17, 5);
+    ctx.roundRect(-plateW / 2, labelY - 9, plateW, 17, 5);
     ctx.fill();
     ctx.stroke();
 
     ctx.fillStyle = '#f8fafc';
-    ctx.font = '700 9.5px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const pLv = Math.max(1, Math.min(PIRATE_MAX_LEVEL, Math.floor(ship.level || 1)));
-    const pirateLabel = ship.pirateBoosterActive
-      ? `${ship.pirateName || 'PIRATA'} · Nv ${pLv}/${PIRATE_MAX_LEVEL} · PROPULSOR 2X`
-      : ship.pirateStealStartedAt
-      ? `${ship.pirateName || 'PIRATA'} · Nv ${pLv}/${PIRATE_MAX_LEVEL} · ROBANDO CRISTAL`
-      : `${ship.pirateName || ship.ownerName} · PIRATA Nv ${pLv}/${PIRATE_MAX_LEVEL}`;
     ctx.fillText(pirateLabel, 0, labelY - 0.5);
   }
 

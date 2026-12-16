@@ -76,10 +76,12 @@ import {
   INITIAL_PLAYER_CRYSTALS,
   normalizeZoneId,
   PIRATE_FACTION_OWNER_ID,
+  PIRATE_MAX_BASES_ROBBED,
   PIRATE_MAX_COUNT,
   PIRATE_MIN_LEVEL,
   PIRATE_NORMAL_SPEED,
   PIRATE_SHIP_NAMES,
+  PIRATE_STEAL_MAX_CRYSTALS,
   rollInitialBasePurchaseKit,
   SHIP_CATALOG,
   ShipTypeId,
@@ -279,6 +281,8 @@ export interface ShipInstance {
   pirateAlertedBaseIds?: string[];
   pirateBoosterActive?: boolean;
   pirateSpawnedAt?: number;
+  pirateStoredBlocks?: number;
+  pirateHitCounter?: number;
   lastShortLaserAt?: number;
   // Campos exclusivos de la Super Nave Titanus
   isTitanus?: boolean;
@@ -523,6 +527,9 @@ export interface StarBaseInstance {
   clanRebuild50PaidByClanId?: string | null;
   clanRebuild50PaidAmountBlocks?: number;
   clanRebuild50PaidAt?: number | null;
+  // Proyección en mapa normal cuando la base está actualmente dentro de una Sala de Batalla activa (Modo Guerra)
+  inBattleZone?: boolean;
+  activeBattleRoomId?: string | null;
 }
 
 export interface PlayerAccount {
@@ -995,7 +1002,7 @@ export function createPirateShipInstance(params: {
     targetX: null,
     targetY: null,
     cargoCrystals: 0,
-    cargoCapacity: 5000,
+    cargoCapacity: PIRATE_STEAL_MAX_CRYSTALS * PIRATE_MAX_BASES_ROBBED,
     miningStartedAt: null,
     depositingStartedAt: null,
     equippedPowers: [],
@@ -1018,6 +1025,8 @@ export function createPirateShipInstance(params: {
     pirateAlertedBaseIds: [],
     pirateBoosterActive: false,
     pirateSpawnedAt: now,
+    pirateStoredBlocks: pStats.initialBlocks,
+    pirateHitCounter: 0,
     lastShortLaserAt: 0,
   };
 }

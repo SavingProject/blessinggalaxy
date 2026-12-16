@@ -8,9 +8,12 @@ import {
   CHAT_MIN_FONT_SIZE,
   CHAT_MAX_FONT_SIZE,
   CHAT_DEFAULT_FONT_SIZE,
+  CHAT_TRANSLATION_VERSION,
   clampChatFontSize,
   canPlayerSendChatMessage,
+  countUnreadChatMessages,
   enforceChatMessageLimit,
+  pruneChatMessagesByInactivity,
   PlayerMenuPreferences,
   translateChatMessageText,
 } from '../game/rules';
@@ -56,10 +59,26 @@ export const OnlineChatWidget: React.FC<OnlineChatWidgetProps> = ({
   });
   const [localLastSentAt, setLocalLastSentAt] = useState<number>(0);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
-  const [lastSeenCount, setLastSeenCount] = useState<number>(0);
+  const [chatClockMs, setChatClockMs] = useState<number>(() => Date.now());
+  const [seenWatermarkTs, setSeenWatermarkTs] = useState<number>(() => Date.now());
+  const [seenMessageIds, setSeenMessageIds] = useState<Set<string>>(() => new Set());
+  const [upgradedTranslations, setUpgradedTranslations] = useState<
+    Record<
+      string,
+      {
+        textEs: string;
+        textEn: string;
+        sourceLang: 'es' | 'en' | 'other';
+        translationVersion: number;
+      }
+    >
+  >({});
 
   const hydratedChatPlayerIdRef = useRef<string | null>(null);
   const isHydratingChatRef = useRef<boolean>(false);
+  const unreadBaselinePlayerRef = useRef<string | null>(null);
+  const hasHydratedInitialMessagesRef = useRef<boolean>(false);
+  const requestedUpgradeIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (!currentPlayer?.id || currentPlayer.id === '__ADMIN_OBSERVER__') return;
@@ -152,34 +171,172 @@ export const OnlineChatWidget: React.FC<OnlineChatWidgetProps> = ({
     );
   }, [players, currentPlayer]);
 
+  const isMessageAccessibleToCurrentPlayer = React.useCallback(
+    (msg: GalaxyChatMessage): boolean => {
+      if (msg.channel === 'general') return true;
+      if (msg.channel !== 'allies' || !currentPlayer) return false;
+      const myAllies = currentPlayer.alliedPlayerIds || [];
+      const sender = players[msg.senderId];
+      const senderAllies = sender?.alliedPlayerIds || [];
+      const sameClan = Boolean(currentPlayer.clanId && sender?.clanId === currentPlayer.clanId);
+      return (
+        msg.senderId === currentPlayer.id ||
+        sameClan ||
+        myAllies.includes(msg.senderId) ||
+        senderAllies.includes(currentPlayer.id)
+      );
+    },
+    [currentPlayer, players]
+  );
+
+  // Periodic 30s clock tick so 3-hour chat inactivity auto-clear reflects promptly even on idle tabs
+  useEffect(() => {
+    if (!Array.isArray(chatMessages) || chatMessages.length === 0) return;
+    setChatClockMs(Date.now());
+    const timer = window.setInterval(() => {
+      setChatClockMs(Date.now());
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [chatMessages]);
+
+  const activeChatMessages = useMemo(
+    () => pruneChatMessagesByInactivity(chatMessages || [], chatClockMs).messages,
+    [chatMessages, chatClockMs]
+  );
+
   // Enforce max 30 messages & filter by channel ('general' vs 'allies')
   const visibleMessages = useMemo(() => {
-    const capped = enforceChatMessageLimit(chatMessages || [], MAX_CHAT_MESSAGES);
+    const capped = enforceChatMessageLimit(activeChatMessages, MAX_CHAT_MESSAGES);
     return capped.filter((msg) => {
       if (channel === 'general') {
         return msg.channel === 'general';
       }
-      // 'allies' channel: visible only to sender and allies of sender
-      if (msg.channel !== 'allies') return false;
-      if (!currentPlayer) return false;
-      const myAllies = currentPlayer.alliedPlayerIds || [];
-      const senderAllies = players[msg.senderId]?.alliedPlayerIds || [];
-      return (
-        msg.senderId === currentPlayer.id ||
-        myAllies.includes(msg.senderId) ||
-        senderAllies.includes(currentPlayer.id)
-      );
+      return msg.channel === 'allies' && isMessageAccessibleToCurrentPlayer(msg);
     });
-  }, [chatMessages, channel, currentPlayer, players]);
+  }, [activeChatMessages, channel, isMessageAccessibleToCurrentPlayer]);
 
+  // Helper to mark all currently existing messages as seen and advance the seen watermark timestamp
+  const markCurrentMessagesAsSeen = React.useCallback((msgs: GalaxyChatMessage[]) => {
+    const capped = enforceChatMessageLimit(msgs || [], MAX_CHAT_MESSAGES);
+    let maxTs = Date.now();
+    const ids = new Set<string>();
+    for (const m of capped) {
+      if (m?.id) ids.add(m.id);
+      if (typeof m?.timestamp === 'number' && m.timestamp > maxTs) {
+        maxTs = m.timestamp;
+      }
+    }
+    setSeenWatermarkTs((prev) => Math.max(prev, maxTs));
+    setSeenMessageIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return next;
+    });
+  }, []);
+
+  // Reset baseline whenever player changes so pre-existing old chat messages are never counted as unread
+  useEffect(() => {
+    const pid = currentPlayer?.id || '__GUEST__';
+    if (unreadBaselinePlayerRef.current !== pid) {
+      unreadBaselinePlayerRef.current = pid;
+      hasHydratedInitialMessagesRef.current = false;
+      const capped = enforceChatMessageLimit(chatMessages || [], MAX_CHAT_MESSAGES);
+      let maxTs = Date.now();
+      const initialIds = new Set<string>();
+      for (const m of capped) {
+        if (m?.id) initialIds.add(m.id);
+        if (typeof m?.timestamp === 'number' && m.timestamp > maxTs) {
+          maxTs = m.timestamp;
+        }
+      }
+      setSeenWatermarkTs(maxTs);
+      setSeenMessageIds(initialIds);
+      if (capped.length > 0) {
+        hasHydratedInitialMessagesRef.current = true;
+      }
+    }
+    const timer = window.setTimeout(() => {
+      hasHydratedInitialMessagesRef.current = true;
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [currentPlayer?.id, chatMessages]);
+
+  // First non-empty server snapshot hydration right after login while chat is closed:
+  // treat pre-existing history as already seen, without hiding genuinely new messages later
+  useEffect(() => {
+    if (hasHydratedInitialMessagesRef.current) return;
+    if (!Array.isArray(chatMessages) || chatMessages.length === 0) return;
+    hasHydratedInitialMessagesRef.current = true;
+    markCurrentMessagesAsSeen(chatMessages);
+  }, [chatMessages, markCurrentMessagesAsSeen]);
+
+  // While chat is open, mark incoming messages as seen continuously and scroll to newest
   useEffect(() => {
     if (isOpen) {
-      setLastSeenCount((chatMessages || []).length);
+      hasHydratedInitialMessagesRef.current = true;
+      markCurrentMessagesAsSeen(chatMessages || []);
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [isOpen, visibleMessages.length, chatMessages]);
+  }, [isOpen, visibleMessages.length, chatMessages, markCurrentMessagesAsSeen]);
 
-  const unreadCount = Math.max(0, (chatMessages || []).length - lastSeenCount);
+  // Request full-sentence server translations for any legacy chat messages lacking translationVersion === 2
+  useEffect(() => {
+    if (!isOpen || visibleMessages.length === 0) return;
+    const missingIds = visibleMessages
+      .filter(
+        (m) =>
+          m.translationVersion !== CHAT_TRANSLATION_VERSION &&
+          !upgradedTranslations[m.id] &&
+          !requestedUpgradeIdsRef.current.has(m.id)
+      )
+      .map((m) => m.id);
+    if (missingIds.length === 0) return;
+
+    for (const id of missingIds) {
+      requestedUpgradeIdsRef.current.add(id);
+    }
+
+    let cancelled = false;
+    fetch('/api/chat/translate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messageIds: missingIds }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.ok || !data?.translations) return;
+        setUpgradedTranslations((prev) => ({
+          ...prev,
+          ...data.translations,
+        }));
+      })
+      .catch(() => {
+        // Fallback local upgraded translation is already displayed seamlessly
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, lang, visibleMessages, upgradedTranslations]);
+
+  const handleToggleChatOpen = (nextOpen: boolean) => {
+    // Capture exact watermark both when opening and right when closing so older messages are never counted again
+    markCurrentMessagesAsSeen(chatMessages || []);
+    setIsOpen(nextOpen);
+  };
+
+  const unreadCount = useMemo(
+    () =>
+      countUnreadChatMessages({
+        messages: activeChatMessages,
+        currentPlayerId: currentPlayer?.id,
+        seenMessageIds,
+        seenWatermarkTs,
+        isChatOpen: isOpen,
+        isMessageAccessible: isMessageAccessibleToCurrentPlayer,
+      }),
+    [activeChatMessages, currentPlayer?.id, seenMessageIds, seenWatermarkTs, isOpen, isMessageAccessibleToCurrentPlayer]
+  );
 
   const handleTagPlayer = (username: string) => {
     setTaggedUser(username);
@@ -281,7 +438,7 @@ export const OnlineChatWidget: React.FC<OnlineChatWidgetProps> = ({
               <button
                 type="button"
                 data-testid="chat-hide-btn"
-                onClick={() => setIsOpen(false)}
+                onClick={() => handleToggleChatOpen(false)}
                 className="p-1.5 rounded-lg bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/70 cursor-pointer"
                 title={isEn ? 'Hide Chat' : 'Esconder Chat'}
               >
@@ -388,15 +545,25 @@ export const OnlineChatWidget: React.FC<OnlineChatWidgetProps> = ({
                   Boolean(msg.taggedUsername) &&
                   msg.taggedUsername!.toLowerCase() === currentPlayer!.username.toLowerCase();
 
-                // Compute displayed text in the user's selected game language ('es' or 'en')
-                const fallbackTranslation = translateChatMessageText(msg.originalText, lang);
-                const displayedText =
-                  lang === 'es'
-                    ? msg.textEs || fallbackTranslation.translatedText
-                    : msg.textEn || fallbackTranslation.translatedText;
+                // Compute displayed full-sentence text in the user's selected game language ('es' or 'en')
+                const upgraded =
+                  msg.translationVersion === CHAT_TRANSLATION_VERSION
+                    ? {
+                        textEs: msg.textEs,
+                        textEn: msg.textEn,
+                        sourceLang: msg.sourceLang,
+                      }
+                    : upgradedTranslations[msg.id];
+                const localTranslation = translateChatMessageText(msg.originalText, lang);
+                const displayedText = upgraded
+                  ? lang === 'es'
+                    ? upgraded.textEs || localTranslation.translatedText
+                    : upgraded.textEn || localTranslation.translatedText
+                  : localTranslation.translatedText;
 
+                const effectiveSourceLang = upgraded?.sourceLang || msg.sourceLang;
                 const wasTranslated =
-                  msg.sourceLang !== lang &&
+                  effectiveSourceLang !== lang &&
                   displayedText.trim().toLowerCase() !== msg.originalText.trim().toLowerCase();
 
                 const timeLabel = new Date(msg.timestamp).toLocaleTimeString([], {
@@ -456,7 +623,7 @@ export const OnlineChatWidget: React.FC<OnlineChatWidgetProps> = ({
                             className="px-1 py-0.2 rounded bg-cyan-500/15 border border-cyan-400/30 text-[8px] font-mono uppercase text-cyan-300"
                             title={`${isEn ? 'Original' : 'Original'}: ${msg.originalText}`}
                           >
-                            {msg.sourceLang.toUpperCase()}→{lang.toUpperCase()}
+                            {effectiveSourceLang.toUpperCase()}→{lang.toUpperCase()}
                           </span>
                         )}
                         <span className="text-[9px] font-mono text-slate-400">{timeLabel}</span>
@@ -550,7 +717,7 @@ export const OnlineChatWidget: React.FC<OnlineChatWidgetProps> = ({
       <button
         type="button"
         data-testid="bottom-left-chat-btn"
-        onClick={() => setIsOpen((prev) => !prev)}
+        onClick={() => handleToggleChatOpen(!isOpen)}
         className={`pointer-events-auto relative w-14 h-14 rounded-full flex flex-col items-center justify-center gap-0.5 transition-all active:translate-y-0.5 cursor-pointer border-2 ${
           isOpen
             ? 'bg-gradient-to-b from-cyan-500 via-cyan-600 to-blue-800 border-cyan-200 text-white shadow-[0_5px_0_#083344,0_8px_20px_rgba(34,211,238,0.45)]'
@@ -565,7 +732,10 @@ export const OnlineChatWidget: React.FC<OnlineChatWidgetProps> = ({
 
         {/* Unread or Online Indicator Badge */}
         {!isOpen && unreadCount > 0 ? (
-          <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-rose-500 border-2 border-slate-950 text-[10px] font-black text-white flex items-center justify-center shadow">
+          <span
+            data-testid="chat-unread-badge"
+            className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-rose-500 border-2 border-slate-950 text-[10px] font-black text-white flex items-center justify-center shadow"
+          >
             {unreadCount > 9 ? '9+' : unreadCount}
           </span>
         ) : (

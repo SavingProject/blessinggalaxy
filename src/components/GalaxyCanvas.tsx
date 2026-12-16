@@ -133,6 +133,7 @@ interface GalaxyCanvasProps {
   atomicPlasmaAimingMode?: boolean;
   selectedDefenseId: string | null;
   graphicsQuality?: GraphicsQualityLevel;
+  lang?: 'es' | 'en';
   onSelectBase: (base: StarBaseInstance | null) => void;
   onSelectShips: (ships: ShipInstance[], mode?: 'single' | 'box' | 'same_type') => void;
   onSelectDefense: (defenseId: string | null, typeId?: DefenseTypeId) => void;
@@ -168,6 +169,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
   atomicPlasmaAimingMode = false,
   selectedDefenseId,
   graphicsQuality = DEFAULT_GRAPHICS_QUALITY,
+  lang = 'es',
   onSelectBase,
   onSelectShips,
   onSelectDefense,
@@ -196,6 +198,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
     atomicPlasmaAimingMode,
     selectedDefenseId,
     graphicsQuality,
+    lang,
     onSelectBase,
     onSelectShips,
     onSelectDefense,
@@ -209,7 +212,6 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
     onClickBlessShip,
     onFrameDiagnostics,
   });
-
   useEffect(() => {
     propsRef.current = {
       currentPlayerId,
@@ -222,6 +224,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
       atomicPlasmaAimingMode,
       selectedDefenseId,
       graphicsQuality,
+      lang,
       onSelectBase,
       onSelectShips,
       onSelectDefense,
@@ -246,6 +249,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
     atomicPlasmaAimingMode,
     selectedDefenseId,
     graphicsQuality,
+    lang,
     onSelectBase,
     onSelectShips,
     onSelectDefense,
@@ -2090,6 +2094,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
             isMine: boolean;
             isAlly: boolean;
             isAtWar: boolean;
+            inBattleZone: boolean;
             clanName: string | null;
             markerRadius: number;
           } | null = null;
@@ -2134,7 +2139,17 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
               ? '#ef4444'
               : '#94a3b8';
 
+            const isBaseInBattleZone = Boolean(!myActiveBattleRoomFrame && base.inBattleZone && !isDestroyed);
             const markerRadius = Math.max(85, (isMine || isSelected ? 7.5 : 4.8) / cam.zoom);
+
+            if (isBaseInBattleZone) {
+              const bzPulse = 0.5 + 0.5 * Math.sin(nowMs * 0.008);
+              ctx.strokeStyle = `rgba(251, 146, 60, ${(0.55 + 0.45 * bzPulse).toFixed(2)})`;
+              ctx.lineWidth = 2.4 / cam.zoom;
+              ctx.beginPath();
+              ctx.arc(base.x, base.y, markerRadius * (1.85 + bzPulse * 0.28), 0, Math.PI * 2);
+              ctx.stroke();
+            }
 
             if (isMine || isSelected) {
               ctx.strokeStyle = isSelected ? '#ffffff' : '#22c55e';
@@ -2195,6 +2210,7 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
                 isMine,
                 isAlly,
                 isAtWar,
+                inBattleZone: isBaseInBattleZone,
                 clanName: baseClanName,
                 markerRadius,
               };
@@ -2272,9 +2288,11 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
               base: selB,
               isMine: selMine,
               isAlly: selAlly,
+              inBattleZone: selInBattleZone,
               clanName: selClanName,
               markerRadius: selRad,
             } = selectedMacroBaseForFloatingCard;
+            const curLang = propsRef.current.lang || 'es';
             ctx.save();
             const invZoom = 1 / Math.max(0.008, cam.zoom);
             ctx.translate(selB.x, selB.y - selRad * 1.85 - 12 * invZoom);
@@ -2282,9 +2300,18 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
 
             const baseTitleLine = selB.name || `Base ${selB.id}`;
             const ownerLine = selB.ownerName
-              ? `Comandante: ${selB.ownerName}${selMine ? ' (Tu Base)' : selAlly ? ' (Aliado de Clan)' : ''}`
+              ? curLang === 'en'
+                ? `Commander: ${selB.ownerName}${selMine ? ' (Your Base)' : selAlly ? ' (Clan Ally)' : ''}`
+                : `Comandante: ${selB.ownerName}${selMine ? ' (Tu Base)' : selAlly ? ' (Aliado de Clan)' : ''}`
+              : curLang === 'en'
+              ? 'Unclaimed Base'
               : 'Base Sin Reclamar';
             const clanLine = selClanName ? `🛡 Clan: ${selClanName}` : null;
+            const battleZoneLine = selInBattleZone
+              ? curLang === 'en'
+                ? '⚔ In Battle Zone'
+                : '⚔ En Zona de Batalla'
+              : null;
 
             ctx.font = '800 13px "Plus Jakarta Sans", sans-serif';
             const w1 = ctx.measureText(baseTitleLine).width;
@@ -2292,14 +2319,19 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
             const w2 = ctx.measureText(ownerLine).width;
             ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
             const w3 = clanLine ? ctx.measureText(clanLine).width : 0;
+            ctx.font = '800 11px "Plus Jakarta Sans", sans-serif';
+            const w4 = battleZoneLine ? ctx.measureText(battleZoneLine).width : 0;
 
-            const cardW = Math.max(176, Math.max(w1, w2, w3) + 28);
-            const cardH = clanLine ? 62 : 46;
+            const extraLines = (clanLine ? 1 : 0) + (battleZoneLine ? 1 : 0);
+            const cardW = Math.max(182, Math.max(w1, w2, w3, w4) + 28);
+            const cardH = 46 + extraLines * 16;
             const cardY = -cardH - 8;
 
             // Sombra y tarjeta flotante
             ctx.fillStyle = 'rgba(2, 6, 23, 0.94)';
-            ctx.strokeStyle = selMine
+            ctx.strokeStyle = selInBattleZone
+              ? '#fb923c'
+              : selMine
               ? '#22c55e'
               : selAlly
               ? '#38bdf8'
@@ -2330,10 +2362,18 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
             ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
             ctx.fillText(ownerLine, 0, cardY + 34);
 
+            let nextLineY = cardY + 50;
             if (clanLine) {
               ctx.fillStyle = selMine ? '#6ee7b7' : selAlly ? '#38bdf8' : '#c4b5fd';
               ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
-              ctx.fillText(clanLine, 0, cardY + 50);
+              ctx.fillText(clanLine, 0, nextLineY);
+              nextLineY += 16;
+            }
+
+            if (battleZoneLine) {
+              ctx.fillStyle = '#fdba74';
+              ctx.font = '800 11px "Plus Jakarta Sans", sans-serif';
+              ctx.fillText(battleZoneLine, 0, nextLineY);
             }
 
             ctx.restore();
@@ -2842,6 +2882,12 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
                 );
                 return foundClan?.name || null;
               })();
+              const normalBattleZoneLabel =
+                !myActiveBattleRoomFrame && b.inBattleZone
+                  ? (propsRef.current.lang || 'es') === 'en'
+                    ? '⚔ IN BATTLE ZONE'
+                    : '⚔ EN ZONA DE BATALLA'
+                  : null;
               draw25DStarBase(
                 ctx,
                 b,
@@ -2852,7 +2898,8 @@ export const GalaxyCanvas: React.FC<GalaxyCanvasProps> = ({
                 distFromMyBase,
                 isMine ? selDefId : null,
                 hitFlashIntensity,
-                baseOwnerClanName
+                baseOwnerClanName,
+                normalBattleZoneLabel
               );
               // Lógica de animación de 3 segundos de aparición de las Super Armas (combinación de rayos, destellos y plasma)
               // y efecto visual de disipación cuando termina el minuto de uso

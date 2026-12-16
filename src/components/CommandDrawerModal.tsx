@@ -134,6 +134,7 @@ import {
   FREE_BASE_RANDOM_WARSHIP_COUNT,
   FREE_BASE_RANDOM_DEFENSE_COUNT,
   FREE_BASE_BONUS_BLOCKS,
+  buildActiveWarsOverview,
 } from '../game/rules';
 import {
   GalaxyWorldState,
@@ -5196,6 +5197,338 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
                       )}
                     </div>
                   </div>
+
+                  {/* Sección: Guerras Activas Actualmente (con acceso directo para ayudar a aliados en batalla) */}
+                  {(() => {
+                    const activeWarsOverview = buildActiveWarsOverview({
+                      currentPlayerId: currentPlayer.id,
+                      currentPlayerClanId: currentPlayer.clanId,
+                      currentPlayerZoneId: currentPlayer.zoneId,
+                      currentPlayerHasActiveBase: Boolean(
+                        myBase && !myBase.isDestroyed && myBase.energy > 0
+                      ),
+                      players: world.players,
+                      clans: world.clans,
+                      activeBattleRooms: world.activeBattleRooms,
+                      warModeConfig: world.warModeConfig,
+                    });
+
+                    return (
+                      <div
+                        data-testid="active-wars-overview-section"
+                        className="p-4 rounded-xl bg-gradient-to-br from-rose-950/45 via-slate-900 to-slate-950 border border-rose-500/45 space-y-3 shadow-[0_0_20px_rgba(244,63,94,0.12)]"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <h4 className="text-sm font-extrabold text-rose-200 uppercase tracking-wide flex items-center gap-2">
+                              <span>
+                                {lang === 'en'
+                                  ? `⚔ Active Wars Currently Underway (${activeWarsOverview.totalActiveConflicts})`
+                                  : `⚔ Guerras Activas Actualmente (${activeWarsOverview.totalActiveConflicts})`}
+                              </span>
+                            </h4>
+                            <p className="text-[11px] text-slate-300 mt-0.5">
+                              {lang === 'en'
+                                ? 'Live view of commanders and clans fighting right now. If an ally is in battle, you can join directly from here to help them.'
+                                : 'Información en vivo de los comandantes y clanes que están en guerra ahora mismo. Si un aliado está en batalla, puedes acceder directamente desde aquí para ayudarlo.'}
+                            </p>
+                          </div>
+                          <span className="px-2.5 py-1 rounded-md bg-rose-500/20 border border-rose-400/45 text-[10px] font-extrabold text-rose-200 uppercase tracking-wider">
+                            {activeWarsOverview.totalActiveConflicts > 0
+                              ? lang === 'en'
+                                ? `${activeWarsOverview.totalActiveConflicts} Live`
+                                : `${activeWarsOverview.totalActiveConflicts} En Curso`
+                              : lang === 'en'
+                              ? 'Sector Quiet'
+                              : 'Sector en Calma'}
+                          </span>
+                        </div>
+
+                        {activeWarsOverview.totalActiveConflicts === 0 ? (
+                          <div className="py-4 px-3 rounded-lg bg-slate-950/70 border border-slate-800 text-center text-xs text-slate-400">
+                            {lang === 'en'
+                              ? 'There are no active wars underway in the sector right now.'
+                              : 'No hay jugadores ni clanes en guerra actualmente en este sector.'}
+                          </div>
+                        ) : (
+                          <div className="space-y-3 max-h-[38vh] overflow-y-auto pr-1">
+                            {/* Salas de Batalla Activas (Modo Guerra) */}
+                            {activeWarsOverview.activeBattles.map((battle) => {
+                              const elapsedMin = Math.max(
+                                1,
+                                Math.floor((Date.now() - battle.startedAt) / 60000)
+                              );
+                              const allySideLabel =
+                                battle.allySide === 'attackers'
+                                  ? lang === 'en'
+                                    ? 'Attacking Side'
+                                    : 'Bando Atacante'
+                                  : lang === 'en'
+                                  ? 'Defending Side'
+                                  : 'Bando Defensor';
+
+                              return (
+                                <div
+                                  key={battle.battleId}
+                                  data-testid={`active-war-battle-card-${battle.battleId}`}
+                                  className={`p-3.5 rounded-xl border space-y-2.5 ${
+                                    battle.allySide
+                                      ? 'bg-emerald-950/25 border-emerald-400/50 shadow-[0_0_16px_rgba(16,185,129,0.16)]'
+                                      : 'bg-slate-950/85 border-rose-500/35'
+                                  }`}
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-extrabold uppercase">
+                                        {lang === 'en' ? '⚔ Live Battle' : '⚔ Batalla en Vivo'}
+                                      </span>
+                                      <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-bold text-sky-300">
+                                        {lang === 'en'
+                                          ? `Zone ${battle.zoneId}`
+                                          : `Zona ${battle.zoneId}`}
+                                      </span>
+                                      <span className="text-[10px] font-mono-num text-slate-400">
+                                        {lang === 'en' ? `${elapsedMin}m active` : `${elapsedMin} min activa`}
+                                      </span>
+                                      {battle.allySide && (
+                                        <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[10px] font-extrabold text-emerald-300 uppercase">
+                                          {lang === 'en'
+                                            ? `🛡 Ally Fighting (${allySideLabel})`
+                                            : `🛡 Aliado en Combate (${allySideLabel})`}
+                                        </span>
+                                      )}
+                                    </div>
+
+                                    {/* Acción directa para que un aliado entre a la batalla a ayudar */}
+                                    <div className="flex items-center gap-2">
+                                      {battle.isCurrentPlayerInBattle ? (
+                                        <span className="px-2.5 py-1 rounded-lg bg-sky-500/20 border border-sky-400/50 text-sky-200 text-[11px] font-extrabold">
+                                          {lang === 'en'
+                                            ? '⚔ You are in this battle'
+                                            : '⚔ Estás en esta batalla'}
+                                        </span>
+                                      ) : battle.canJoinToHelp ? (
+                                        <button
+                                          type="button"
+                                          data-testid={`war-allies-join-battle-btn-${battle.battleId}`}
+                                          onClick={() => {
+                                            onAction('war_mode_join_battle', {
+                                              battleId: battle.battleId,
+                                            });
+                                            onClose();
+                                          }}
+                                          className="px-3.5 py-1.5 rounded-lg bg-gradient-to-b from-emerald-400 to-teal-600 hover:from-emerald-300 hover:to-teal-500 border-t border-emerald-100 border-b-[3px] border-b-teal-950 text-slate-950 text-xs font-extrabold uppercase tracking-wide shadow-[0_0_18px_rgba(16,185,129,0.45)] cursor-pointer transition-all"
+                                        >
+                                          {lang === 'en'
+                                            ? `⚔ Enter Battle & Help (${battle.allyNamesInBattle[0] || 'Ally'})`
+                                            : `⚔ Entrar a la Batalla y Ayudar (${battle.allyNamesInBattle[0] || 'Aliado'})`}
+                                        </button>
+                                      ) : battle.allySide ? (
+                                        <span className="px-2.5 py-1 rounded-lg bg-amber-950/60 border border-amber-500/40 text-amber-200 text-[10px] font-bold">
+                                          {battle.joinBlockedReason === 'side_full'
+                                            ? lang === 'en'
+                                              ? `Side full (${battle.maxPlayersPerSide}/${battle.maxPlayersPerSide})`
+                                              : `Bando lleno (${battle.maxPlayersPerSide}/${battle.maxPlayersPerSide})`
+                                            : battle.joinBlockedReason === 'already_in_battle'
+                                            ? lang === 'en'
+                                              ? 'Already in another battle'
+                                              : 'Ya estás en otra batalla'
+                                            : battle.joinBlockedReason === 'no_active_base'
+                                            ? lang === 'en'
+                                              ? 'Active Star Base required'
+                                              : 'Requiere Base Estelar activa'
+                                            : lang === 'en'
+                                            ? 'Different zone'
+                                            : 'Otra zona'}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  </div>
+
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                    {/* Bando Atacante */}
+                                    <div className="p-2.5 rounded-lg bg-rose-950/35 border border-rose-500/35 space-y-1">
+                                      <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-rose-300">
+                                        <span>{lang === 'en' ? 'Attacking Side' : 'Bando Atacante'}</span>
+                                        <span className="font-mono-num">
+                                          {battle.attackers.length}/{battle.maxPlayersPerSide}
+                                        </span>
+                                      </div>
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {battle.attackers.map((p) => (
+                                          <span
+                                            key={p.playerId}
+                                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold border ${
+                                              p.isCurrentPlayer
+                                                ? 'bg-sky-500/25 border-sky-400 text-sky-100'
+                                                : p.isAllyOfCurrentPlayer
+                                                ? 'bg-emerald-500/25 border-emerald-400 text-emerald-100'
+                                                : 'bg-slate-900 border-slate-700 text-white'
+                                            }`}
+                                          >
+                                            {p.isLeader && <span className="text-amber-300">★</span>}
+                                            <span>{p.username}</span>
+                                            {p.clanName && (
+                                              <span className="text-[10px] text-violet-300">
+                                                [{p.clanName}]
+                                              </span>
+                                            )}
+                                            {p.isAllyOfCurrentPlayer && (
+                                              <span className="text-[9px] font-extrabold text-emerald-300 uppercase">
+                                                {lang === 'en' ? 'Ally' : 'Aliado'}
+                                              </span>
+                                            )}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    </div>
+
+                                    {/* Bando Defensor */}
+                                    <div className="p-2.5 rounded-lg bg-sky-950/35 border border-sky-500/35 space-y-1">
+                                      <div className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
+                                        <span>{lang === 'en' ? 'Defending Side' : 'Bando Defensor'}</span>
+                                        <span className="font-mono-num">
+                                          {battle.defenders.length}/{battle.maxPlayersPerSide}
+                                        </span>
+                                      </div>
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {battle.defenders.map((p) => (
+                                          <span
+                                            key={p.playerId}
+                                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold border ${
+                                              p.isCurrentPlayer
+                                                ? 'bg-sky-500/25 border-sky-400 text-sky-100'
+                                                : p.isAllyOfCurrentPlayer
+                                                ? 'bg-emerald-500/25 border-emerald-400 text-emerald-100'
+                                                : 'bg-slate-900 border-slate-700 text-white'
+                                            }`}
+                                          >
+                                            {p.isLeader && <span className="text-amber-300">★</span>}
+                                            <span>{p.username}</span>
+                                            {p.clanName && (
+                                              <span className="text-[10px] text-violet-300">
+                                                [{p.clanName}]
+                                              </span>
+                                            )}
+                                            {p.isAllyOfCurrentPlayer && (
+                                              <span className="text-[9px] font-extrabold text-emerald-300 uppercase">
+                                                {lang === 'en' ? 'Ally' : 'Aliado'}
+                                              </span>
+                                            )}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+
+                            {/* Guerras Declaradas Activas en el Mapa Abierto */}
+                            {activeWarsOverview.openMapWars.map((pair) => {
+                              const enemyBase = pair.enemyOfAllyBaseId
+                                ? world.bases.find((b) => b.id === pair.enemyOfAllyBaseId) || null
+                                : null;
+                              const canHelpInOpenWar = Boolean(
+                                pair.allyPlayerId &&
+                                  pair.enemyOfAllyPlayerId &&
+                                  enemyBase &&
+                                  !enemyBase.isDestroyed
+                              );
+                              const alreadyAtWarWithEnemy = Boolean(
+                                pair.enemyOfAllyPlayerId &&
+                                  areOwnersAtWar(currentPlayer.id, pair.enemyOfAllyPlayerId, warsMap)
+                              );
+
+                              return (
+                                <div
+                                  key={pair.pairKey}
+                                  data-testid={`active-open-war-card-${pair.pairKey}`}
+                                  className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2.5 ${
+                                    pair.allyPlayerId
+                                      ? 'bg-emerald-950/20 border-emerald-400/45'
+                                      : 'bg-slate-950/80 border-rose-500/30'
+                                  }`}
+                                >
+                                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                    <span className="px-2 py-0.5 rounded bg-rose-600/85 text-white text-[10px] font-extrabold uppercase">
+                                      {pair.isMutual
+                                        ? lang === 'en'
+                                          ? 'Mutual War'
+                                          : 'Guerra Mutua'
+                                        : lang === 'en'
+                                        ? 'Active War'
+                                        : 'Guerra Activa'}
+                                    </span>
+                                    <span className="text-xs font-extrabold text-white">
+                                      {pair.playerA.username}
+                                      {pair.playerA.clanName && (
+                                        <span className="text-[10px] text-violet-300 ml-1">
+                                          [{pair.playerA.clanName}]
+                                        </span>
+                                      )}
+                                      {pair.playerA.isAllyOfCurrentPlayer && (
+                                        <span className="ml-1 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[9px] text-emerald-300 uppercase">
+                                          {lang === 'en' ? 'Ally' : 'Aliado'}
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className="text-xs font-black text-rose-400">VS</span>
+                                    <span className="text-xs font-extrabold text-white">
+                                      {pair.playerB.username}
+                                      {pair.playerB.clanName && (
+                                        <span className="text-[10px] text-violet-300 ml-1">
+                                          [{pair.playerB.clanName}]
+                                        </span>
+                                      )}
+                                      {pair.playerB.isAllyOfCurrentPlayer && (
+                                        <span className="ml-1 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/50 text-[9px] text-emerald-300 uppercase">
+                                          {lang === 'en' ? 'Ally' : 'Aliado'}
+                                        </span>
+                                      )}
+                                    </span>
+                                  </div>
+
+                                  {canHelpInOpenWar && enemyBase && pair.enemyOfAllyPlayerId && (
+                                    <button
+                                      type="button"
+                                      data-testid={`war-allies-help-open-war-btn-${pair.pairKey}`}
+                                      onClick={() => {
+                                        if (world.warModeConfig?.enabled) {
+                                          onAction('declare_war', {
+                                            targetBaseId: enemyBase.id,
+                                            targetPlayerId: pair.enemyOfAllyPlayerId,
+                                          });
+                                        } else {
+                                          if (alreadyAtWarWithEnemy) {
+                                            onAction('fleet_order', {
+                                              order: 'attack_base',
+                                              targetBaseId: enemyBase.id,
+                                            });
+                                          }
+                                          if (onViewBaseLocation) {
+                                            onViewBaseLocation(enemyBase.id, enemyBase.x, enemyBase.y);
+                                          } else {
+                                            onFocusCoords(enemyBase.x, enemyBase.y, 1.0);
+                                          }
+                                        }
+                                        onClose();
+                                      }}
+                                      className="px-3 py-1.5 rounded-lg bg-gradient-to-b from-emerald-400 to-teal-600 hover:from-emerald-300 hover:to-teal-500 border-t border-emerald-100 border-b-[3px] border-b-teal-950 text-slate-950 text-xs font-extrabold uppercase tracking-wide cursor-pointer whitespace-nowrap"
+                                    >
+                                      {lang === 'en'
+                                        ? '⚔ Go to Battle & Help Ally'
+                                        : '⚔ Ir a la Batalla y Ayudar'}
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Las alianzas se establecen exclusivamente perteneciendo a un mismo Clan */}
 

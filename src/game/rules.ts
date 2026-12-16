@@ -28,7 +28,7 @@ export const BASE_RECONSTRUCTION_WINDOW_DAYS = 3; // Hasta 3 días para pagar la
 export const BASE_RECONSTRUCTION_WINDOW_MS = BASE_RECONSTRUCTION_WINDOW_DAYS * 24 * 60 * 60 * 1000; // 259,200,000 ms (3 días)
 
 export const MAX_CRYSTAL_CAPACITY = 5000;
-export const CRYSTAL_REGEN_DURATION_MS = 20 * 60 * 1000; // 20 minutes in ms (1,200,000ms)
+export const CRYSTAL_REGEN_DURATION_MS = 28 * 60 * 1000; // 28 minutes in ms (1,680,000ms; +40% sobre 20 min)
 export const HARVESTER_MINING_DURATION_MS = 7000; // 7 segundos minando cristal antes de completar la recolecta
 export const HARVESTER_DEPOSIT_DURATION_MS = 2000; // 2 segundos depositando cristal bien pegado de la base antes de volver a recolectar
 export const HARVESTER_BASE_DOCK_DISTANCE = 152; // Distancia bien pegada al casco de la Base Estelar 2x para depositar cristal
@@ -796,9 +796,15 @@ export function getCrystalNodeRegenDurationMs(
     return getCrystalMineSpecsForBaseLevel(baseLevel).regenDurationMs;
   }
   if (typeof node.regenDurationMs === 'number' && node.regenDurationMs > 0) {
-    if (node.regenDurationMs === 300_000) return CRYSTAL_REGEN_DURATION_MS;
-    if (node.regenDurationMs === 390_000) return getCrystalMineSpecsForBaseLevel(10).regenDurationMs;
-    if (node.regenDurationMs === 468_000) return getCrystalMineSpecsForBaseLevel(20).regenDurationMs;
+    if (node.regenDurationMs === 300_000 || node.regenDurationMs === 1_200_000) {
+      return CRYSTAL_REGEN_DURATION_MS;
+    }
+    if (node.regenDurationMs === 390_000 || node.regenDurationMs === 1_560_000) {
+      return getCrystalMineSpecsForBaseLevel(10).regenDurationMs;
+    }
+    if (node.regenDurationMs === 468_000 || node.regenDurationMs === 1_872_000) {
+      return getCrystalMineSpecsForBaseLevel(20).regenDurationMs;
+    }
     return node.regenDurationMs;
   }
   if (node.maxCapacity >= LEVEL_20_CRYSTAL_CAPACITY) {
@@ -2152,13 +2158,19 @@ export const PIRATE_ATTACK_RANGE = 560; // Alcance de ataque/defensa para interc
 
 export const PIRATE_BASE_DETECTION_DISTANCE = 10000; // 10,000 u de distancia para decidir robar y activar alerta pirata
 export const PIRATE_MIN_SPAWN_DISTANCE_FROM_BASE = 3600; // Nunca aparecen cerca de alguna base
-export const PIRATE_STEAL_MIN_CRYSTALS = 10; // Roba entre 10 y 500 de cristal
-export const PIRATE_STEAL_MAX_CRYSTALS = 500;
+export const PIRATE_STEAL_MIN_CRYSTALS = 11; // Roba entre 11 y 560 de cristal (+12% sobre 10..500)
+export const PIRATE_STEAL_MAX_CRYSTALS = 560;
 export const PIRATE_STEAL_DURATION_MS = 7000; // Dura aproximadamente 7 segundos asentada encima de la base
 export const PIRATE_MAX_BASES_ROBBED = 10; // Si han robado a 10 bases, desaparecen también aunque estén bien
 
 export const PIRATE_HEAL_LIFE_PER_CRYSTAL = 3; // Por cada 1 crystal usado recupera 3 de vida
 export const PIRATE_DESTRUCTION_CRYSTAL_REWARD_RATIO = 0.30; // Quien destruye una nave pirata se lleva el 30% de los cristales que tenga almacenados
+
+export const PIRATE_LEVEL_1_BLOCKS = 25; // En Nivel 1 cada nave pirata sale cargando 25 Block
+export const PIRATE_BLOCKS_INCREMENT_PER_LEVEL = 15; // Por cada nivel que aumenta suma +15 Block (al volver a Nivel 1 regresa a 25)
+export const PIRATE_HITS_PER_BLOCK_DROP = 5; // Cada 5 impactos de naves o defensas de jugadores pierde 1 Block y lo recibe el jugador
+export const PIRATE_BLOCK_DROP_PER_5_HITS = 1;
+export const PIRATE_DESTRUCTION_BLOCK_REWARD_RATIO = 0.90; // Quien destruye una nave pirata recibe el 90% de los Block que posee en ese momento
 
 export interface PirateLevelStats {
   level: number;
@@ -2169,14 +2181,29 @@ export interface PirateLevelStats {
   normalSpeed: number;
   hitSlowedSpeed: number;
   boosterSpeed: number;
+  initialBlocks: number;
 }
 
 /**
- * Calcula las estadísticas de una Nave Pirata según su Nivel (Nivel 1 a Nivel 5):
- * - En Nivel 1 tiene sus valores base (Vida 2000, Cañones Plasma 55, Láser Corto 18, Velocidad 150).
+ * Calcula la cantidad inicial de Block que carga una Nave Pirata según su nivel:
+ * - Nivel 1: 25 Block.
+ * - Cada nivel adicional suma +15 Block (Lv2=40, Lv3=55, ..., Lv10=160).
+ * - Al reiniciar a Nivel 1 vuelve exactamente a 25 Block.
+ */
+export function getPirateInitialBlocksForLevel(level: number = PIRATE_MIN_LEVEL): number {
+  const clampedLevel = Math.max(
+    PIRATE_MIN_LEVEL,
+    Math.min(PIRATE_MAX_LEVEL, Math.floor(Number.isFinite(level) ? level : PIRATE_MIN_LEVEL))
+  );
+  return PIRATE_LEVEL_1_BLOCKS + (clampedLevel - PIRATE_MIN_LEVEL) * PIRATE_BLOCKS_INCREMENT_PER_LEVEL;
+}
+
+/**
+ * Calcula las estadísticas de una Nave Pirata según su Nivel (Nivel 1 a Nivel 10):
+ * - En Nivel 1 tiene sus valores base (Vida 2000, Cañones Plasma 55, Láser Corto 18, Velocidad 150, 25 Block).
  * - Cada aumento de nivel suma +15% a su capacidad de vida y +15% a la capacidad de poder en sus armas,
- *   pero NO aumenta su velocidad.
- * - Cuando vuelve a Nivel 1, todas sus estadísticas regresan exactamente a como estaban en el Nivel 1.
+ *   +15 Block de carga inicial, pero NO aumenta su velocidad.
+ * - Cuando vuelve a Nivel 1, todas sus estadísticas (incluidos los 25 Block) regresan exactamente al Nivel 1.
  */
 export function getPirateStatsForLevel(level: number = PIRATE_MIN_LEVEL): PirateLevelStats {
   const clampedLevel = Math.max(
@@ -2194,6 +2221,7 @@ export function getPirateStatsForLevel(level: number = PIRATE_MIN_LEVEL): Pirate
     normalSpeed: PIRATE_NORMAL_SPEED,
     hitSlowedSpeed: PIRATE_HIT_SLOWED_SPEED,
     boosterSpeed: PIRATE_NORMAL_SPEED * PIRATE_BOOSTER_SPEED_MULTIPLIER,
+    initialBlocks: getPirateInitialBlocksForLevel(clampedLevel),
   };
 }
 
@@ -2358,6 +2386,51 @@ export function calculatePirateDestructionCrystalReward(pirateStoredCrystals: nu
   const cleanCrystals = Math.max(0, pirateStoredCrystals);
   if (cleanCrystals < 1) return 0;
   return Math.max(1, Math.round(cleanCrystals * PIRATE_DESTRUCTION_CRYSTAL_REWARD_RATIO));
+}
+
+/**
+ * Procesa un impacto recibido por una Nave Pirata proveniente de naves o defensas de jugadores:
+ * Cada 5 impactos (`PIRATE_HITS_PER_BLOCK_DROP`), resta 1 Block a la nave pirata (si tiene)
+ * y se lo entrega al jugador que conectó ese impacto.
+ */
+export function applyPlayerHitToPirateBlocks(params: {
+  currentBlocks: number;
+  currentHitCount: number;
+}): {
+  updatedBlocks: number;
+  updatedHitCount: number;
+  blocksAwardedToAttacker: number;
+} {
+  const cleanBlocks =
+    Number.isFinite(params.currentBlocks) && params.currentBlocks > 0
+      ? Math.max(0, params.currentBlocks)
+      : 0;
+  const nextHitCount = Math.max(0, Math.floor(params.currentHitCount || 0)) + 1;
+  if (
+    nextHitCount % PIRATE_HITS_PER_BLOCK_DROP === 0 &&
+    cleanBlocks >= PIRATE_BLOCK_DROP_PER_5_HITS
+  ) {
+    return {
+      updatedBlocks: Math.max(0, Math.round(cleanBlocks - PIRATE_BLOCK_DROP_PER_5_HITS)),
+      updatedHitCount: nextHitCount,
+      blocksAwardedToAttacker: PIRATE_BLOCK_DROP_PER_5_HITS,
+    };
+  }
+  return {
+    updatedBlocks: cleanBlocks,
+    updatedHitCount: nextHitCount,
+    blocksAwardedToAttacker: 0,
+  };
+}
+
+/**
+ * Si un jugador destruye una nave pirata, recibe el 90% de los Block que posee en ese momento dicha nave.
+ */
+export function calculatePirateDestructionBlockReward(pirateRemainingBlocks: number): number {
+  if (!Number.isFinite(pirateRemainingBlocks) || pirateRemainingBlocks <= 0) return 0;
+  const cleanBlocks = Math.max(0, pirateRemainingBlocks);
+  if (cleanBlocks < 1) return 0;
+  return Math.max(1, Math.round(cleanBlocks * PIRATE_DESTRUCTION_BLOCK_REWARD_RATIO));
 }
 
 
@@ -4520,9 +4593,41 @@ export type ChatChannelType = 'general' | 'allies';
 
 export const MAX_CHAT_MESSAGES = 30;
 export const CHAT_MESSAGE_COOLDOWN_MS = 3000; // 3 segundos por jugador entre mensajes
+export const CHAT_INACTIVITY_CLEAR_MS = 3 * 60 * 60 * 1000; // 3 horas sin mensajes -> borra toda la conversación
 export const CHAT_MIN_FONT_SIZE = 11;
 export const CHAT_MAX_FONT_SIZE = 16;
 export const CHAT_DEFAULT_FONT_SIZE = 13;
+
+export const CHAT_TRANSLATION_VERSION = 2;
+
+/**
+ * Si nadie ha escrito en el chat durante `inactivityMs` (por defecto 3 horas),
+ * borra por completo toda la conversación.
+ */
+export function pruneChatMessagesByInactivity<T extends { timestamp: number }>(
+  messages: T[] | null | undefined,
+  nowMs: number = Date.now(),
+  inactivityMs: number = CHAT_INACTIVITY_CLEAR_MS
+): {
+  messages: T[];
+  cleared: boolean;
+  lastMessageTimestamp: number | null;
+} {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return { messages: [], cleared: false, lastMessageTimestamp: null };
+  }
+  let maxTs = 0;
+  for (let i = 0; i < messages.length; i++) {
+    const ts = Number(messages[i]?.timestamp || 0);
+    if (Number.isFinite(ts) && ts > maxTs) {
+      maxTs = ts;
+    }
+  }
+  if (maxTs > 0 && nowMs - maxTs >= inactivityMs) {
+    return { messages: [], cleared: true, lastMessageTimestamp: maxTs };
+  }
+  return { messages, cleared: false, lastMessageTimestamp: maxTs > 0 ? maxTs : null };
+}
 
 export interface GalaxyChatMessage {
   id: string;
@@ -4535,6 +4640,45 @@ export interface GalaxyChatMessage {
   textEs: string;
   textEn: string;
   timestamp: number;
+  translationVersion?: number;
+}
+
+/**
+ * Counts only truly NEW unread chat messages arriving after the player's last seen watermark/IDs.
+ * - Never counts messages while the chat panel is open (`isChatOpen === true`).
+ * - Never counts the player's own messages (`senderId === currentPlayerId`).
+ * - Never counts old messages seen prior to opening/closing the chat, even when the 30-message cap rolls over.
+ */
+export function countUnreadChatMessages(params: {
+  messages: GalaxyChatMessage[];
+  currentPlayerId?: string | null;
+  seenMessageIds: ReadonlySet<string>;
+  seenWatermarkTs: number;
+  isChatOpen: boolean;
+  isMessageAccessible?: (msg: GalaxyChatMessage) => boolean;
+}): number {
+  const {
+    messages,
+    currentPlayerId,
+    seenMessageIds,
+    seenWatermarkTs,
+    isChatOpen,
+    isMessageAccessible,
+  } = params;
+  if (isChatOpen || !Array.isArray(messages) || messages.length === 0) {
+    return 0;
+  }
+  const capped = enforceChatMessageLimit(messages, MAX_CHAT_MESSAGES);
+  let count = 0;
+  for (const msg of capped) {
+    if (!msg || !msg.id) continue;
+    if (isMessageAccessible && !isMessageAccessible(msg)) continue;
+    if (currentPlayerId && msg.senderId === currentPlayerId) continue;
+    if (seenMessageIds.has(msg.id)) continue;
+    if (typeof msg.timestamp === 'number' && msg.timestamp <= seenWatermarkTs) continue;
+    count += 1;
+  }
+  return count;
 }
 
 /**
@@ -4674,6 +4818,70 @@ export const SPANISH_TO_ENGLISH_PHRASES: Array<[RegExp, string]> = [
   [/\bhasta luego\b/gi, 'see you later'],
   [/\ben camino\b/gi, 'on my way'],
   [/\bvoy para all[aá]\b/gi, 'I am heading there'],
+  [/\bhola amigos\b/gi, 'hello friends'],
+  [/\bhola amigo\b/gi, 'hello friend'],
+  [/\bhola equipo\b/gi, 'hello team'],
+  [/\bqu[eé] pasa\b/gi, 'what is happening'],
+  [/\bqu[eé] pas[oó]\b/gi, 'what happened'],
+  [/\bqu[eé] haces\b/gi, 'what are you doing'],
+  [/\bqu[eé] hacen\b/gi, 'what are you all doing'],
+  [/\bqui[eé]n quiere\b/gi, 'who wants'],
+  [/\bqui[eé]n puede\b/gi, 'who can'],
+  [/\bqui[eé]n est[aá]\b/gi, 'who is'],
+  [/\bqui[eé]n tiene\b/gi, 'who has'],
+  [/\bqui[eé]n me ayuda\b/gi, 'who can help me'],
+  [/\bme puedes ayudar\b/gi, 'can you help me'],
+  [/\bpueden ayudarme\b/gi, 'can you help me'],
+  [/\bay[uú]denme por favor\b/gi, 'help me please'],
+  [/\bnecesito refuerzos\b/gi, 'I need reinforcements'],
+  [/\benv[ií]a refuerzos\b/gi, 'send reinforcements'],
+  [/\benv[ií]en refuerzos\b/gi, 'send reinforcements'],
+  [/\bunirse a mi clan\b/gi, 'join my clan'],
+  [/\b[uú]nete a mi clan\b/gi, 'join my clan'],
+  [/\binv[ií]tame al clan\b/gi, 'invite me to the clan'],
+  [/\bquiero entrar al clan\b/gi, 'I want to join the clan'],
+  [/\bbase gratis\b/gi, 'free base'],
+  [/\bcomprar base\b/gi, 'buy base'],
+  [/\bcomprar naves\b/gi, 'buy ships'],
+  [/\bcomprar defensas\b/gi, 'buy defenses'],
+  [/\bcomprar block\b/gi, 'buy block'],
+  [/\bvender block\b/gi, 'sell block'],
+  [/\bahora mismo\b/gi, 'right now'],
+  [/\ben este momento\b/gi, 'right now'],
+  [/\bm[aá]s tarde\b/gi, 'later'],
+  [/\bpor qu[eé]\b/gi, 'why'],
+  [/\bsin problema\b/gi, 'no problem'],
+  [/\bno hay problema\b/gi, 'no problem'],
+  [/\bno pasa nada\b/gi, 'no worries'],
+  [/\blo siento\b/gi, 'I am sorry'],
+  [/\bperd[oó]n\b/gi, 'sorry'],
+  [/\bclaro que s[ií]\b/gi, 'of course'],
+  [/\bpor supuesto\b/gi, 'of course'],
+  [/\best[aá] bien\b/gi, 'it is fine'],
+  [/\bde acuerdo\b/gi, 'agreed'],
+  [/\bno tengo\b/gi, 'I do not have'],
+  [/\bno puedo\b/gi, 'I cannot'],
+  [/\bno s[eé]\b/gi, 'I do not know'],
+  [/\bno quiero\b/gi, 'I do not want'],
+  [/\byo tengo\b/gi, 'I have'],
+  [/\byo quiero\b/gi, 'I want'],
+  [/\byo puedo\b/gi, 'I can'],
+  [/\byo estoy\b/gi, 'I am'],
+  [/\bvamos a ganar\b/gi, 'we are going to win'],
+  [/\bvamos a defender\b/gi, 'let us defend'],
+  [/\bvamos juntos\b/gi, 'let us go together'],
+  [/\bten cuidado\b/gi, 'be careful'],
+  [/\btengan cuidado\b/gi, 'be careful'],
+  [/\bal precio m[aá]s barato\b/gi, 'at the cheapest price'],
+  [/\bm[aá]s barato\b/gi, 'cheaper'],
+  [/\bmuy bien\b/gi, 'very good'],
+  [/\bmuy bueno\b/gi, 'very good'],
+  [/\bmuy mal\b/gi, 'very bad'],
+  [/\bmuy r[aá]pido\b/gi, 'very fast'],
+  [/\bmuy fuerte\b/gi, 'very strong'],
+  [/\ben unos minutos\b/gi, 'in a few minutes'],
+  [/\bme retiro\b/gi, 'I am retreating'],
+  [/\bretirarse de la batalla\b/gi, 'retreat from the battle'],
 ];
 
 const ENGLISH_TO_SPANISH_PHRASES: Array<[RegExp, string]> = [
@@ -4746,9 +4954,510 @@ const ENGLISH_TO_SPANISH_PHRASES: Array<[RegExp, string]> = [
   [/\bsee you later\b/gi, 'hasta luego'],
   [/\bsee you\b/gi, 'nos vemos'],
   [/\bon my way\b/gi, 'en camino'],
+  [/\bhello friends\b/gi, 'hola amigos'],
+  [/\bhello friend\b/gi, 'hola amigo'],
+  [/\bhey everyone\b/gi, 'hola a todos'],
+  [/\bhi everyone\b/gi, 'hola a todos'],
+  [/\bwhat is happening\b/gi, 'qué pasa'],
+  [/\bwhat's up\b/gi, 'qué tal'],
+  [/\bwhats up\b/gi, 'qué tal'],
+  [/\bwhat happened\b/gi, 'qué pasó'],
+  [/\bwhat are you doing\b/gi, 'qué estás haciendo'],
+  [/\bwho wants\b/gi, 'quién quiere'],
+  [/\bwho can help me\b/gi, 'quién me puede ayudar'],
+  [/\bcan you help me\b/gi, 'me puedes ayudar'],
+  [/\bhelp me please\b/gi, 'ayúdame por favor'],
+  [/\bi need reinforcements\b/gi, 'necesito refuerzos'],
+  [/\bsend reinforcements\b/gi, 'envía refuerzos'],
+  [/\bjoin my clan\b/gi, 'únete a mi clan'],
+  [/\binvite me to the clan\b/gi, 'invítame al clan'],
+  [/\bfree base\b/gi, 'base gratis'],
+  [/\bbuy base\b/gi, 'comprar base'],
+  [/\bbuy ships\b/gi, 'comprar naves'],
+  [/\bbuy defenses\b/gi, 'comprar defensas'],
+  [/\bbuy block\b/gi, 'comprar block'],
+  [/\bsell block\b/gi, 'vender block'],
+  [/\bright now\b/gi, 'ahora mismo'],
+  [/\bno problem\b/gi, 'sin problema'],
+  [/\bno worries\b/gi, 'no te preocupes'],
+  [/\bi am sorry\b/gi, 'lo siento'],
+  [/\bi'm sorry\b/gi, 'lo siento'],
+  [/\bof course\b/gi, 'por supuesto'],
+  [/\bconnect metamask\b/gi, 'conectar metamask'],
+  [/\bactivate super weapon\b/gi, 'activar super arma'],
+  [/\bdefend base\b/gi, 'defender la base'],
+  [/\bi do not have\b/gi, 'no tengo'],
+  [/\bi don't have\b/gi, 'no tengo'],
+  [/\bi dont have\b/gi, 'no tengo'],
+  [/\bi cannot\b/gi, 'no puedo'],
+  [/\bi can't\b/gi, 'no puedo'],
+  [/\bi cant\b/gi, 'no puedo'],
+  [/\bi do not know\b/gi, 'no sé'],
+  [/\bi don't know\b/gi, 'no sé'],
+  [/\bi dont know\b/gi, 'no sé'],
+  [/\bi do not want\b/gi, 'no quiero'],
+  [/\bi don't want\b/gi, 'no quiero'],
+  [/\bi have\b/gi, 'tengo'],
+  [/\bi want\b/gi, 'quiero'],
+  [/\bi need\b/gi, 'necesito'],
+  [/\bi can\b/gi, 'puedo'],
+  [/\bi am\b/gi, 'estoy'],
+  [/\bi'm\b/gi, 'estoy'],
+  [/\bwe are\b/gi, 'somos'],
+  [/\bwe're\b/gi, 'estamos'],
+  [/\byou are\b/gi, 'estás'],
+  [/\byou're\b/gi, 'estás'],
+  [/\bthey are\b/gi, 'están'],
+  [/\bthey're\b/gi, 'están'],
+  [/\blet us\b/gi, 'vamos a'],
+  [/\blet's\b/gi, 'vamos a'],
+  [/\bbe careful\b/gi, 'ten cuidado'],
+  [/\bin a few minutes\b/gi, 'en unos minutos'],
+  [/\bvery good\b/gi, 'muy bien'],
+  [/\bvery fast\b/gi, 'muy rápido'],
+  [/\bvery strong\b/gi, 'muy fuerte'],
+  [/\bretreat from battle\b/gi, 'retirarse de la batalla'],
 ];
 
+const SPANISH_TO_ENGLISH_EXTRA_WORDS: Record<string, string> = {
+  clan: 'clan',
+  clanes: 'clans',
+  moneda: 'coin',
+  monedas: 'coins',
+  saldo: 'balance',
+  enviar: 'send',
+  envía: 'send',
+  envia: 'send',
+  enviando: 'sending',
+  enviado: 'sent',
+  recibir: 'receive',
+  recibido: 'received',
+  retirar: 'withdraw',
+  retiro: 'retreat',
+  retirarse: 'retreat',
+  aceptar: 'accept',
+  acepto: 'accept',
+  rechazar: 'reject',
+  invitar: 'invite',
+  invitación: 'invitation',
+  invitacion: 'invitation',
+  unirse: 'join',
+  unirme: 'join',
+  únete: 'join',
+  unete: 'join',
+  entrar: 'enter',
+  salir: 'leave',
+  volver: 'return',
+  vuelvo: 'be right back',
+  ayudar: 'help',
+  ayúdame: 'help me',
+  ayudame: 'help me',
+  ayúdenme: 'help me',
+  ayudenme: 'help me',
+  refuerzo: 'reinforcement',
+  refuerzos: 'reinforcements',
+  urgente: 'urgently',
+  ocupado: 'busy',
+  ocupada: 'busy',
+  listo: 'ready',
+  lista: 'ready',
+  listos: 'ready',
+  seguro: 'sure',
+  claro: 'sure',
+  genial: 'great',
+  excelente: 'excellent',
+  increíble: 'incredible',
+  increible: 'incredible',
+  bueno: 'good',
+  buena: 'good',
+  mala: 'bad',
+  fácil: 'easy',
+  facil: 'easy',
+  difícil: 'hard',
+  dificil: 'hard',
+  cerca: 'near',
+  lejos: 'far',
+  aquí: 'here',
+  aqui: 'here',
+  acá: 'here',
+  aca: 'here',
+  allí: 'there',
+  alli: 'there',
+  allá: 'there',
+  alla: 'there',
+  ahí: 'there',
+  ahi: 'there',
+  hoy: 'today',
+  mañana: 'tomorrow',
+  manana: 'tomorrow',
+  ayer: 'yesterday',
+  ahora: 'now',
+  después: 'later',
+  despues: 'later',
+  luego: 'later',
+  antes: 'before',
+  pronto: 'soon',
+  tarde: 'late',
+  temprano: 'early',
+  minuto: 'minute',
+  minutos: 'minutes',
+  hora: 'hour',
+  horas: 'hours',
+  segundo: 'second',
+  segundos: 'seconds',
+  día: 'day',
+  dia: 'day',
+  días: 'days',
+  dias: 'days',
+  noche: 'night',
+  tiempo: 'time',
+  momento: 'moment',
+  cosa: 'thing',
+  cosas: 'things',
+  parte: 'part',
+  lugar: 'place',
+  mundo: 'world',
+  gente: 'people',
+  persona: 'person',
+  personas: 'people',
+  usuario: 'user',
+  usuarios: 'users',
+  equipo: 'team',
+  grupo: 'group',
+  líder: 'leader',
+  lider: 'leader',
+  jefe: 'boss',
+  dueño: 'owner',
+  dueno: 'owner',
+  nombre: 'name',
+  contraseña: 'password',
+  contrasena: 'password',
+  mensaje: 'message',
+  mensajes: 'messages',
+  español: 'Spanish',
+  espanol: 'Spanish',
+  inglés: 'English',
+  ingles: 'English',
+  juego: 'game',
+  jugar: 'play',
+  jugando: 'playing',
+  juguemos: 'let us play',
+  ganar: 'win',
+  ganamos: 'we won',
+  gané: 'I won',
+  gane: 'I won',
+  perder: 'lose',
+  perdimos: 'we lost',
+  perdí: 'I lost',
+  perdi: 'I lost',
+  pelear: 'fight',
+  pelea: 'fight',
+  luchar: 'fight',
+  batalla: 'battle',
+  combate: 'combat',
+  flota: 'fleet',
+  flotas: 'fleets',
+  escudo: 'shield',
+  escudos: 'shields',
+  daño: 'damage',
+  dano: 'damage',
+  vida: 'health',
+  energía: 'energy',
+  energia: 'energy',
+  velocidad: 'speed',
+  distancia: 'distance',
+  mapa: 'map',
+  zona: 'zone',
+  sector: 'sector',
+  planeta: 'planet',
+  galaxia: 'galaxy',
+  espacio: 'space',
+  estrella: 'star',
+  estrellas: 'stars',
+  quiero: 'I want',
+  quieres: 'you want',
+  quiere: 'wants',
+  queremos: 'we want',
+  quieren: 'they want',
+  querer: 'want',
+  tengo: 'I have',
+  tienes: 'you have',
+  tiene: 'has',
+  tenemos: 'we have',
+  tienen: 'they have',
+  tener: 'have',
+  puedo: 'I can',
+  puedes: 'you can',
+  puede: 'can',
+  podemos: 'we can',
+  pueden: 'they can',
+  poder: 'can',
+  necesito: 'I need',
+  necesitas: 'you need',
+  necesita: 'needs',
+  necesitamos: 'we need',
+  necesitan: 'they need',
+  necesitar: 'need',
+  estoy: 'I am',
+  estás: 'you are',
+  estas: 'you are',
+  está: 'is',
+  esta: 'is',
+  estamos: 'we are',
+  están: 'are',
+  estan: 'are',
+  soy: 'I am',
+  eres: 'you are',
+  es: 'is',
+  somos: 'we are',
+  son: 'are',
+  era: 'was',
+  fue: 'was',
+  ser: 'be',
+  estar: 'be',
+  voy: 'I go',
+  vas: 'you go',
+  va: 'goes',
+  vamos: 'let us go',
+  van: 'they go',
+  ir: 'go',
+  hago: 'I do',
+  haces: 'you do',
+  hace: 'does',
+  hacemos: 'we do',
+  hacen: 'they do',
+  hacer: 'do',
+  haciendo: 'doing',
+  hecho: 'done',
+  digo: 'I say',
+  dices: 'you say',
+  dice: 'says',
+  dicen: 'they say',
+  decir: 'say',
+  dijo: 'said',
+  hablo: 'I speak',
+  hablas: 'you speak',
+  habla: 'speaks',
+  hablar: 'speak',
+  hablando: 'speaking',
+  sé: 'I know',
+  sabes: 'you know',
+  sabe: 'knows',
+  sabemos: 'we know',
+  saben: 'they know',
+  saber: 'know',
+  creo: 'I think',
+  crees: 'you think',
+  cree: 'thinks',
+  pensar: 'think',
+  pienso: 'I think',
+  veo: 'I see',
+  ves: 'you see',
+  ve: 'sees',
+  vemos: 'we see',
+  ver: 'see',
+  mira: 'look',
+  mirar: 'look',
+  mirando: 'looking',
+  busca: 'search',
+  busco: 'I am looking for',
+  buscando: 'searching',
+  buscar: 'search',
+  encontré: 'I found',
+  encontre: 'I found',
+  encontrar: 'find',
+  espero: 'I hope',
+  espera: 'wait',
+  esperar: 'wait',
+  esperando: 'waiting',
+  dame: 'give me',
+  dar: 'give',
+  doy: 'I give',
+  tomar: 'take',
+  toma: 'take',
+  usar: 'use',
+  uso: 'use',
+  usando: 'using',
+  activar: 'activate',
+  activo: 'I activate',
+  activa: 'activate',
+  activando: 'activating',
+  mover: 'move',
+  mueve: 'move',
+  moviendo: 'moving',
+  llegar: 'arrive',
+  llego: 'I arrive',
+  llegando: 'arriving',
+  llegó: 'arrived',
+  quedar: 'stay',
+  quedarse: 'stay',
+  abrir: 'open',
+  abre: 'open',
+  abierto: 'open',
+  cerrar: 'close',
+  cierra: 'close',
+  cerrado: 'closed',
+  empezar: 'start',
+  empieza: 'starts',
+  empezamos: 'we start',
+  terminar: 'finish',
+  termina: 'ends',
+  terminó: 'finished',
+  termino: 'finished',
+  parar: 'stop',
+  detener: 'stop',
+  seguir: 'continue',
+  sigue: 'keep going',
+  cambiar: 'change',
+  cambio: 'change',
+  intercambiar: 'trade',
+  negociar: 'trade',
+  pagar: 'pay',
+  pago: 'pay',
+  pagando: 'paying',
+  cuesta: 'costs',
+  costar: 'cost',
+  vale: 'okay',
+  gusta: 'like',
+  gustar: 'like',
+  encanta: 'love',
+  odio: 'hate',
+  prefiero: 'I prefer',
+  qué: 'what',
+  que: 'that',
+  quién: 'who',
+  quien: 'who',
+  quiénes: 'who',
+  quienes: 'who',
+  dónde: 'where',
+  donde: 'where',
+  cuándo: 'when',
+  cuando: 'when',
+  cómo: 'how',
+  como: 'like',
+  cuánto: 'how much',
+  cuanto: 'how much',
+  cuántos: 'how many',
+  cuantos: 'how many',
+  cuál: 'which',
+  cual: 'which',
+  porque: 'because',
+  pero: 'but',
+  sino: 'but rather',
+  aunque: 'although',
+  mientras: 'while',
+  entonces: 'then',
+  también: 'also',
+  tambien: 'also',
+  tampoco: 'neither',
+  además: 'besides',
+  ademas: 'besides',
+  incluso: 'even',
+  quizás: 'maybe',
+  quizas: 'maybe',
+  vez: 'time',
+  veces: 'times',
+  sí: 'yes',
+  si: 'if',
+  no: 'no',
+  yo: 'I',
+  tú: 'you',
+  tu: 'your',
+  usted: 'you',
+  él: 'he',
+  ella: 'she',
+  nosotros: 'we',
+  nosotras: 'we',
+  ustedes: 'you all',
+  ellos: 'they',
+  ellas: 'they',
+  me: 'me',
+  te: 'you',
+  nos: 'us',
+  le: 'to him',
+  les: 'to them',
+  lo: 'it',
+  mis: 'my',
+  tus: 'your',
+  su: 'his/her',
+  sus: 'their',
+  nuestro: 'our',
+  nuestra: 'our',
+  nuestros: 'our',
+  nuestras: 'our',
+  este: 'this',
+  estos: 'these',
+  ese: 'that',
+  esa: 'that',
+  esos: 'those',
+  esas: 'those',
+  eso: 'that',
+  esto: 'this',
+  todo: 'everything',
+  toda: 'all',
+  todos: 'everyone',
+  todas: 'all',
+  mucho: 'a lot',
+  mucha: 'a lot',
+  muchos: 'many',
+  muchas: 'many',
+  poco: 'little',
+  pocos: 'few',
+  más: 'more',
+  mas: 'more',
+  menos: 'less',
+  muy: 'very',
+  tan: 'so',
+  tanto: 'so much',
+  demasiado: 'too much',
+  bastante: 'enough',
+  suficiente: 'enough',
+  cada: 'each',
+  mismo: 'same',
+  misma: 'same',
+  propio: 'own',
+  propia: 'own',
+  uno: 'one',
+  dos: 'two',
+  tres: 'three',
+  cuatro: 'four',
+  cinco: 'five',
+  seis: 'six',
+  siete: 'seven',
+  ocho: 'eight',
+  nueve: 'nine',
+  diez: 'ten',
+  cien: 'hundred',
+  mil: 'thousand',
+  primero: 'first',
+  último: 'last',
+  ultimo: 'last',
+  próximo: 'next',
+  proximo: 'next',
+  siguiente: 'next',
+  gracias: 'thanks',
+  favor: 'favor',
+  adiós: 'goodbye',
+  adios: 'goodbye',
+  chao: 'bye',
+  jaja: 'haha',
+  jajaja: 'hahaha',
+  hermano: 'brother',
+  compañero: 'teammate',
+  companero: 'teammate',
+  compañeros: 'teammates',
+  companeros: 'teammates',
+  gratis: 'free',
+  libre: 'free',
+  y: 'and',
+  e: 'and',
+  o: 'or',
+  u: 'or',
+  a: 'to',
+};
+
 export const SPANISH_TO_ENGLISH_WORDS: Record<string, string> = {
+  ...SPANISH_TO_ENGLISH_EXTRA_WORDS,
   hola: 'hello',
   buenas: 'hi',
   amigo: 'friend',
@@ -4969,7 +5678,7 @@ export const SPANISH_TO_ENGLISH_WORDS: Record<string, string> = {
   aún: 'still',
   todavia: 'still',
   todavía: 'still',
-  siempre: 'almost always',
+  siempre: 'always',
   nunca: 'never',
   algo: 'something',
   nada: 'nothing',
@@ -4978,8 +5687,10 @@ export const SPANISH_TO_ENGLISH_WORDS: Record<string, string> = {
   otro: 'other',
   otra: 'other',
   otros: 'others',
-  nuevo: 'nuevo',
+  nuevo: 'new',
   nueva: 'new',
+  nuevos: 'new',
+  nuevas: 'new',
   para: 'for',
   con: 'with',
   sin: 'without',
@@ -5076,7 +5787,7 @@ export const SPANISH_TO_ENGLISH_WORDS: Record<string, string> = {
   idioma: 'language',
 };
 
-const ENGLISH_TO_SPANISH_WORDS: Record<string, string> = {
+const ENGLISH_TO_SPANISH_BASE_WORDS: Record<string, string> = {
   hello: 'hola',
   hi: 'hola',
   hey: 'hola',
@@ -5183,7 +5894,7 @@ const ENGLISH_TO_SPANISH_WORDS: Record<string, string> = {
   waiting: 'esperando',
   come: 'venir',
   coming: 'viniendo',
-  go: 'vamos',
+  go: 'ir',
   going: 'yendo',
   return: 'regresar',
   returning: 'regresando',
@@ -5355,6 +6066,405 @@ const ENGLISH_TO_SPANISH_WORDS: Record<string, string> = {
   random: 'al azar',
 };
 
+const ENGLISH_TO_SPANISH_EXTRA_WORDS: Record<string, string> = {
+  // Expanded conversational, clan, battle, and everyday vocabulary (EN -> ES)
+  clan: 'clan',
+  clans: 'clanes',
+  wallet: 'billetera',
+  coin: 'moneda',
+  coins: 'monedas',
+  balance: 'saldo',
+  send: 'enviar',
+  sending: 'enviando',
+  sent: 'enviado',
+  receive: 'recibir',
+  received: 'recibido',
+  withdraw: 'retirar',
+  retreat: 'retirarse',
+  accept: 'aceptar',
+  reject: 'rechazar',
+  invite: 'invitar',
+  invitation: 'invitación',
+  join: 'unirse',
+  joining: 'uniéndose',
+  reinforcement: 'refuerzo',
+  reinforcements: 'refuerzos',
+  urgent: 'urgente',
+  urgently: 'urgente',
+  fast: 'rápido',
+  quick: 'rápido',
+  quickly: 'rápidamente',
+  slow: 'lento',
+  strong: 'fuerte',
+  weak: 'débil',
+  big: 'grande',
+  large: 'grande',
+  small: 'pequeño',
+  little: 'poco',
+  better: 'mejor',
+  best: 'mejor',
+  worse: 'peor',
+  worst: 'peor',
+  free: 'gratis',
+  busy: 'ocupado',
+  ready: 'listo',
+  sure: 'seguro',
+  perfect: 'perfecto',
+  great: 'genial',
+  awesome: 'genial',
+  excellent: 'excelente',
+  amazing: 'increíble',
+  good: 'bueno',
+  bad: 'malo',
+  easy: 'fácil',
+  hard: 'difícil',
+  difficult: 'difícil',
+  near: 'cerca',
+  close: 'cerrar',
+  far: 'lejos',
+  here: 'aquí',
+  there: 'allí',
+  today: 'hoy',
+  tomorrow: 'mañana',
+  yesterday: 'ayer',
+  now: 'ahora',
+  later: 'después',
+  before: 'antes',
+  after: 'después',
+  soon: 'pronto',
+  late: 'tarde',
+  early: 'temprano',
+  minute: 'minuto',
+  minutes: 'minutos',
+  hour: 'hora',
+  hours: 'horas',
+  second: 'segundo',
+  seconds: 'segundos',
+  day: 'día',
+  days: 'días',
+  night: 'noche',
+  time: 'tiempo',
+  moment: 'momento',
+  thing: 'cosa',
+  things: 'cosas',
+  part: 'parte',
+  place: 'lugar',
+  world: 'mundo',
+  people: 'gente',
+  person: 'persona',
+  player: 'jugador',
+  players: 'jugadores',
+  user: 'usuario',
+  users: 'usuarios',
+  team: 'equipo',
+  group: 'grupo',
+  leader: 'líder',
+  boss: 'jefe',
+  owner: 'dueño',
+  name: 'nombre',
+  key: 'clave',
+  password: 'contraseña',
+  account: 'cuenta',
+  message: 'mensaje',
+  messages: 'mensajes',
+  language: 'idioma',
+  spanish: 'español',
+  english: 'inglés',
+  game: 'juego',
+  play: 'jugar',
+  playing: 'jugando',
+  win: 'ganar',
+  won: 'ganó',
+  fight: 'pelear',
+  fighting: 'peleando',
+  battle: 'batalla',
+  combat: 'combate',
+  fleet: 'flota',
+  fleets: 'flotas',
+  shield: 'escudo',
+  shields: 'escudos',
+  damage: 'daño',
+  health: 'vida',
+  energy: 'energía',
+  speed: 'velocidad',
+  distance: 'distancia',
+  map: 'mapa',
+  zone: 'zona',
+  sector: 'sector',
+  planet: 'planeta',
+  galaxy: 'galaxia',
+  space: 'espacio',
+  star: 'estrella',
+  stars: 'estrellas',
+  want: 'quiero',
+  wants: 'quiere',
+  wanted: 'quería',
+  have: 'tener',
+  has: 'tiene',
+  had: 'tenía',
+  can: 'puede',
+  could: 'podría',
+  will: 'va a',
+  would: 'haría',
+  should: 'debería',
+  must: 'debe',
+  need: 'necesitar',
+  needs: 'necesita',
+  needed: 'necesitaba',
+  am: 'estoy',
+  is: 'es',
+  are: 'están',
+  was: 'estaba',
+  were: 'estaban',
+  be: 'ser',
+  being: 'siendo',
+  been: 'sido',
+  do: 'hacer',
+  does: 'hace',
+  did: 'hizo',
+  doing: 'haciendo',
+  done: 'hecho',
+  make: 'hacer',
+  making: 'haciendo',
+  made: 'hecho',
+  say: 'decir',
+  says: 'dice',
+  said: 'dijo',
+  tell: 'decir',
+  told: 'dijo',
+  speak: 'hablar',
+  speaking: 'hablando',
+  talk: 'hablar',
+  talking: 'hablando',
+  know: 'saber',
+  knows: 'sabe',
+  knew: 'sabía',
+  think: 'pensar',
+  thinking: 'pensando',
+  thought: 'pensé',
+  believe: 'creer',
+  watch: 'mirar',
+  watching: 'mirando',
+  looking: 'buscando',
+  hope: 'esperar',
+  give: 'dar',
+  giving: 'dando',
+  gave: 'dio',
+  take: 'tomar',
+  taking: 'tomando',
+  took: 'tomó',
+  use: 'usar',
+  using: 'usando',
+  used: 'usado',
+  activate: 'activar',
+  activating: 'activando',
+  activated: 'activado',
+  move: 'mover',
+  moving: 'moviendo',
+  moved: 'movido',
+  arrive: 'llegar',
+  arriving: 'llegando',
+  arrived: 'llegó',
+  stay: 'quedarse',
+  open: 'abrir',
+  opened: 'abierto',
+  closed: 'cerrado',
+  start: 'empezar',
+  starting: 'empezando',
+  started: 'empezó',
+  finish: 'terminar',
+  finished: 'terminado',
+  end: 'fin',
+  stop: 'parar',
+  continue: 'seguir',
+  keep: 'mantener',
+  change: 'cambiar',
+  trade: 'intercambiar',
+  trading: 'comerciando',
+  pay: 'pagar',
+  paying: 'pagando',
+  paid: 'pagado',
+  cost: 'cuesta',
+  costs: 'cuesta',
+  like: 'gustar',
+  love: 'encanta',
+  hate: 'odiar',
+  prefer: 'preferir',
+  connect: 'conectar',
+  connected: 'conectado',
+  please: 'por favor',
+  thanks: 'gracias',
+  thank: 'gracias',
+  sorry: 'lo siento',
+  welcome: 'bienvenido',
+  hello: 'hola',
+  hi: 'hola',
+  hey: 'hola',
+  bye: 'adiós',
+  goodbye: 'adiós',
+  yes: 'sí',
+  yeah: 'sí',
+  yep: 'sí',
+  no: 'no',
+  nope: 'no',
+  not: 'no',
+  okay: 'está bien',
+  ok: 'ok',
+  what: 'qué',
+  who: 'quién',
+  where: 'dónde',
+  when: 'cuándo',
+  why: 'por qué',
+  how: 'cómo',
+  which: 'cuál',
+  because: 'porque',
+  but: 'pero',
+  although: 'aunque',
+  while: 'mientras',
+  then: 'entonces',
+  also: 'también',
+  too: 'también',
+  maybe: 'quizás',
+  perhaps: 'tal vez',
+  if: 'si',
+  and: 'y',
+  or: 'o',
+  so: 'así que',
+  very: 'muy',
+  more: 'más',
+  most: 'más',
+  less: 'menos',
+  much: 'mucho',
+  many: 'muchos',
+  few: 'pocos',
+  some: 'algunos',
+  any: 'cualquier',
+  all: 'todos',
+  every: 'cada',
+  everyone: 'todos',
+  everybody: 'todos',
+  everything: 'todo',
+  something: 'algo',
+  nothing: 'nada',
+  someone: 'alguien',
+  anyone: 'alguien',
+  nobody: 'nadie',
+  always: 'siempre',
+  never: 'nunca',
+  still: 'todavía',
+  already: 'ya',
+  just: 'solo',
+  only: 'solo',
+  again: 'otra vez',
+  together: 'juntos',
+  alone: 'solo',
+  about: 'sobre',
+  with: 'con',
+  without: 'sin',
+  for: 'para',
+  from: 'desde',
+  to: 'a',
+  in: 'en',
+  on: 'en',
+  at: 'en',
+  of: 'de',
+  by: 'por',
+  into: 'en',
+  out: 'fuera',
+  over: 'sobre',
+  under: 'bajo',
+  between: 'entre',
+  against: 'contra',
+  until: 'hasta',
+  the: 'la',
+  a: 'un',
+  an: 'un',
+  this: 'este',
+  that: 'eso',
+  these: 'estos',
+  those: 'esos',
+  i: 'yo',
+  you: 'tú',
+  he: 'él',
+  she: 'ella',
+  it: 'eso',
+  we: 'nosotros',
+  they: 'ellos',
+  me: 'me',
+  us: 'nosotros',
+  him: 'él',
+  her: 'ella',
+  them: 'ellos',
+  my: 'mi',
+  your: 'tu',
+  his: 'su',
+  our: 'nuestro',
+  their: 'su',
+  new: 'nuevo',
+  old: 'viejo',
+  other: 'otro',
+  others: 'otros',
+  same: 'mismo',
+  own: 'propio',
+  first: 'primero',
+  last: 'último',
+  next: 'próximo',
+  one: 'uno',
+  two: 'dos',
+  three: 'tres',
+  four: 'cuatro',
+  five: 'cinco',
+  six: 'seis',
+  seven: 'siete',
+  eight: 'ocho',
+  nine: 'nueve',
+  ten: 'diez',
+  hundred: 'cien',
+  thousand: 'mil',
+  brother: 'hermano',
+  bro: 'hermano',
+  teammate: 'compañero',
+  teammates: 'compañeros',
+  guys: 'amigos',
+  folks: 'amigos',
+  haha: 'jaja',
+  hahaha: 'jajaja',
+  "don't": 'no',
+  "doesn't": 'no',
+  "didn't": 'no',
+  "won't": 'no va a',
+  "can't": 'no puedo',
+  "couldn't": 'no pude',
+  "shouldn't": 'no debería',
+  "wouldn't": 'no haría',
+  "isn't": 'no es',
+  "aren't": 'no son',
+  "wasn't": 'no era',
+  "weren't": 'no eran',
+  "haven't": 'no he',
+  "hasn't": 'no ha',
+  "hadn't": 'no había',
+  "it's": 'es',
+  "that's": 'eso es',
+  "what's": 'qué es',
+  "where's": 'dónde está',
+  "who's": 'quién es',
+  "there's": 'hay',
+  "i've": 'he',
+  "you've": 'has',
+  "we've": 'hemos',
+  "i'll": 'voy a',
+  "you'll": 'vas a',
+  "we'll": 'vamos a',
+  "i'd": 'yo haría',
+  "you'd": 'tú harías',
+};
+
+export const ENGLISH_TO_SPANISH_WORDS: Record<string, string> = {
+  ...ENGLISH_TO_SPANISH_EXTRA_WORDS,
+  ...ENGLISH_TO_SPANISH_BASE_WORDS,
+};
+
 const OTHER_LANG_TO_ES_AND_EN: Array<{
   pattern: RegExp;
   es: string;
@@ -5380,58 +6490,114 @@ const OTHER_LANG_TO_ES_AND_EN: Array<{
  * no coincide de forma directa con el diccionario principal.
  */
 export function lookupWordWithMorphology(lowerWord: string, targetLang: 'es' | 'en'): string | null {
+  const normalized = lowerWord.replace(/’/g, "'");
   const dict = targetLang === 'en' ? SPANISH_TO_ENGLISH_WORDS : ENGLISH_TO_SPANISH_WORDS;
-  if (Object.prototype.hasOwnProperty.call(dict, lowerWord)) {
-    return dict[lowerWord];
+  if (Object.prototype.hasOwnProperty.call(dict, normalized)) {
+    return dict[normalized];
   }
 
   // Normalizar tildes en español
-  const deaccented = lowerWord
+  const deaccented = normalized
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
   if (Object.prototype.hasOwnProperty.call(dict, deaccented)) {
     return dict[deaccented];
   }
 
-  // Plurales simples (-es, -s)
-  if (lowerWord.endsWith('es') && lowerWord.length > 4) {
-    const singularEs = lowerWord.slice(0, -2);
+  // Plurales simples (-ies, -es, -s)
+  if (targetLang === 'es' && normalized.endsWith('ies') && normalized.length > 4) {
+    const stemY = normalized.slice(0, -3) + 'y';
+    if (Object.prototype.hasOwnProperty.call(dict, stemY)) {
+      return dict[stemY];
+    }
+  }
+  if (normalized.endsWith('es') && normalized.length > 4) {
+    const singularEs = normalized.slice(0, -2);
     if (Object.prototype.hasOwnProperty.call(dict, singularEs)) {
       return dict[singularEs];
     }
+    const singularEsNoAcc = deaccented.slice(0, -2);
+    if (Object.prototype.hasOwnProperty.call(dict, singularEsNoAcc)) {
+      return dict[singularEsNoAcc];
+    }
   }
-  if (lowerWord.endsWith('s') && lowerWord.length > 3) {
-    const singularS = lowerWord.slice(0, -1);
+  if (normalized.endsWith('s') && normalized.length > 3) {
+    const singularS = normalized.slice(0, -1);
     if (Object.prototype.hasOwnProperty.call(dict, singularS)) {
       return dict[singularS];
     }
+    const singularSNoAcc = deaccented.slice(0, -1);
+    if (Object.prototype.hasOwnProperty.call(dict, singularSNoAcc)) {
+      return dict[singularSNoAcc];
+    }
   }
 
-  // Sufijos verbales comunes en Español -> Inglés (-ando/-iendo -> -ing)
   if (targetLang === 'en') {
-    if (lowerWord.endsWith('ando') && lowerWord.length > 5) {
-      const infAr = lowerWord.slice(0, -4) + 'ar';
+    // Sufijos verbales y adverbiales comunes en Español -> Inglés
+    if (deaccented.endsWith('ando') && deaccented.length > 5) {
+      const infAr = deaccented.slice(0, -4) + 'ar';
       if (Object.prototype.hasOwnProperty.call(dict, infAr)) {
         return dict[infAr];
       }
     }
-    if (lowerWord.endsWith('iendo') && lowerWord.length > 6) {
-      const infEr = lowerWord.slice(0, -5) + 'er';
-      const infIr = lowerWord.slice(0, -5) + 'ir';
+    if (deaccented.endsWith('iendo') && deaccented.length > 6) {
+      const infEr = deaccented.slice(0, -5) + 'er';
+      const infIr = deaccented.slice(0, -5) + 'ir';
       if (Object.prototype.hasOwnProperty.call(dict, infEr)) return dict[infEr];
       if (Object.prototype.hasOwnProperty.call(dict, infIr)) return dict[infIr];
     }
+    if ((deaccented.endsWith('ado') || deaccented.endsWith('ada')) && deaccented.length > 5) {
+      const infAr = deaccented.slice(0, -3) + 'ar';
+      if (Object.prototype.hasOwnProperty.call(dict, infAr)) return dict[infAr];
+    }
+    if ((deaccented.endsWith('ido') || deaccented.endsWith('ida')) && deaccented.length > 5) {
+      const infEr = deaccented.slice(0, -3) + 'er';
+      const infIr = deaccented.slice(0, -3) + 'ir';
+      if (Object.prototype.hasOwnProperty.call(dict, infEr)) return dict[infEr];
+      if (Object.prototype.hasOwnProperty.call(dict, infIr)) return dict[infIr];
+    }
+    if (deaccented.endsWith('amos') && deaccented.length > 5) {
+      const infAr = deaccented.slice(0, -4) + 'ar';
+      if (Object.prototype.hasOwnProperty.call(dict, infAr)) return dict[infAr];
+    }
+    if ((deaccented.endsWith('emos') || deaccented.endsWith('imos')) && deaccented.length > 5) {
+      const infEr = deaccented.slice(0, -4) + 'er';
+      const infIr = deaccented.slice(0, -4) + 'ir';
+      if (Object.prototype.hasOwnProperty.call(dict, infEr)) return dict[infEr];
+      if (Object.prototype.hasOwnProperty.call(dict, infIr)) return dict[infIr];
+    }
+    if (deaccented.endsWith('mente') && deaccented.length > 7) {
+      const base = deaccented.slice(0, -5);
+      const baseMasc = base.endsWith('a') ? base.slice(0, -1) + 'o' : base;
+      const mappedBase =
+        (Object.prototype.hasOwnProperty.call(dict, base) && dict[base]) ||
+        (Object.prototype.hasOwnProperty.call(dict, baseMasc) && dict[baseMasc]);
+      if (mappedBase) return `${mappedBase}ly`;
+    }
+    if (deaccented.endsWith('cion') && deaccented.length > 6) {
+      return deaccented.slice(0, -4) + 'tion';
+    }
   } else {
-    // Sufijos verbales comunes en Inglés -> Español (-ing, -ed)
-    if (lowerWord.endsWith('ing') && lowerWord.length > 5) {
-      const stem = lowerWord.slice(0, -3);
+    // Sufijos verbales y adverbiales comunes en Inglés -> Español (-ing, -ed, -ly)
+    if (normalized.endsWith('ing') && normalized.length > 5) {
+      const stem = normalized.slice(0, -3);
+      if (Object.prototype.hasOwnProperty.call(dict, stem)) return dict[stem];
+      if (Object.prototype.hasOwnProperty.call(dict, stem + 'e')) return dict[stem + 'e'];
+      if (stem.length > 2 && stem[stem.length - 1] === stem[stem.length - 2]) {
+        const dedup = stem.slice(0, -1);
+        if (Object.prototype.hasOwnProperty.call(dict, dedup)) return dict[dedup];
+      }
+    }
+    if (normalized.endsWith('ed') && normalized.length > 4) {
+      const stem = normalized.slice(0, -2);
       if (Object.prototype.hasOwnProperty.call(dict, stem)) return dict[stem];
       if (Object.prototype.hasOwnProperty.call(dict, stem + 'e')) return dict[stem + 'e'];
     }
-    if (lowerWord.endsWith('ed') && lowerWord.length > 4) {
-      const stem = lowerWord.slice(0, -2);
-      if (Object.prototype.hasOwnProperty.call(dict, stem)) return dict[stem];
-      if (Object.prototype.hasOwnProperty.call(dict, stem + 'e')) return dict[stem + 'e'];
+    if (normalized.endsWith('ly') && normalized.length > 5) {
+      const base = normalized.slice(0, -2);
+      if (Object.prototype.hasOwnProperty.call(dict, base)) {
+        return `${dict[base]}mente`;
+      }
     }
   }
 
@@ -5444,6 +6610,7 @@ export function lookupWordWithMorphology(lowerWord: string, targetLang: 'es' | '
 export function detectChatMessageLanguage(text: string): 'es' | 'en' | 'other' {
   const clean = String(text || '')
     .replace(/@[A-Za-z0-9_ÁÉÍÓÚáéíóúÑñ-]+/g, ' ')
+    .replace(/’/g, "'")
     .trim();
   if (!clean) return 'en';
 
@@ -5466,11 +6633,15 @@ export function detectChatMessageLanguage(text: string): 'es' | 'en' | 'other' {
   }
 
   for (const w of words) {
-    if (Object.prototype.hasOwnProperty.call(SPANISH_TO_ENGLISH_WORDS, w)) {
-      esScore += 1;
-    }
-    if (Object.prototype.hasOwnProperty.call(ENGLISH_TO_SPANISH_WORDS, w)) {
-      enScore += 1;
+    const inEs = Object.prototype.hasOwnProperty.call(SPANISH_TO_ENGLISH_WORDS, w);
+    const inEn = Object.prototype.hasOwnProperty.call(ENGLISH_TO_SPANISH_WORDS, w);
+    if (inEs && !inEn) {
+      esScore += 2;
+    } else if (inEn && !inEs) {
+      enScore += 2;
+    } else if (inEs && inEn) {
+      esScore += 0.5;
+      enScore += 0.5;
     }
   }
 
@@ -5505,8 +6676,27 @@ export function translateChatMessageText(
     return { translatedText: '', wasTranslated: false, detectedLang: targetLang };
   }
 
-  const detectedLang = detectChatMessageLanguage(raw);
-  if (detectedLang === targetLang) {
+  const normalizedRaw = raw.replace(/’/g, "'");
+  const detectedLang = detectChatMessageLanguage(normalizedRaw);
+
+  // Detectar si un mensaje clasificado como idioma destino todavía mezcla palabras del idioma opuesto
+  const checkTokens = normalizedRaw
+    .replace(/@[A-Za-z0-9_ÁÉÍÓÚáéíóúÑñ-]+/g, ' ')
+    .toLowerCase()
+    .replace(/[^a-záéíóúñü'\s]/gi, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 2);
+  const foreignDict = targetLang === 'en' ? SPANISH_TO_ENGLISH_WORDS : ENGLISH_TO_SPANISH_WORDS;
+  const nativeDict = targetLang === 'en' ? ENGLISH_TO_SPANISH_WORDS : SPANISH_TO_ENGLISH_WORDS;
+  const hasMixedForeignWords =
+    (targetLang === 'en' && /[áéíóúñ¿¡]/i.test(normalizedRaw)) ||
+    checkTokens.some(
+      (w) =>
+        Object.prototype.hasOwnProperty.call(foreignDict, w) &&
+        !Object.prototype.hasOwnProperty.call(nativeDict, w)
+    );
+
+  if (detectedLang === targetLang && !hasMixedForeignWords) {
     return {
       translatedText: raw,
       wasTranslated: false,
@@ -5516,23 +6706,38 @@ export function translateChatMessageText(
 
   // Proteger menciones @Usuario para que nunca se alteren durante la traducción
   const mentions: string[] = [];
-  let working = raw.replace(/@([A-Za-z0-9_ÁÉÍÓÚáéíóúÑñ-]{2,32})/g, (full) => {
+  let working = normalizedRaw.replace(/@([A-Za-z0-9_ÁÉÍÓÚáéíóúÑñ-]{2,32})/g, (full) => {
     const idx = mentions.length;
     mentions.push(full);
     return `__MENTION_${idx}__`;
   });
 
+  // Al traducir hacia Inglés, eliminar signos de apertura exclusivos del Español (¿ ¡)
+  if (targetLang === 'en') {
+    working = working.replace(/[¿¡]/g, '');
+  }
+
   // 1. Reemplazar expresiones de otros idiomas comunes hacia el idioma destino
   const phrasePlaceholders: string[] = [];
-  const storePhrasePlaceholder = (translatedPhrase: string): string => {
+  const storePhrasePlaceholder = (translatedPhrase: string, matchedSource?: string): string => {
+    let adjusted = translatedPhrase;
+    if (
+      matchedSource &&
+      matchedSource.length > 0 &&
+      matchedSource[0] === matchedSource[0].toUpperCase() &&
+      matchedSource[0] !== matchedSource[0].toLowerCase() &&
+      adjusted.length > 0
+    ) {
+      adjusted = adjusted.charAt(0).toUpperCase() + adjusted.slice(1);
+    }
     const idx = phrasePlaceholders.length;
-    phrasePlaceholders.push(translatedPhrase);
+    phrasePlaceholders.push(adjusted);
     return `__PHRASE_${idx}__`;
   };
 
   for (const item of OTHER_LANG_TO_ES_AND_EN) {
-    working = working.replace(item.pattern, () =>
-      storePhrasePlaceholder(targetLang === 'es' ? item.es : item.en)
+    working = working.replace(item.pattern, (matched) =>
+      storePhrasePlaceholder(targetLang === 'es' ? item.es : item.en, matched)
     );
     item.pattern.lastIndex = 0;
   }
@@ -5541,7 +6746,7 @@ export function translateChatMessageText(
   const phraseList =
     targetLang === 'en' ? SPANISH_TO_ENGLISH_PHRASES : ENGLISH_TO_SPANISH_PHRASES;
   for (const [regex, replacement] of phraseList) {
-    working = working.replace(regex, () => storePhrasePlaceholder(replacement));
+    working = working.replace(regex, (matched) => storePhrasePlaceholder(replacement, matched));
     regex.lastIndex = 0;
   }
 
@@ -5551,6 +6756,15 @@ export function translateChatMessageText(
     (token) => {
       if (token.startsWith('__MENTION_') || token.startsWith('__PHRASE_')) return token;
       const lower = token.toLowerCase();
+      // Si es mensaje mixto y el token ya pertenece al idioma destino (y no al idioma extranjero), conservarlo
+      if (
+        hasMixedForeignWords &&
+        detectedLang === targetLang &&
+        Object.prototype.hasOwnProperty.call(nativeDict, lower) &&
+        !Object.prototype.hasOwnProperty.call(foreignDict, lower)
+      ) {
+        return token;
+      }
       const mapped = lookupWordWithMorphology(lower, targetLang);
       if (!mapped) return token;
       if (token[0] === token[0].toUpperCase() && token[0] !== token[0].toLowerCase()) {
@@ -5569,6 +6783,7 @@ export function translateChatMessageText(
     const idx = Number(idxStr);
     return mentions[idx] || '';
   });
+  working = working.replace(/\s{2,}/g, ' ').trim();
 
   return {
     translatedText: working,
@@ -11159,6 +12374,7 @@ export interface CompactShipBroadcastSnapshot {
   pirateStealStartedAt?: number | null;
   pirateBasesRobbed?: number;
   pirateBoosterActive?: boolean;
+  pirateStoredBlocks?: number;
   blessPhase?: string;
   blessCurrentStop?: number;
   titanusPhase?: string;
@@ -11241,6 +12457,7 @@ export function buildSmartShipDeltaPatch<T extends Record<string, any> & { id: s
     pirateStealStartedAt: ship.pirateStealStartedAt ?? null,
     pirateBasesRobbed: ship.pirateBasesRobbed,
     pirateBoosterActive: ship.pirateBoosterActive,
+    pirateStoredBlocks: ship.pirateStoredBlocks,
     blessPhase: ship.blessPhase,
     blessCurrentStop: ship.blessCurrentStop,
     titanusPhase: ship.titanusPhase,
@@ -11366,6 +12583,10 @@ export function buildSmartShipDeltaPatch<T extends Record<string, any> & { id: s
   }
   if (ship.pirateBoosterActive !== previousSnap.pirateBoosterActive) {
     diff.pirateBoosterActive = ship.pirateBoosterActive;
+    changedCount++;
+  }
+  if (ship.pirateStoredBlocks !== previousSnap.pirateStoredBlocks) {
+    diff.pirateStoredBlocks = ship.pirateStoredBlocks;
     changedCount++;
   }
   if (ship.blessPhase !== previousSnap.blessPhase) {
@@ -17991,6 +19212,54 @@ export function getWarModeWithdrawRequestRemainingMs(
   return Math.max(0, getWarModeWithdrawRequestAutoApproveAt(req) - nowMs);
 }
 
+export interface WarModeWithdrawRequestEligibility {
+  allowed: boolean;
+  reason?: 'no_room' | 'battle_concluding' | 'own_request_pending' | 'other_request_pending';
+  activeRequesterId?: string;
+  activeRequesterName?: string;
+  targetApproverId?: string;
+  targetApproverName?: string;
+}
+
+/**
+ * Regla de exclusividad de solicitud de rendición/retiro en batalla:
+ * - Mientras exista una solicitud de rendición vigente (`pendingWithdrawRequest`) entre participantes activos
+ *   de la sala de batalla, ningún otro jugador (en particular el contrincante) puede solicitar rendición,
+ *   ni el solicitante puede duplicar/reiniciar su propia solicitud.
+ * - Solo cuando la solicitud vigente es rechazada/cancelada o resuelta puede enviarse una nueva solicitud.
+ */
+export function canRequestWarModeWithdraw(params: {
+  room: WarModeBattleRoom | null | undefined;
+  playerId: string | null | undefined;
+}): WarModeWithdrawRequestEligibility {
+  const { room, playerId } = params;
+  if (!room || !playerId) {
+    return { allowed: false, reason: 'no_room' };
+  }
+  if (room.conclusionState || room.status === 'concluding' || room.status === 'concluded') {
+    return { allowed: false, reason: 'battle_concluding' };
+  }
+  const req = room.pendingWithdrawRequest;
+  if (req) {
+    const activeParticipants = Array.isArray(room.participants)
+      ? room.participants.filter((p) => !p.withdrawn)
+      : [];
+    const reqStillActive = activeParticipants.some((p) => p.playerId === req.requesterId);
+    const appStillActive = activeParticipants.some((p) => p.playerId === req.targetApproverId);
+    if (reqStillActive && appStillActive) {
+      return {
+        allowed: false,
+        reason: req.requesterId === playerId ? 'own_request_pending' : 'other_request_pending',
+        activeRequesterId: req.requesterId,
+        activeRequesterName: req.requesterName,
+        targetApproverId: req.targetApproverId,
+        targetApproverName: req.targetApproverName,
+      };
+    }
+  }
+  return { allowed: true };
+}
+
 const RANDOM_COMMANDER_CALLSIGNS = [
   'Orion',
   'Vega',
@@ -19491,4 +20760,654 @@ export function filterWorldEntitiesForWarModeChannel<
     recentCombatFX: filteredFx,
   };
 }
+
+export interface ActiveWarParticipantSummary {
+  playerId: string;
+  username: string;
+  clanId: string | null;
+  clanName: string | null;
+  isLeader: boolean;
+  isCurrentPlayer: boolean;
+  isAllyOfCurrentPlayer: boolean;
+}
+
+export interface ActiveWarBattleSummary {
+  battleId: string;
+  zoneId: number;
+  startedAt: number;
+  status: 'active' | 'concluding' | 'concluded';
+  maxPlayersPerSide: number;
+  attackers: ActiveWarParticipantSummary[];
+  defenders: ActiveWarParticipantSummary[];
+  isCurrentPlayerInBattle: boolean;
+  allySide: 'attackers' | 'defenders' | null;
+  allyNamesInBattle: string[];
+  canJoinToHelp: boolean;
+  joinBlockedReason:
+    | 'already_in_battle'
+    | 'side_full'
+    | 'no_active_base'
+    | 'not_ally'
+    | 'wrong_zone'
+    | null;
+  joinOffer: JoinableWarModeBattleOffer | null;
+}
+
+export interface ActiveDeclaredWarPairSummary {
+  pairKey: string;
+  playerA: {
+    playerId: string;
+    username: string;
+    clanName: string | null;
+    baseId: string | null;
+    isCurrentPlayer: boolean;
+    isAllyOfCurrentPlayer: boolean;
+  };
+  playerB: {
+    playerId: string;
+    username: string;
+    clanName: string | null;
+    baseId: string | null;
+    isCurrentPlayer: boolean;
+    isAllyOfCurrentPlayer: boolean;
+  };
+  isMutual: boolean;
+  allyPlayerId: string | null;
+  enemyOfAllyPlayerId: string | null;
+  enemyOfAllyBaseId: string | null;
+}
+
+export interface ActiveWarsOverviewResult {
+  activeBattles: ActiveWarBattleSummary[];
+  openMapWars: ActiveDeclaredWarPairSummary[];
+  totalActiveConflicts: number;
+}
+
+/**
+ * Construye el resumen en vivo de todas las guerras activas actualmente (Salas de Batalla en Modo Guerra
+ * y guerras diplomáticas abiertas en el mapa) e indica si el jugador actual puede unirse a ayudar a un aliado.
+ */
+export function buildActiveWarsOverview(params: {
+  currentPlayerId: string;
+  currentPlayerClanId?: string | null;
+  currentPlayerZoneId?: number | null;
+  currentPlayerHasActiveBase?: boolean;
+  players: Record<
+    string,
+    {
+      id: string;
+      username: string;
+      clanId?: string | null;
+      baseId?: string | null;
+      declaredWarOnIds?: string[];
+      alliedPlayerIds?: string[];
+      zoneId?: number | null;
+    }
+  >;
+  clans?: ReadonlyArray<GalaxyClan> | null;
+  activeBattleRooms?: ReadonlyArray<WarModeBattleRoom> | null;
+  warModeConfig?: Partial<AdminWarModeConfig> | null;
+}): ActiveWarsOverviewResult {
+  const {
+    currentPlayerId,
+    currentPlayerClanId,
+    currentPlayerZoneId,
+    currentPlayerHasActiveBase = true,
+    players,
+    clans,
+    activeBattleRooms,
+    warModeConfig,
+  } = params;
+
+  const clansList = Array.isArray(clans) ? clans : [];
+  const clanById = new Map<string, GalaxyClan>();
+  const clanByMemberId = new Map<string, GalaxyClan>();
+  for (const c of clansList) {
+    if (!c || !c.id) continue;
+    clanById.set(c.id, c);
+    if (Array.isArray(c.memberIds)) {
+      for (const mid of c.memberIds) {
+        clanByMemberId.set(mid, c);
+      }
+    }
+  }
+
+  const resolveClanForPlayer = (playerId: string, explicitClanId?: string | null): GalaxyClan | null => {
+    if (explicitClanId && clanById.has(explicitClanId)) {
+      return clanById.get(explicitClanId) || null;
+    }
+    return clanByMemberId.get(playerId) || null;
+  };
+
+  const myClan = resolveClanForPlayer(currentPlayerId, currentPlayerClanId);
+  const myClanMemberSet = new Set<string>(myClan?.memberIds || []);
+  const currentPlayerRecord = players[currentPlayerId];
+  const myDirectAllies = new Set<string>(currentPlayerRecord?.alliedPlayerIds || []);
+
+  const isAllyOfViewer = (otherPlayerId: string): boolean => {
+    if (!otherPlayerId || otherPlayerId === currentPlayerId) return false;
+    if (myClanMemberSet.has(otherPlayerId)) return true;
+    if (myDirectAllies.has(otherPlayerId)) return true;
+    const other = players[otherPlayerId];
+    if (other?.alliedPlayerIds?.includes(currentPlayerId)) return true;
+    return false;
+  };
+
+  const cfg = normalizeAdminWarModeConfig(warModeConfig);
+  const rooms = (Array.isArray(activeBattleRooms) ? activeBattleRooms : []).filter(
+    (r) => r && r.status !== 'concluded'
+  );
+  const viewerActiveRoom = findPlayerActiveWarModeBattleRoom(currentPlayerId, rooms);
+
+  const normalizedPlayerZoneId =
+    typeof currentPlayerZoneId === 'number' && currentPlayerZoneId > 0
+      ? currentPlayerZoneId
+      : undefined;
+
+  const joinableOffers = findJoinableWarModeBattlesForClanAlly({
+    playerId: currentPlayerId,
+    playerClanId: myClan?.id || currentPlayerClanId || null,
+    playerZoneId: normalizedPlayerZoneId,
+    clans: clansList,
+    activeBattleRooms: rooms,
+    warModeConfig,
+    maxPlayersPerSide: cfg.maxPlayersPerSide,
+  });
+  const offerByBattleId = new Map<string, JoinableWarModeBattleOffer>();
+  for (const offer of joinableOffers) {
+    offerByBattleId.set(offer.battleId, offer);
+  }
+
+  const pairsInActiveBattleRooms = new Set<string>();
+  const activeBattles: ActiveWarBattleSummary[] = rooms.map((room: WarModeBattleRoom) => {
+    const mapParticipant = (p: WarModeBattleParticipant): ActiveWarParticipantSummary => {
+      const pRecord = players[p.playerId];
+      const pClan = resolveClanForPlayer(p.playerId, p.clanId || pRecord?.clanId);
+      return {
+        playerId: p.playerId,
+        username: p.username || pRecord?.username || p.playerId,
+        clanId: pClan?.id || p.clanId || null,
+        clanName: pClan?.name || null,
+        isLeader: Boolean(p.isLeader),
+        isCurrentPlayer: p.playerId === currentPlayerId,
+        isAllyOfCurrentPlayer: isAllyOfViewer(p.playerId),
+      };
+    };
+
+    const participantsList: WarModeBattleParticipant[] = Array.isArray(room.participants)
+      ? room.participants
+      : [];
+    const attackers: ActiveWarParticipantSummary[] = participantsList
+      .filter((p: WarModeBattleParticipant) => p.side === 'attackers')
+      .map(mapParticipant);
+    const defenders: ActiveWarParticipantSummary[] = participantsList
+      .filter((p: WarModeBattleParticipant) => p.side === 'defenders')
+      .map(mapParticipant);
+
+    for (const a of attackers) {
+      for (const d of defenders) {
+        const key = a.playerId < d.playerId ? `${a.playerId}::${d.playerId}` : `${d.playerId}::${a.playerId}`;
+        pairsInActiveBattleRooms.add(key);
+      }
+    }
+
+    const isCurrentPlayerInBattle = participantsList.some(
+      (p: WarModeBattleParticipant) => p.playerId === currentPlayerId
+    );
+    const attackerAllies = attackers.filter(
+      (p: ActiveWarParticipantSummary) => p.isAllyOfCurrentPlayer
+    );
+    const defenderAllies = defenders.filter(
+      (p: ActiveWarParticipantSummary) => p.isAllyOfCurrentPlayer
+    );
+
+    let allySide: 'attackers' | 'defenders' | null = null;
+    let allyNamesInBattle: string[] = [];
+    if (attackerAllies.length > 0) {
+      allySide = 'attackers';
+      allyNamesInBattle = attackerAllies.map((a: ActiveWarParticipantSummary) => a.username);
+    } else if (defenderAllies.length > 0) {
+      allySide = 'defenders';
+      allyNamesInBattle = defenderAllies.map((d: ActiveWarParticipantSummary) => d.username);
+    }
+
+    const joinOffer = offerByBattleId.get(room.id) || null;
+    let joinBlockedReason: ActiveWarBattleSummary['joinBlockedReason'] = null;
+    if (isCurrentPlayerInBattle || viewerActiveRoom) {
+      joinBlockedReason = 'already_in_battle';
+    } else if (!allySide) {
+      joinBlockedReason = 'not_ally';
+    } else if (
+      typeof normalizedPlayerZoneId === 'number' &&
+      room.zoneId !== normalizedPlayerZoneId
+    ) {
+      joinBlockedReason = 'wrong_zone';
+    } else if (!currentPlayerHasActiveBase) {
+      joinBlockedReason = 'no_active_base';
+    } else {
+      const sideLen = allySide === 'attackers' ? attackers.length : defenders.length;
+      if (sideLen >= cfg.maxPlayersPerSide) {
+        joinBlockedReason = 'side_full';
+      }
+    }
+
+    const canJoinToHelp = Boolean(joinOffer && joinBlockedReason === null && cfg.enabled);
+
+    return {
+      battleId: room.id,
+      zoneId: room.zoneId,
+      startedAt: room.createdAt || Date.now(),
+      status: room.status || 'active',
+      maxPlayersPerSide: cfg.maxPlayersPerSide,
+      attackers,
+      defenders,
+      isCurrentPlayerInBattle,
+      allySide,
+      allyNamesInBattle,
+      canJoinToHelp,
+      joinBlockedReason,
+      joinOffer: canJoinToHelp ? joinOffer : null,
+    };
+  });
+
+  // Guerras declaradas activas en el mapa abierto (excluyendo pares que ya están combatiendo en una Sala de Batalla)
+  const openMapWars: ActiveDeclaredWarPairSummary[] = [];
+  const seenOpenPairs = new Set<string>();
+  const allPlayersList = Object.values(players || {});
+
+  for (const pA of allPlayersList) {
+    if (!pA || !pA.id || pA.id.startsWith('faction-')) continue;
+    const declared = Array.isArray(pA.declaredWarOnIds) ? pA.declaredWarOnIds : [];
+    for (const targetId of declared) {
+      const pB = players[targetId];
+      if (!pB || !pB.id || pB.id.startsWith('faction-') || pB.id === pA.id) continue;
+      const pairKey = pA.id < pB.id ? `${pA.id}::${pB.id}` : `${pB.id}::${pA.id}`;
+      if (seenOpenPairs.has(pairKey) || pairsInActiveBattleRooms.has(pairKey)) continue;
+      seenOpenPairs.add(pairKey);
+
+      const first = pA.id < pB.id ? pA : pB;
+      const second = pA.id < pB.id ? pB : pA;
+      const firstClan = resolveClanForPlayer(first.id, first.clanId);
+      const secondClan = resolveClanForPlayer(second.id, second.clanId);
+
+      const firstIsAlly = isAllyOfViewer(first.id);
+      const secondIsAlly = isAllyOfViewer(second.id);
+      const firstIsMe = first.id === currentPlayerId;
+      const secondIsMe = second.id === currentPlayerId;
+
+      let allyPlayerId: string | null = null;
+      let enemyOfAllyPlayerId: string | null = null;
+      let enemyOfAllyBaseId: string | null = null;
+      if (firstIsAlly && !secondIsMe && !secondIsAlly) {
+        allyPlayerId = first.id;
+        enemyOfAllyPlayerId = second.id;
+        enemyOfAllyBaseId = second.baseId || null;
+      } else if (secondIsAlly && !firstIsMe && !firstIsAlly) {
+        allyPlayerId = second.id;
+        enemyOfAllyPlayerId = first.id;
+        enemyOfAllyBaseId = first.baseId || null;
+      }
+
+      const isMutual = Boolean(
+        first.declaredWarOnIds?.includes(second.id) && second.declaredWarOnIds?.includes(first.id)
+      );
+
+      openMapWars.push({
+        pairKey,
+        playerA: {
+          playerId: first.id,
+          username: first.username,
+          clanName: firstClan?.name || null,
+          baseId: first.baseId || null,
+          isCurrentPlayer: firstIsMe,
+          isAllyOfCurrentPlayer: firstIsAlly,
+        },
+        playerB: {
+          playerId: second.id,
+          username: second.username,
+          clanName: secondClan?.name || null,
+          baseId: second.baseId || null,
+          isCurrentPlayer: secondIsMe,
+          isAllyOfCurrentPlayer: secondIsAlly,
+        },
+        isMutual,
+        allyPlayerId,
+        enemyOfAllyPlayerId,
+        enemyOfAllyBaseId,
+      });
+    }
+  }
+
+  return {
+    activeBattles,
+    openMapWars,
+    totalActiveConflicts: activeBattles.length + openMapWars.length,
+  };
+}
+
+/**
+ * Proyecta en su posición original del mapa normal (`savedHomeX`, `savedHomeY`) a todas las bases que
+ * actualmente están combatiendo dentro de una Sala de Batalla activa, marcándolas con `inBattleZone: true`
+ * y `activeBattleRoomId` para que los jugadores que NO están en guerra puedan verlas en su lugar
+ * como "En Zona de Batalla" sin filtrar naves ni disparos de la sala de batalla.
+ */
+export function projectInBattleBasesAtHomeForOpenMap<
+  TBase extends {
+    id: string;
+    ownerId?: string | null;
+    x: number;
+    y: number;
+    crystalNode: { x: number; y: number; [k: string]: any };
+    defenses: any[];
+    activeSuperWeapon?: any;
+    inBattleZone?: boolean;
+    activeBattleRoomId?: string | null;
+  }
+>(params: {
+  openMapBases: ReadonlyArray<TBase>;
+  allZoneBases: ReadonlyArray<TBase>;
+  activeBattleRooms?: ReadonlyArray<WarModeBattleRoom> | null;
+}): TBase[] {
+  const { openMapBases, allZoneBases, activeBattleRooms } = params;
+  const result: TBase[] = [...openMapBases];
+  const rooms = (Array.isArray(activeBattleRooms) ? activeBattleRooms : []).filter(
+    (r) => r && r.status !== 'concluded'
+  );
+  if (rooms.length === 0) return result;
+
+  const existingIds = new Set<string>(result.map((b) => b.id));
+  const participantByBaseId = new Map<
+    string,
+    { participant: WarModeBattleParticipant; room: WarModeBattleRoom }
+  >();
+  const participantByPlayerId = new Map<
+    string,
+    { participant: WarModeBattleParticipant; room: WarModeBattleRoom }
+  >();
+
+  for (let i = 0; i < rooms.length; i++) {
+    const room = rooms[i];
+    const parts = Array.isArray(room.participants) ? room.participants : [];
+    for (let j = 0; j < parts.length; j++) {
+      const p = parts[j];
+      if (!p || p.withdrawn) continue;
+      if (p.baseId) {
+        participantByBaseId.set(p.baseId, { participant: p, room });
+      }
+      if (p.playerId) {
+        participantByPlayerId.set(p.playerId, { participant: p, room });
+      }
+    }
+  }
+
+  for (let i = 0; i < allZoneBases.length; i++) {
+    const b = allZoneBases[i];
+    if (!b || existingIds.has(b.id)) continue;
+    const match =
+      participantByBaseId.get(b.id) ||
+      (b.ownerId ? participantByPlayerId.get(b.ownerId) : undefined);
+    if (!match) continue;
+
+    const { participant, room } = match;
+    const homeX = typeof participant.savedHomeX === 'number' ? participant.savedHomeX : b.x;
+    const homeY = typeof participant.savedHomeY === 'number' ? participant.savedHomeY : b.y;
+    const homeNodeX =
+      typeof participant.savedCrystalNodeX === 'number'
+        ? participant.savedCrystalNodeX
+        : b.crystalNode.x;
+    const homeNodeY =
+      typeof participant.savedCrystalNodeY === 'number'
+        ? participant.savedCrystalNodeY
+        : b.crystalNode.y;
+
+    result.push({
+      ...b,
+      x: homeX,
+      y: homeY,
+      crystalNode: {
+        ...b.crystalNode,
+        x: homeNodeX,
+        y: homeNodeY,
+      },
+      defenses: [],
+      activeSuperWeapon: null,
+      inBattleZone: true,
+      activeBattleRoomId: room.id,
+    });
+    existingIds.add(b.id);
+  }
+
+  return result;
+}
+
+export type OpenMapInBattleBaseRelation =
+  | 'none'
+  | 'own_base'
+  | 'ally_in_battle'
+  | 'enemy_battling_ally'
+  | 'third_party_in_battle';
+
+export type OpenMapInBattleBlockedReason =
+  | 'third_party_battle'
+  | 'already_in_battle'
+  | 'side_full'
+  | 'no_active_base'
+  | 'wrong_zone'
+  | 'war_mode_disabled'
+  | null;
+
+export interface OpenMapInBattleBaseInteraction {
+  isInBattleZone: boolean;
+  battleRoomId: string | null;
+  relation: OpenMapInBattleBaseRelation;
+  canEnterBattle: boolean;
+  blockedReason: OpenMapInBattleBlockedReason;
+  allySide: 'attackers' | 'defenders' | null;
+  allyNamesInBattle: string[];
+  allySideCount: number;
+  maxPlayersPerSide: number;
+}
+
+/**
+ * Evalúa qué acciones puede realizar un jugador en el mapa normal al hacer clic en una base
+ * que actualmente se encuentra dentro de una Sala de Batalla ("En Zona de Batalla"):
+ * - Terceros sin aliado en la batalla: NO pueden atacar.
+ * - Si la base es de un aliado de clan en batalla: puede acceder a la batalla para ayudar (si cumple condiciones).
+ * - Si la base está batallando contra un aliado de clan: puede atacar y entrar a la batalla del lado de su aliado (si cumple condiciones).
+ */
+export function evaluateOpenMapInBattleBaseInteraction(params: {
+  base: {
+    id: string;
+    ownerId?: string | null;
+    inBattleZone?: boolean;
+    activeBattleRoomId?: string | null;
+  } | null;
+  currentPlayerId: string | null | undefined;
+  currentPlayerClanId?: string | null;
+  currentPlayerZoneId?: number | null;
+  currentPlayerHasActiveBase?: boolean;
+  activeBattleRooms?: ReadonlyArray<WarModeBattleRoom> | null;
+  clans?: ReadonlyArray<GalaxyClan> | null;
+  warModeConfig?: Partial<AdminWarModeConfig> | null;
+}): OpenMapInBattleBaseInteraction {
+  const cfg = normalizeAdminWarModeConfig(params.warModeConfig);
+  const empty: OpenMapInBattleBaseInteraction = {
+    isInBattleZone: false,
+    battleRoomId: null,
+    relation: 'none',
+    canEnterBattle: false,
+    blockedReason: null,
+    allySide: null,
+    allyNamesInBattle: [],
+    allySideCount: 0,
+    maxPlayersPerSide: cfg.maxPlayersPerSide,
+  };
+
+  const base = params.base;
+  if (!base) return empty;
+
+  const rooms = (Array.isArray(params.activeBattleRooms) ? params.activeBattleRooms : []).filter(
+    (r) => r && r.status !== 'concluded'
+  );
+
+  let matchingRoom: WarModeBattleRoom | null = null;
+  let baseParticipant: WarModeBattleParticipant | null = null;
+
+  for (let i = 0; i < rooms.length; i++) {
+    const room = rooms[i];
+    const parts = Array.isArray(room.participants) ? room.participants : [];
+    const foundPart = parts.find(
+      (p: WarModeBattleParticipant) =>
+        p &&
+        !p.withdrawn &&
+        (p.baseId === base.id || (base.ownerId && p.playerId === base.ownerId))
+    );
+    if (foundPart) {
+      matchingRoom = room;
+      baseParticipant = foundPart;
+      break;
+    }
+  }
+
+  if (!matchingRoom && base.activeBattleRoomId) {
+    matchingRoom = rooms.find((r) => r.id === base.activeBattleRoomId) || null;
+  }
+
+  if (!matchingRoom && !base.inBattleZone) {
+    return empty;
+  }
+
+  const currentPlayerId = params.currentPlayerId || null;
+  if (currentPlayerId && base.ownerId === currentPlayerId) {
+    return {
+      isInBattleZone: true,
+      battleRoomId: matchingRoom?.id || base.activeBattleRoomId || null,
+      relation: 'own_base',
+      canEnterBattle: false,
+      blockedReason: 'already_in_battle',
+      allySide: baseParticipant?.side || null,
+      allyNamesInBattle: [],
+      allySideCount: 0,
+      maxPlayersPerSide: cfg.maxPlayersPerSide,
+    };
+  }
+
+  if (!matchingRoom || !currentPlayerId) {
+    return {
+      isInBattleZone: true,
+      battleRoomId: matchingRoom?.id || base.activeBattleRoomId || null,
+      relation: 'third_party_in_battle',
+      canEnterBattle: false,
+      blockedReason: 'third_party_battle',
+      allySide: null,
+      allyNamesInBattle: [],
+      allySideCount: 0,
+      maxPlayersPerSide: cfg.maxPlayersPerSide,
+    };
+  }
+
+  const clansList = Array.isArray(params.clans) ? params.clans : [];
+  const myClan =
+    clansList.find(
+      (c) =>
+        (params.currentPlayerClanId && c.id === params.currentPlayerClanId) ||
+        (Array.isArray(c.memberIds) && c.memberIds.includes(currentPlayerId))
+    ) || null;
+  const myClanMemberSet = new Set<string>(myClan?.memberIds || []);
+
+  const attackers = matchingRoom.participants.filter((p) => p.side === 'attackers' && !p.withdrawn);
+  const defenders = matchingRoom.participants.filter((p) => p.side === 'defenders' && !p.withdrawn);
+
+  const isAttackerClanAlly = Boolean(
+    myClan &&
+      (matchingRoom.attackerClanId === myClan.id ||
+        myClanMemberSet.has(matchingRoom.attackerLeaderId) ||
+        attackers.some((p) => p.playerId !== currentPlayerId && myClanMemberSet.has(p.playerId)))
+  );
+  const isDefenderClanAlly = Boolean(
+    myClan &&
+      (matchingRoom.defenderClanId === myClan.id ||
+        myClanMemberSet.has(matchingRoom.defenderLeaderId) ||
+        defenders.some((p) => p.playerId !== currentPlayerId && myClanMemberSet.has(p.playerId)))
+  );
+
+  let relation: OpenMapInBattleBaseRelation = 'third_party_in_battle';
+  let allySide: 'attackers' | 'defenders' | null = null;
+
+  if (baseParticipant) {
+    if (baseParticipant.side === 'attackers') {
+      if (isAttackerClanAlly) {
+        relation = 'ally_in_battle';
+        allySide = 'attackers';
+      } else if (isDefenderClanAlly) {
+        relation = 'enemy_battling_ally';
+        allySide = 'defenders';
+      }
+    } else if (baseParticipant.side === 'defenders') {
+      if (isDefenderClanAlly) {
+        relation = 'ally_in_battle';
+        allySide = 'defenders';
+      } else if (isAttackerClanAlly) {
+        relation = 'enemy_battling_ally';
+        allySide = 'attackers';
+      }
+    }
+  } else if (isDefenderClanAlly || isAttackerClanAlly) {
+    allySide = isDefenderClanAlly ? 'defenders' : 'attackers';
+    relation = 'enemy_battling_ally';
+  }
+
+  if (relation === 'third_party_in_battle' || !allySide) {
+    return {
+      isInBattleZone: true,
+      battleRoomId: matchingRoom.id,
+      relation: 'third_party_in_battle',
+      canEnterBattle: false,
+      blockedReason: 'third_party_battle',
+      allySide: null,
+      allyNamesInBattle: [],
+      allySideCount: 0,
+      maxPlayersPerSide: cfg.maxPlayersPerSide,
+    };
+  }
+
+  const allySideParticipants = allySide === 'attackers' ? attackers : defenders;
+  const allySideCount = allySideParticipants.length;
+  const allyNamesInBattle = allySideParticipants.map(
+    (p) => p.username || p.playerName || p.playerId
+  );
+
+  const viewerActiveRoom = findPlayerActiveWarModeBattleRoom(currentPlayerId, rooms);
+  let blockedReason: OpenMapInBattleBlockedReason = null;
+
+  if (!cfg.enabled) {
+    blockedReason = 'war_mode_disabled';
+  } else if (viewerActiveRoom) {
+    blockedReason = 'already_in_battle';
+  } else if (
+    typeof params.currentPlayerZoneId === 'number' &&
+    params.currentPlayerZoneId > 0 &&
+    matchingRoom.zoneId !== params.currentPlayerZoneId
+  ) {
+    blockedReason = 'wrong_zone';
+  } else if (params.currentPlayerHasActiveBase === false) {
+    blockedReason = 'no_active_base';
+  } else if (allySideCount >= cfg.maxPlayersPerSide) {
+    blockedReason = 'side_full';
+  }
+
+  return {
+    isInBattleZone: true,
+    battleRoomId: matchingRoom.id,
+    relation,
+    canEnterBattle: blockedReason === null,
+    blockedReason,
+    allySide,
+    allyNamesInBattle,
+    allySideCount,
+    maxPlayersPerSide: cfg.maxPlayersPerSide,
+  };
+}
+
+
 
