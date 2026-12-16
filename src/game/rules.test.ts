@@ -423,9 +423,11 @@ import {
   normalizeSpaceBgWeightReductionPercent,
   computeOptimizedSpaceBackgroundMetrics,
   ADMIN_BROADCAST_DEFAULT_TITLE,
+  ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE,
   createAdminBroadcastMessageItem,
   normalizeAdminBroadcastMessages,
   processDueAdminBroadcastMessages,
+  filterAdminBroadcastMessagesForViewer,
   getPendingUnreadAdminBroadcastsForUser,
   WAR_MODE_BATTLE_ATOMIC_PLASMA_MAX_RADIUS,
   WAR_MODE_OUTSIDE_BATTLE_SHIP_PERIMETER_RADIUS,
@@ -10803,6 +10805,104 @@ test('War Mode surrender request is mutually exclusive while active, and allows 
   const conclCheck = canRequestWarModeWithdraw({ room: concludingRoom, playerId: 'p-att' });
   assert.equal(conclCheck.allowed, false);
   assert.equal(conclCheck.reason, 'battle_concluding');
+});
+
+test('Admin Mensaje private messaging targets a single player with a base and strictly isolates visibility from all other players', () => {
+  const now = 1_760_000_000_000;
+  const globalMsg = createAdminBroadcastMessageItem({
+    id: 'msg-global-1',
+    body: 'Mantenimiento programado para toda la galaxia.',
+    nowMs: now,
+  });
+  const privateMsg = createAdminBroadcastMessageItem({
+    id: 'msg-priv-1',
+    body: 'Hola ComandanteOrion, este aviso es estrictamente privado para ti.',
+    nowMs: now + 1000,
+    targetPlayerId: 'player-orion',
+    targetUsername: 'ComandanteOrion',
+    targetBaseId: 'base-orion',
+    targetBaseName: 'Estación Orión',
+  });
+  const scheduledPrivateMsg = createAdminBroadcastMessageItem({
+    id: 'msg-priv-sched-2',
+    body: 'Recordatorio privado futuro.',
+    scheduledFor: now + 60_000,
+    nowMs: now + 2000,
+    targetPlayerId: 'player-orion',
+    targetUsername: 'ComandanteOrion',
+    targetBaseId: 'base-orion',
+    targetBaseName: 'Estación Orión',
+  });
+
+  assert.equal(globalMsg.title, ADMIN_BROADCAST_DEFAULT_TITLE);
+  assert.equal(globalMsg.targetPlayerId, undefined);
+  assert.equal(privateMsg.title, ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE);
+  assert.equal(privateMsg.targetPlayerId, 'player-orion');
+  assert.equal(privateMsg.targetUsername, 'ComandanteOrion');
+  assert.equal(privateMsg.targetBaseName, 'Estación Orión');
+  assert.equal(scheduledPrivateMsg.status, 'pending');
+
+  const allMsgs = normalizeAdminBroadcastMessages([globalMsg, privateMsg, scheduledPrivateMsg], now + 5000);
+
+  // Anonymous / shared delta (viewerPlayerId = null): ONLY global message
+  const publicOnly = filterAdminBroadcastMessagesForViewer(allMsgs, null, now + 5000);
+  assert.deepEqual(publicOnly.map((m) => m.id), ['msg-global-1']);
+
+  // Another player ('player-vega'): ONLY global message, NEVER Orion's private message
+  const vegaVisible = filterAdminBroadcastMessagesForViewer(allMsgs, 'player-vega', now + 5000);
+  assert.deepEqual(vegaVisible.map((m) => m.id), ['msg-global-1']);
+  const vegaUnread = getPendingUnreadAdminBroadcastsForUser(allMsgs, [], now + 5000, 'player-vega');
+  assert.deepEqual(vegaUnread.map((m) => m.id), ['msg-global-1']);
+
+  // Targeted player ('player-orion'): receives BOTH global AND their own private message (excluding future pending)
+  const orionUnread = getPendingUnreadAdminBroadcastsForUser(allMsgs, [], now + 5000, 'player-orion');
+  assert.deepEqual(orionUnread.map((m) => m.id), ['msg-priv-1', 'msg-global-1']);
+
+  // After scheduled timestamp passes, scheduled private message reaches ONLY Orion
+  const orionUnreadLater = getPendingUnreadAdminBroadcastsForUser(
+    allMsgs,
+    ['msg-priv-1', 'msg-global-1'],
+    now + 65_000,
+    'player-orion'
+  );
+  assert.deepEqual(orionUnreadLater.map((m) => m.id), ['msg-priv-sched-2']);
+  const vegaUnreadLater = getPendingUnreadAdminBroadcastsForUser(
+    allMsgs,
+    ['msg-global-1'],
+    now + 65_000,
+    'player-vega'
+  );
+  assert.deepEqual(vegaUnreadLater.map((m) => m.id), []);
+
+  // Persist private message in encrypted Admin Vault
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bless-admin-priv-msg-'));
+  try {
+    const login = setupOrAuthenticateSingleAdmin({
+      dataDir: tmpDir,
+      username: 'admin',
+      password: 'AdminPrivPass2026!',
+    });
+    assert.equal(login.authenticated, true);
+    const saved = updateAdminBlockchainDashboardConfig({
+      dataDir: tmpDir,
+      sessionToken: login.sessionToken!,
+      addAdminBroadcastMessage: {
+        body: 'Mensaje confidencial de soporte.',
+        targetPlayerId: 'player-orion',
+        targetUsername: 'ComandanteOrion',
+        targetBaseId: 'base-orion',
+        targetBaseName: 'Estación Orión',
+      },
+    });
+    assert.equal(saved.ok, true);
+    assert.equal(saved.addedAdminBroadcastMessage?.targetPlayerId, 'player-orion');
+    assert.equal(saved.addedAdminBroadcastMessage?.title, ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE);
+    assert.equal(saved.config.adminBroadcastMessages?.length, 1);
+    assert.equal(saved.config.adminBroadcastMessages?.[0].targetUsername, 'ComandanteOrion');
+    assert.equal(saved.config.adminBroadcastMessages?.[0].targetBaseName, 'Estación Orión');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 

@@ -7566,16 +7566,21 @@ export interface AdminAccessCountdownConfig {
 }
 
 export const ADMIN_BROADCAST_DEFAULT_TITLE = 'Mensaje Informativo del Administrador';
+export const ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE = 'Mensaje Privado del Administrador';
 export const MAX_ADMIN_BROADCAST_MESSAGES = 50;
 
 export interface AdminBroadcastMessageItem {
   id: string;
-  title: string; // Por defecto: "Mensaje Informativo del Administrador"
-  body: string; // Información escrita por el Admin para todos los usuarios
+  title: string; // Por defecto: "Mensaje Informativo del Administrador" (o "Mensaje Privado del Administrador" si es privado)
+  body: string; // Información escrita por el Admin para todos los usuarios o para un jugador específico
   createdAt: number; // Timestamp (ms) de creación
   scheduledFor: number | null; // Timestamp (ms) de fecha y hora programada, o null si fue enviado en tiempo real
-  sentAt: number | null; // Timestamp (ms) en que se envió a todos los usuarios (null mientras espera su fecha/hora programada)
-  status: 'pending' | 'sent'; // 'pending' hasta llegar a scheduledFor; 'sent' cuando ya aparece a todos los usuarios
+  sentAt: number | null; // Timestamp (ms) en que se envió (null mientras espera su fecha/hora programada)
+  status: 'pending' | 'sent'; // 'pending' hasta llegar a scheduledFor; 'sent' cuando ya se envió
+  targetPlayerId?: string | null; // Si está definido, el mensaje es estrictamente privado y solo le llega a este jugador
+  targetUsername?: string | null;
+  targetBaseId?: string | null;
+  targetBaseName?: string | null;
 }
 
 export interface AdminSpecialShipEntitySchedule {
@@ -17506,14 +17511,44 @@ export function createAdminBroadcastMessageItem(params: {
   title?: string | null;
   scheduledFor?: number | null;
   nowMs?: number;
+  targetPlayerId?: string | null;
+  targetUsername?: string | null;
+  targetBaseId?: string | null;
+  targetBaseName?: string | null;
 }): AdminBroadcastMessageItem {
   const nowMs =
     typeof params.nowMs === 'number' && Number.isFinite(params.nowMs) && params.nowMs > 0
       ? Math.floor(params.nowMs)
       : Date.now();
   const cleanBody = String(params.body || '').trim().slice(0, 2500);
+  const cleanTargetPlayerId =
+    typeof params.targetPlayerId === 'string' && params.targetPlayerId.trim().length > 0
+      ? params.targetPlayerId.trim().slice(0, 120)
+      : null;
+  const cleanTargetUsername =
+    cleanTargetPlayerId &&
+    typeof params.targetUsername === 'string' &&
+    params.targetUsername.trim().length > 0
+      ? params.targetUsername.trim().slice(0, 80)
+      : null;
+  const cleanTargetBaseId =
+    cleanTargetPlayerId &&
+    typeof params.targetBaseId === 'string' &&
+    params.targetBaseId.trim().length > 0
+      ? params.targetBaseId.trim().slice(0, 120)
+      : null;
+  const cleanTargetBaseName =
+    cleanTargetPlayerId &&
+    typeof params.targetBaseName === 'string' &&
+    params.targetBaseName.trim().length > 0
+      ? params.targetBaseName.trim().slice(0, 100)
+      : null;
+
   const rawTitle = typeof params.title === 'string' ? params.title.trim() : '';
-  const cleanTitle = rawTitle.length > 0 ? rawTitle.slice(0, 160) : ADMIN_BROADCAST_DEFAULT_TITLE;
+  const defaultTitle = cleanTargetPlayerId
+    ? ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE
+    : ADMIN_BROADCAST_DEFAULT_TITLE;
+  const cleanTitle = rawTitle.length > 0 ? rawTitle.slice(0, 160) : defaultTitle;
 
   const parsedScheduled =
     typeof params.scheduledFor === 'number' &&
@@ -17536,13 +17571,21 @@ export function createAdminBroadcastMessageItem(params: {
     scheduledFor: parsedScheduled,
     sentAt: isFutureScheduled ? null : nowMs,
     status: isFutureScheduled ? 'pending' : 'sent',
+    ...(cleanTargetPlayerId
+      ? {
+          targetPlayerId: cleanTargetPlayerId,
+          targetUsername: cleanTargetUsername,
+          targetBaseId: cleanTargetBaseId,
+          targetBaseName: cleanTargetBaseName,
+        }
+      : {}),
   };
 }
 
 /**
  * Normaliza la lista de mensajes informativos del Administrador.
  * Si algún mensaje programado (`status === 'pending'`) ya alcanzó su fecha y hora (`scheduledFor <= nowMs`),
- * pasa automáticamente a `status: 'sent'` con `sentAt: scheduledFor` para que aparezca a todos los usuarios.
+ * pasa automáticamente a `status: 'sent'` con `sentAt: scheduledFor` para que aparezca a sus destinatarios.
  */
 export function normalizeAdminBroadcastMessages(
   raw?: ReadonlyArray<Partial<AdminBroadcastMessageItem>> | null,
@@ -17568,8 +17611,34 @@ export function normalizeAdminBroadcastMessages(
     if (seenIds.has(id)) continue;
     seenIds.add(id);
 
+    const targetPlayerId =
+      typeof item.targetPlayerId === 'string' && item.targetPlayerId.trim().length > 0
+        ? item.targetPlayerId.trim().slice(0, 120)
+        : null;
+    const targetUsername =
+      targetPlayerId &&
+      typeof item.targetUsername === 'string' &&
+      item.targetUsername.trim().length > 0
+        ? item.targetUsername.trim().slice(0, 80)
+        : null;
+    const targetBaseId =
+      targetPlayerId &&
+      typeof item.targetBaseId === 'string' &&
+      item.targetBaseId.trim().length > 0
+        ? item.targetBaseId.trim().slice(0, 120)
+        : null;
+    const targetBaseName =
+      targetPlayerId &&
+      typeof item.targetBaseName === 'string' &&
+      item.targetBaseName.trim().length > 0
+        ? item.targetBaseName.trim().slice(0, 100)
+        : null;
+
     const rawTitle = typeof item.title === 'string' ? item.title.trim() : '';
-    const title = rawTitle.length > 0 ? rawTitle.slice(0, 160) : ADMIN_BROADCAST_DEFAULT_TITLE;
+    const defaultTitle = targetPlayerId
+      ? ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE
+      : ADMIN_BROADCAST_DEFAULT_TITLE;
+    const title = rawTitle.length > 0 ? rawTitle.slice(0, 160) : defaultTitle;
 
     const createdAt =
       typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) && item.createdAt > 0
@@ -17605,6 +17674,14 @@ export function normalizeAdminBroadcastMessages(
       scheduledFor,
       sentAt,
       status: wasSent ? 'sent' : 'pending',
+      ...(targetPlayerId
+        ? {
+            targetPlayerId,
+            targetUsername,
+            targetBaseId,
+            targetBaseName,
+          }
+        : {}),
     });
   }
 
@@ -17667,15 +17744,38 @@ export function processDueAdminBroadcastMessages(
 }
 
 /**
- * Devuelve los Mensajes Informativos del Administrador ya enviados (`status === 'sent'`)
- * que el usuario actual aún no ha cerrado en su ventana dentro del juego, ordenados del más reciente al más antiguo.
+ * Filtra los Mensajes del Administrador para un jugador específico:
+ * - Mensajes globales (`!m.targetPlayerId`): visibles para todos los usuarios.
+ * - Mensajes privados (`Boolean(m.targetPlayerId)`): visibles ÚNICAMENTE para el jugador cuyo ID coincide exactamente.
+ */
+export function filterAdminBroadcastMessagesForViewer(
+  messages: ReadonlyArray<Partial<AdminBroadcastMessageItem>> | null | undefined,
+  viewerPlayerId: string | null | undefined,
+  nowMs: number = Date.now()
+): AdminBroadcastMessageItem[] {
+  const normalized = normalizeAdminBroadcastMessages(messages, nowMs);
+  const cleanViewerId =
+    typeof viewerPlayerId === 'string' && viewerPlayerId.trim().length > 0
+      ? viewerPlayerId.trim()
+      : null;
+  return normalized.filter((m) => {
+    if (!m.targetPlayerId) return true;
+    return Boolean(cleanViewerId && m.targetPlayerId === cleanViewerId);
+  });
+}
+
+/**
+ * Devuelve los Mensajes del Administrador ya enviados (`status === 'sent'`)
+ * que corresponden al jugador actual (globales + privados dirigidos únicamente a `viewerPlayerId`)
+ * y que aún no ha cerrado en su ventana dentro del juego, ordenados del más reciente al más antiguo.
  */
 export function getPendingUnreadAdminBroadcastsForUser(
   messages: ReadonlyArray<Partial<AdminBroadcastMessageItem>> | null | undefined,
   dismissedIds: ReadonlySet<string> | ReadonlyArray<string> | null | undefined,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  viewerPlayerId?: string | null
 ): AdminBroadcastMessageItem[] {
-  const normalized = normalizeAdminBroadcastMessages(messages, nowMs);
+  const visible = filterAdminBroadcastMessagesForViewer(messages, viewerPlayerId ?? null, nowMs);
   const dismissedSet =
     dismissedIds instanceof Set
       ? dismissedIds
@@ -17683,7 +17783,7 @@ export function getPendingUnreadAdminBroadcastsForUser(
       ? new Set(dismissedIds)
       : new Set<string>();
 
-  return normalized.filter((m) => m.status === 'sent' && !dismissedSet.has(m.id));
+  return visible.filter((m) => m.status === 'sent' && !dismissedSet.has(m.id));
 }
 
 // ============================================================================

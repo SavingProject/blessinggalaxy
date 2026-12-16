@@ -5,6 +5,7 @@ import { ethers } from 'ethers';
 import { readGameDiviPoolWalletSecretInternal } from '../divi/DiviServerStore';
 import {
   ADMIN_BROADCAST_DEFAULT_TITLE,
+  ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE,
   AdminAccessCountdownConfig,
   AdminBlockchainDashboardConfig,
   AdminBlockchainNetworkItem,
@@ -3151,6 +3152,10 @@ export function updateAdminBlockchainDashboardConfig(params: {
     body: string;
     title?: string | null;
     scheduledFor?: number | null;
+    targetPlayerId?: string | null;
+    targetUsername?: string | null;
+    targetBaseId?: string | null;
+    targetBaseName?: string | null;
   } | null;
   deleteAdminBroadcastMessageId?: string | null;
   adminBroadcastMessages?: AdminBroadcastMessageItem[] | null;
@@ -3162,6 +3167,7 @@ export function updateAdminBlockchainDashboardConfig(params: {
 }): {
   ok: boolean;
   config: AdminBlockchainDashboardConfig;
+  addedAdminBroadcastMessage?: AdminBroadcastMessageItem | null;
   error?: string;
 } {
   const vault = loadOrInitEncryptedAdminVault(params.dataDir);
@@ -3845,6 +3851,7 @@ export function updateAdminBlockchainDashboardConfig(params: {
     );
   }
 
+  let addedAdminBroadcastMessage: AdminBroadcastMessageItem | null = null;
   if (params.addAdminBroadcastMessage && typeof params.addAdminBroadcastMessage === 'object') {
     const cleanBody = String(params.addAdminBroadcastMessage.body ?? '').trim();
     if (!cleanBody) {
@@ -3854,11 +3861,19 @@ export function updateAdminBlockchainDashboardConfig(params: {
         error: 'Escribe el contenido del mensaje informativo antes de enviarlo.',
       };
     }
+    const cleanTargetPlayerId =
+      typeof params.addAdminBroadcastMessage.targetPlayerId === 'string' &&
+      params.addAdminBroadcastMessage.targetPlayerId.trim().length > 0
+        ? params.addAdminBroadcastMessage.targetPlayerId.trim()
+        : null;
+    const defaultTitle = cleanTargetPlayerId
+      ? ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE
+      : ADMIN_BROADCAST_DEFAULT_TITLE;
     const cleanTitle =
       typeof params.addAdminBroadcastMessage.title === 'string' &&
       params.addAdminBroadcastMessage.title.trim().length > 0
         ? params.addAdminBroadcastMessage.title.trim()
-        : ADMIN_BROADCAST_DEFAULT_TITLE;
+        : defaultTitle;
     const rawScheduledFor = params.addAdminBroadcastMessage.scheduledFor;
     const scheduledFor =
       typeof rawScheduledFor === 'number' && Number.isFinite(rawScheduledFor) && rawScheduledFor > 0
@@ -3869,8 +3884,13 @@ export function updateAdminBlockchainDashboardConfig(params: {
       title: cleanTitle,
       scheduledFor,
       nowMs: Date.now(),
+      targetPlayerId: cleanTargetPlayerId,
+      targetUsername: params.addAdminBroadcastMessage.targetUsername ?? null,
+      targetBaseId: params.addAdminBroadcastMessage.targetBaseId ?? null,
+      targetBaseName: params.addAdminBroadcastMessage.targetBaseName ?? null,
     });
     if (newItem) {
+      addedAdminBroadcastMessage = newItem;
       currentConfig.adminBroadcastMessages = normalizeAdminBroadcastMessages([
         newItem,
         ...(currentConfig.adminBroadcastMessages || []),
@@ -4004,6 +4024,7 @@ export function updateAdminBlockchainDashboardConfig(params: {
   return {
     ok: true,
     config: saved.config,
+    addedAdminBroadcastMessage,
   };
 }
 

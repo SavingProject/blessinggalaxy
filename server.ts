@@ -401,6 +401,8 @@ import {
   getEffectivePirateIntervalMs,
   getEffectivePirateMaxCount,
   getEffectiveTitanusActiveDurationMs,
+  ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE,
+  filterAdminBroadcastMessagesForViewer,
   normalizeAdminBroadcastMessages,
   normalizeAdminSpecialShipsScheduleConfig,
   processDueAdminBroadcastMessages,
@@ -10606,8 +10608,9 @@ async function startServer() {
       spaceBgWeightReductionPercent: normalizeSpaceBgWeightReductionPercent(
         world.spaceBgWeightReductionPercent
       ),
-      adminBroadcastMessages: normalizeAdminBroadcastMessages(
+      adminBroadcastMessages: filterAdminBroadcastMessagesForViewer(
         world.adminBroadcastMessages,
+        viewerPlayerId,
         nowMs
       ),
       specialShipsSchedule: normalizeAdminSpecialShipsScheduleConfig(world.specialShipsSchedule),
@@ -11328,8 +11331,9 @@ async function startServer() {
             spaceBgWeightReductionPercent: normalizeSpaceBgWeightReductionPercent(
               world.spaceBgWeightReductionPercent
             ),
-            adminBroadcastMessages: normalizeAdminBroadcastMessages(
+            adminBroadcastMessages: filterAdminBroadcastMessagesForViewer(
               world.adminBroadcastMessages,
+              null,
               nowMs
             ),
             specialShipsSchedule: normalizeAdminSpecialShipsScheduleConfig(
@@ -11483,7 +11487,7 @@ async function startServer() {
         saveWorldToDisk(world);
       }
     }
-    // Si hay mensajes informativos del Administrador programados cuya fecha y hora ya se cumplió, enviarlos automáticamente a todos los usuarios
+    // Si hay mensajes informativos/privados del Administrador programados cuya fecha y hora ya se cumplió, enviarlos automáticamente
     if (
       Array.isArray(world.adminBroadcastMessages) &&
       world.adminBroadcastMessages.some((m) => m.status === 'pending')
@@ -11492,6 +11496,11 @@ async function startServer() {
       if (dueCheck.anyNewlySent) {
         const vaultProcessed = processDueAdminBroadcastMessagesInVault(DATA_DIR, now);
         world.adminBroadcastMessages = vaultProcessed.adminBroadcastMessages;
+        for (const newlySent of dueCheck.newlySentMessages) {
+          if (newlySent.targetPlayerId) {
+            deliverPrivateAdminMessageToPlayer(newlySent.targetPlayerId, newlySent);
+          }
+        }
         immediateActionSync = true;
         includeSlowMeta = true;
         saveWorldToDisk(world);
@@ -11877,20 +11886,29 @@ async function startServer() {
     }
 
     // Caché por canal de snapshots de cambio de canal (entrar/salir de una Sala de Batalla)
+    const privateAdminTargetIdSet = new Set<string>(
+      (world.adminBroadcastMessages || [])
+        .filter((m) => Boolean(m.targetPlayerId))
+        .map((m) => String(m.targetPlayerId))
+    );
     const channelSwitchFullPayloadCache = new Map<string, string>();
     const getChannelSwitchFullPayload = (
       z: number,
       viewerPlayerId: string | null,
       channelId: string
     ): string => {
-      let cached = channelSwitchFullPayloadCache.get(channelId);
+      const cacheKey =
+        viewerPlayerId && privateAdminTargetIdSet.has(viewerPlayerId)
+          ? `${channelId}::priv::${viewerPlayerId}`
+          : channelId;
+      let cached = channelSwitchFullPayloadCache.get(cacheKey);
       if (!cached) {
         cached = JSON.stringify({
           type: 'world:tick',
           serverTime: now,
           world: buildFullWorldObject(z, viewerPlayerId),
         });
-        channelSwitchFullPayloadCache.set(channelId, cached);
+        channelSwitchFullPayloadCache.set(cacheKey, cached);
       }
       return cached;
     };
@@ -13723,6 +13741,111 @@ async function startServer() {
     }
   });
 
+  function deliverPrivateAdminMessageToPlayer(
+    targetPlayerId: string,
+    newlySentMessage: AdminBroadcastMessageItem | null
+  ): void {
+    const cleanTargetId = String(targetPlayerId || '').trim();
+    if (!cleanTargetId) return;
+    const nowDelivery = Date.now();
+    if (newlySentMessage && newlySentMessage.status === 'sent') {
+      const targetPlayer = world.players[cleanTargetId] || null;
+      const targetBase = targetPlayer?.baseId
+        ? world.bases.find((b) => b.id === targetPlayer.baseId) || null
+        : null;
+      pushGalaxyMessage({
+        recipientId: cleanTargetId,
+        senderId: 'system-admin',
+        senderName: 'Administración Central',
+        subject: newlySentMessage.title || ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE,
+        body: newlySentMessage.body,
+        category: 'system',
+        urgent: true,
+        read: false,
+        alertDismissed: false,
+        relatedBaseId: targetBase?.id,
+        relatedBaseName: targetBase?.name,
+        relatedBaseX: targetBase?.x,
+        relatedBaseY: targetBase?.y,
+      });
+    }
+    const viewerMessages = filterAdminBroadcastMessagesForViewer(
+      world.adminBroadcastMessages,
+      cleanTargetId,
+      nowDelivery
+    );
+    const playerInboxMessages = (world.messages || []).filter(
+      (m) => m.recipientId === cleanTargetId
+    );
+    const privatePayload = JSON.stringify({
+      type: 'world:delta',
+      serverTime: nowDelivery,
+      immediateUiSync: true,
+      delta: {
+        adminBroadcastMessages: viewerMessages,
+        adminBroadcastMessagesIncludesPrivate: true,
+        messages: playerInboxMessages,
+      },
+    });
+    for (const [ws, info] of clients.entries()) {
+      if (ws.readyState === WebSocket.OPEN && info.playerId === cleanTargetId) {
+        try {
+          ws.send(privatePayload);
+        } catch {
+          // ignore closed socket
+        }
+      }
+    }
+    for (const [sseRes, info] of sseClients.entries()) {
+      if (info.playerId === cleanTargetId) {
+        try {
+          sseRes.write(`data: ${privatePayload}\n\n`);
+        } catch {
+          sseClients.delete(sseRes);
+        }
+      }
+    }
+  }
+
+  app.get('/api/admin/players-with-bases', (req, res) => {
+    const authHeader = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+    const tokenHeader = String(req.headers['x-admin-token'] || '').trim();
+    const sessionToken = authHeader || tokenHeader;
+    if (!verifyAdminSessionToken(DATA_DIR, sessionToken)) {
+      res.status(401).json({ ok: false, error: 'Sesión de administrador requerida.' });
+      return;
+    }
+    const baseById = new Map<string, StarBaseInstance>();
+    for (const b of world.bases) {
+      baseById.set(b.id, b);
+    }
+    const playersWithBases: Array<{
+      playerId: string;
+      username: string;
+      baseId: string;
+      baseName: string;
+      zoneId: number;
+      baseLevel: number;
+      isDestroyed: boolean;
+    }> = [];
+    for (const p of Object.values(world.players)) {
+      if (!p || !p.id || p.id.startsWith('faction-') || !p.baseId) continue;
+      const b = baseById.get(p.baseId);
+      if (!b || b.isAiFaction || b.ownerId !== p.id) continue;
+      playersWithBases.push({
+        playerId: p.id,
+        username: p.username,
+        baseId: b.id,
+        baseName: b.name,
+        zoneId: getBaseZoneId(b),
+        baseLevel: b.level || 1,
+        isDestroyed: Boolean(b.isDestroyed),
+      });
+    }
+    playersWithBases.sort((a, b) => a.username.localeCompare(b.username, 'es', { sensitivity: 'base' }));
+    res.json({ ok: true, players: playersWithBases });
+  });
+
   app.post('/api/admin/config', (req, res) => {
     try {
       const authHeader = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
@@ -13773,6 +13896,65 @@ async function startServer() {
         toggleTokenEnabled,
         tokensEnabledMap,
       } = req.body || {};
+      let resolvedAddAdminBroadcastMessage:
+        | {
+            body: string;
+            title?: string | null;
+            scheduledFor?: number | null;
+            targetPlayerId?: string | null;
+            targetUsername?: string | null;
+            targetBaseId?: string | null;
+            targetBaseName?: string | null;
+          }
+        | undefined = undefined;
+      if (addAdminBroadcastMessage && typeof addAdminBroadcastMessage === 'object') {
+        const rawTargetPlayerId =
+          typeof addAdminBroadcastMessage.targetPlayerId === 'string' &&
+          addAdminBroadcastMessage.targetPlayerId.trim().length > 0
+            ? addAdminBroadcastMessage.targetPlayerId.trim()
+            : null;
+        if (rawTargetPlayerId) {
+          const targetPlayer = world.players[rawTargetPlayerId] || null;
+          const targetBase =
+            targetPlayer && targetPlayer.baseId
+              ? world.bases.find(
+                  (b) => b.id === targetPlayer.baseId && b.ownerId === targetPlayer.id && !b.isAiFaction
+                ) || null
+              : null;
+          if (!targetPlayer || targetPlayer.id.startsWith('faction-') || !targetBase) {
+            res.status(400).json({
+              ok: false,
+              error: 'El jugador seleccionado no existe o no posee una Base Estelar activa.',
+            });
+            return;
+          }
+          resolvedAddAdminBroadcastMessage = {
+            body: String(addAdminBroadcastMessage.body ?? ''),
+            title:
+              typeof addAdminBroadcastMessage.title === 'string' &&
+              addAdminBroadcastMessage.title.trim().length > 0
+                ? addAdminBroadcastMessage.title.trim()
+                : ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE,
+            scheduledFor: addAdminBroadcastMessage.scheduledFor ?? null,
+            targetPlayerId: targetPlayer.id,
+            targetUsername: targetPlayer.username,
+            targetBaseId: targetBase.id,
+            targetBaseName: targetBase.name,
+          };
+        } else {
+          resolvedAddAdminBroadcastMessage = {
+            body: String(addAdminBroadcastMessage.body ?? ''),
+            title: addAdminBroadcastMessage.title ?? null,
+            scheduledFor: addAdminBroadcastMessage.scheduledFor ?? null,
+          };
+        }
+      }
+      const deletedPrivateTargetPlayerId =
+        typeof deleteAdminBroadcastMessageId === 'string' && deleteAdminBroadcastMessageId.trim()
+          ? (world.adminBroadcastMessages || []).find(
+              (m) => m.id === deleteAdminBroadcastMessageId.trim() && Boolean(m.targetPlayerId)
+            )?.targetPlayerId || null
+          : null;
       const updated = updateAdminBlockchainDashboardConfig({
         dataDir: DATA_DIR,
         sessionToken,
@@ -13832,10 +14014,7 @@ async function startServer() {
           typeof spaceBgWeightReductionPercent !== 'undefined'
             ? Number(spaceBgWeightReductionPercent)
             : undefined,
-        addAdminBroadcastMessage:
-          addAdminBroadcastMessage && typeof addAdminBroadcastMessage === 'object'
-            ? addAdminBroadcastMessage
-            : undefined,
+        addAdminBroadcastMessage: resolvedAddAdminBroadcastMessage,
         deleteAdminBroadcastMessageId:
           typeof deleteAdminBroadcastMessageId === 'string'
             ? deleteAdminBroadcastMessageId
@@ -14002,6 +14181,16 @@ async function startServer() {
         JSON.stringify(world.adminBroadcastMessages || []) !==
         JSON.stringify(nextAdminBroadcastMessages);
       world.adminBroadcastMessages = nextAdminBroadcastMessages;
+      if (updated.addedAdminBroadcastMessage?.targetPlayerId) {
+        if (updated.addedAdminBroadcastMessage.status === 'sent') {
+          deliverPrivateAdminMessageToPlayer(
+            updated.addedAdminBroadcastMessage.targetPlayerId,
+            updated.addedAdminBroadcastMessage
+          );
+        }
+      } else if (deletedPrivateTargetPlayerId) {
+        deliverPrivateAdminMessageToPlayer(deletedPrivateTargetPlayerId, null);
+      }
       const nextSpecialShipsSchedule = normalizeAdminSpecialShipsScheduleConfig(
         updated.config?.specialShipsSchedule
       );

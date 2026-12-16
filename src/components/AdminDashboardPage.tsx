@@ -33,9 +33,11 @@ import {
   Upload,
   FolderUp,
   FileUp,
+  Users,
 } from 'lucide-react';
 import {
   ADMIN_BROADCAST_DEFAULT_TITLE,
+  ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE,
   AdminBroadcastMessageItem,
   normalizeAdminBroadcastMessages,
   processDueAdminBroadcastMessages,
@@ -340,10 +342,25 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [spaceBgWeightReductionPercent, setSpaceBgWeightReductionPercent] = useState<number>(
     DEFAULT_SPACE_BG_WEIGHT_REDUCTION_PERCENT
   );
-  // Estado para el Segmento Mensaje (envío de Mensajes Informativos del Administrador en tiempo real o programados por fecha y hora)
+  // Estado para el Segmento Mensaje (envío de Mensajes Informativos del Administrador en tiempo real o programados por fecha y hora, globales o privados)
   const [adminBroadcastMessages, setAdminBroadcastMessages] = useState<AdminBroadcastMessageItem[]>(
     []
   );
+  const [broadcastAudienceMode, setBroadcastAudienceMode] = useState<'all' | 'private'>('all');
+  const [playersWithBases, setPlayersWithBases] = useState<
+    Array<{
+      playerId: string;
+      username: string;
+      baseId: string;
+      baseName: string;
+      zoneId: number;
+      baseLevel: number;
+      isDestroyed: boolean;
+    }>
+  >([]);
+  const [playersWithBasesLoading, setPlayersWithBasesLoading] = useState<boolean>(false);
+  const [selectedPrivateTargetPlayerId, setSelectedPrivateTargetPlayerId] = useState<string>('');
+  const [privatePlayerSearchInput, setPrivatePlayerSearchInput] = useState<string>('');
   const [broadcastBodyInput, setBroadcastBodyInput] = useState<string>('');
   const [broadcastDeliveryMode, setBroadcastDeliveryMode] = useState<'realtime' | 'scheduled'>(
     'realtime'
@@ -1695,14 +1712,55 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     return () => window.clearInterval(timer);
   }, [adminBroadcastMessages]);
 
+  const fetchPlayersWithBases = useCallback(async (tokenOverride?: string | null) => {
+    const activeToken = tokenOverride ?? sessionToken;
+    if (!activeToken) return;
+    setPlayersWithBasesLoading(true);
+    try {
+      const res = await fetch('/api/admin/players-with-bases', {
+        headers: {
+          Authorization: `Bearer ${activeToken}`,
+        },
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.ok && Array.isArray(data.players)) {
+        setPlayersWithBases(data.players);
+        setSelectedPrivateTargetPlayerId((prev) => {
+          if (prev && data.players.some((p: { playerId: string }) => p.playerId === prev)) {
+            return prev;
+          }
+          return data.players.length > 0 ? data.players[0].playerId : '';
+        });
+      }
+    } catch {
+      // ignore transient network errors
+    } finally {
+      setPlayersWithBasesLoading(false);
+    }
+  }, [sessionToken]);
+
   const handleSendOrScheduleAdminBroadcast = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!sessionToken) return;
     setFeedbackMsg(null);
     setErrorMsg(null);
     const cleanBody = broadcastBodyInput.trim();
+    const isPrivate = broadcastAudienceMode === 'private';
     if (!cleanBody) {
-      setErrorMsg('Escribe la información que deseas enviar a todos los usuarios.');
+      setErrorMsg(
+        isPrivate
+          ? 'Escribe el mensaje privado que deseas enviar al jugador seleccionado.'
+          : 'Escribe la información que deseas enviar a todos los usuarios.'
+      );
+      return;
+    }
+
+    const selectedTarget = isPrivate
+      ? playersWithBases.find((p) => p.playerId === selectedPrivateTargetPlayerId) || null
+      : null;
+    if (isPrivate && !selectedTarget) {
+      setErrorMsg('Selecciona un jugador con base para enviarle el mensaje privado.');
       return;
     }
 
@@ -1731,9 +1789,17 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         },
         body: JSON.stringify({
           addAdminBroadcastMessage: {
-            title: ADMIN_BROADCAST_DEFAULT_TITLE,
+            title: isPrivate ? ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE : ADMIN_BROADCAST_DEFAULT_TITLE,
             body: cleanBody,
             scheduledFor: scheduledForMs,
+            ...(selectedTarget
+              ? {
+                  targetPlayerId: selectedTarget.playerId,
+                  targetUsername: selectedTarget.username,
+                  targetBaseId: selectedTarget.baseId,
+                  targetBaseName: selectedTarget.baseName,
+                }
+              : {}),
           },
         }),
       });
@@ -1748,13 +1814,19 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       syncLocalEditorsFromConfig(data.config, adminUsername);
       if (scheduledForMs && scheduledForMs > Date.now()) {
         setFeedbackMsg(
-          `Mensaje Informativo del Administrador programado para enviarse automáticamente a todos los usuarios el ${new Date(
-            scheduledForMs
-          ).toLocaleString('es-ES')}.`
+          selectedTarget
+            ? `Mensaje Privado programado exclusivamente para ${selectedTarget.username} (${selectedTarget.baseName}) el ${new Date(
+                scheduledForMs
+              ).toLocaleString('es-ES')}.`
+            : `Mensaje Informativo del Administrador programado para enviarse automáticamente a todos los usuarios el ${new Date(
+                scheduledForMs
+              ).toLocaleString('es-ES')}.`
         );
       } else {
         setFeedbackMsg(
-          'Mensaje Informativo del Administrador enviado en tiempo real a todos los usuarios.'
+          selectedTarget
+            ? `Mensaje Privado enviado en tiempo real exclusivamente a ${selectedTarget.username} (${selectedTarget.baseName}).`
+            : 'Mensaje Informativo del Administrador enviado en tiempo real a todos los usuarios.'
         );
       }
     } catch (err) {
@@ -2349,6 +2421,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               void handleRefreshHttpsDiagnostics(sessionToken);
               void fetchBackupTree(sessionToken);
               void fetchAdminDiviConfig(sessionToken);
+              void fetchPlayersWithBases(sessionToken);
             }
           } else {
             sessionStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
@@ -2366,7 +2439,14 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [fetchAdminDiviConfig, fetchAdminZoneSummaries, fetchBackupTree, fetchGameWalletBalances, sessionToken]);
+  }, [
+    fetchAdminDiviConfig,
+    fetchAdminZoneSummaries,
+    fetchBackupTree,
+    fetchGameWalletBalances,
+    fetchPlayersWithBases,
+    sessionToken,
+  ]);
 
   const handleSaveAdminDiviConfig = async (overrideEnabled?: boolean) => {
     if (!sessionToken) return;
@@ -2465,6 +2545,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       void handleRefreshHttpsDiagnostics(data.sessionToken);
       void fetchBackupTree(data.sessionToken);
       void fetchAdminDiviConfig(data.sessionToken);
+      void fetchPlayersWithBases(data.sessionToken);
       if (data.isInitialSetup) {
         setFeedbackMsg(
           'Clave del único administrador creada y guardada cifrada en disco correctamente.'
@@ -6187,12 +6268,12 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   </span>
                 </div>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Envía información oficial a todos los usuarios del juego. Puedes enviarla en{' '}
+                  Envía información oficial a{' '}
+                  <strong className="text-sky-300">todos los usuarios</strong> o un{' '}
+                  <strong className="text-fuchsia-300">mensaje privado a un jugador con base</strong>{' '}
+                  (solo le llegará a ese jugador). Puedes enviarlo en{' '}
                   <strong className="text-emerald-300">tiempo real</strong> o escoger una{' '}
-                  <strong className="text-sky-300">fecha y hora definida</strong> para programar
-                  varios mensajes informativos. Cuando cada mensaje se envía, aparece a todos los
-                  usuarios en una ventana dentro del juego titulada{' '}
-                  <strong className="text-white">“{ADMIN_BROADCAST_DEFAULT_TITLE}”</strong>.
+                  <strong className="text-sky-300">fecha y hora definida</strong>.
                 </p>
               </div>
             </div>
@@ -6200,11 +6281,145 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
 
           <form onSubmit={handleSendOrScheduleAdminBroadcast} className="space-y-4">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-              {/* Columna izquierda: Modo de envío (Tiempo Real vs Fecha y Hora Definida) */}
+              {/* Columna izquierda: Destinatario (Todos vs Privado a un jugador con base) y Modo de envío */}
               <div className="lg:col-span-5 rounded-xl bg-slate-950/90 border border-slate-800 p-4 space-y-3">
                 <div className="text-xs font-extrabold text-sky-200 uppercase tracking-wider">
-                  1. Modalidad y Tiempo de Envío
+                  1. Destinatario y Tiempo de Envío
                 </div>
+
+                {/* Selector de Destinatario: Todos vs Privado */}
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    data-testid="admin-broadcast-audience-all-btn"
+                    onClick={() => setBroadcastAudienceMode('all')}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-extrabold transition cursor-pointer ${
+                      broadcastAudienceMode === 'all'
+                        ? 'border-sky-400 bg-sky-500/20 text-sky-200 shadow-md'
+                        : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    Todos los Usuarios
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="admin-broadcast-audience-private-btn"
+                    onClick={() => {
+                      setBroadcastAudienceMode('private');
+                      void fetchPlayersWithBases();
+                    }}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-extrabold transition cursor-pointer ${
+                      broadcastAudienceMode === 'private'
+                        ? 'border-fuchsia-400 bg-fuchsia-500/20 text-fuchsia-200 shadow-md'
+                        : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    Privado a un Jugador
+                  </button>
+                </div>
+
+                {broadcastAudienceMode === 'private' && (
+                  <div
+                    data-testid="admin-private-player-selector-box"
+                    className="rounded-xl border border-fuchsia-500/45 bg-fuchsia-950/20 p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="admin-private-player-select"
+                        className="text-[11px] font-extrabold text-fuchsia-200"
+                      >
+                        Seleccionar Jugador con Base ({playersWithBases.length})
+                      </label>
+                      <button
+                        type="button"
+                        data-testid="admin-refresh-players-with-bases-btn"
+                        disabled={playersWithBasesLoading}
+                        onClick={() => void fetchPlayersWithBases()}
+                        className="inline-flex items-center gap-1 rounded-md border border-fuchsia-400/40 bg-fuchsia-500/15 hover:bg-fuchsia-500/25 px-2 py-0.5 text-[10px] font-bold text-fuchsia-200 cursor-pointer"
+                      >
+                        <RefreshCw
+                          className={`w-3 h-3 ${playersWithBasesLoading ? 'animate-spin' : ''}`}
+                        />
+                        Actualizar
+                      </button>
+                    </div>
+
+                    <input
+                      type="text"
+                      data-testid="admin-private-player-search-input"
+                      value={privatePlayerSearchInput}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setPrivatePlayerSearchInput(nextVal);
+                        const nextQ = nextVal.trim().toLowerCase();
+                        const matching = nextQ
+                          ? playersWithBases.filter(
+                              (p) =>
+                                p.username.toLowerCase().includes(nextQ) ||
+                                p.baseName.toLowerCase().includes(nextQ)
+                            )
+                          : playersWithBases;
+                        if (
+                          matching.length > 0 &&
+                          !matching.some((p) => p.playerId === selectedPrivateTargetPlayerId)
+                        ) {
+                          setSelectedPrivateTargetPlayerId(matching[0].playerId);
+                        }
+                      }}
+                      placeholder="Buscar por nombre de jugador o base..."
+                      className="w-full rounded-lg border border-fuchsia-500/35 bg-slate-900 px-2.5 py-1.5 text-xs text-white placeholder-slate-400 focus:border-fuchsia-400 focus:outline-none"
+                    />
+
+                    {(() => {
+                      const q = privatePlayerSearchInput.trim().toLowerCase();
+                      const filteredPlayers = q
+                        ? playersWithBases.filter(
+                            (p) =>
+                              p.username.toLowerCase().includes(q) ||
+                              p.baseName.toLowerCase().includes(q)
+                          )
+                        : playersWithBases;
+                      if (filteredPlayers.length === 0) {
+                        return (
+                          <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-2 text-[11px] text-slate-400">
+                            {playersWithBases.length === 0
+                              ? 'Actualmente no hay jugadores registrados con base.'
+                              : 'No se encontraron jugadores con ese filtro.'}
+                          </div>
+                        );
+                      }
+                      return (
+                        <select
+                          id="admin-private-player-select"
+                          data-testid="admin-private-player-select"
+                          value={
+                            filteredPlayers.some(
+                              (p) => p.playerId === selectedPrivateTargetPlayerId
+                            )
+                              ? selectedPrivateTargetPlayerId
+                              : filteredPlayers[0].playerId
+                          }
+                          onChange={(e) => setSelectedPrivateTargetPlayerId(e.target.value)}
+                          className="w-full rounded-lg border border-fuchsia-500/50 bg-slate-900 px-2.5 py-2 text-xs font-bold text-white focus:border-fuchsia-400 focus:outline-none"
+                        >
+                          {filteredPlayers.map((p) => (
+                            <option key={p.playerId} value={p.playerId}>
+                              {p.username} — {p.baseName} (Zona {p.zoneId} · Nv.{p.baseLevel}
+                              {p.isDestroyed ? ' · Destruida' : ''})
+                            </option>
+                          ))}
+                        </select>
+                      );
+                    })()}
+
+                    <p className="text-[10px] text-fuchsia-200/80">
+                      Este mensaje es estrictamente privado y solo lo verá el jugador seleccionado.
+                    </p>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -6300,19 +6515,33 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                 </div>
               </div>
 
-              {/* Columna derecha: Redacción del Mensaje Informativo */}
+              {/* Columna derecha: Redacción del Mensaje */}
               <div className="lg:col-span-7 rounded-xl bg-slate-950/90 border border-slate-800 p-4 space-y-3 flex flex-col justify-between">
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label
                       htmlFor="admin-broadcast-message-body-input"
-                      className="text-xs font-extrabold text-sky-200 uppercase tracking-wider"
+                      className={`text-xs font-extrabold uppercase tracking-wider ${
+                        broadcastAudienceMode === 'private' ? 'text-fuchsia-200' : 'text-sky-200'
+                      }`}
                     >
-                      2. Redactar Información para Todos los Usuarios
+                      {broadcastAudienceMode === 'private'
+                        ? '2. Redactar Mensaje Privado para el Jugador'
+                        : '2. Redactar Información para Todos los Usuarios'}
                     </label>
                     <span className="text-[11px] font-semibold text-slate-400">
                       Encabezado oficial:{' '}
-                      <strong className="text-sky-300">{ADMIN_BROADCAST_DEFAULT_TITLE}</strong>
+                      <strong
+                        className={
+                          broadcastAudienceMode === 'private'
+                            ? 'text-fuchsia-300'
+                            : 'text-sky-300'
+                        }
+                      >
+                        {broadcastAudienceMode === 'private'
+                          ? ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE
+                          : ADMIN_BROADCAST_DEFAULT_TITLE}
+                      </strong>
                     </span>
                   </div>
 
@@ -6323,31 +6552,63 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                     maxLength={2400}
                     value={broadcastBodyInput}
                     onChange={(e) => setBroadcastBodyInput(e.target.value)}
-                    placeholder="Escribe aquí el comunicado o información que deseas enviar a todos los usuarios del juego..."
-                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2.5 text-xs text-white leading-relaxed focus:border-sky-400 focus:outline-none resize-y"
+                    placeholder={
+                      broadcastAudienceMode === 'private'
+                        ? 'Escribe aquí el mensaje privado que solo recibirá el jugador seleccionado...'
+                        : 'Escribe aquí el comunicado o información que deseas enviar a todos los usuarios del juego...'
+                    }
+                    className={`w-full rounded-xl border bg-slate-900 px-3.5 py-2.5 text-xs text-white leading-relaxed focus:outline-none resize-y ${
+                      broadcastAudienceMode === 'private'
+                        ? 'border-fuchsia-500/50 focus:border-fuchsia-400'
+                        : 'border-slate-700 focus:border-sky-400'
+                    }`}
                   />
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                   <span className="text-[11px] text-slate-400">
-                    {broadcastDeliveryMode === 'realtime'
-                      ? 'Se mostrará inmediatamente en una ventana dentro del juego a todos los usuarios.'
-                      : `Se enviará automáticamente en la fecha y hora configurada (${broadcastScheduleDateInput || '--'} ${broadcastScheduleTimeInput || '--'}).`}
+                    {(() => {
+                      const selTarget =
+                        broadcastAudienceMode === 'private'
+                          ? playersWithBases.find(
+                              (p) => p.playerId === selectedPrivateTargetPlayerId
+                            ) || null
+                          : null;
+                      if (broadcastAudienceMode === 'private') {
+                        return selTarget
+                          ? broadcastDeliveryMode === 'realtime'
+                            ? `Solo llegará en privado a ${selTarget.username} (${selTarget.baseName}) en tiempo real.`
+                            : `Solo llegará en privado a ${selTarget.username} (${selTarget.baseName}) el ${broadcastScheduleDateInput || '--'} ${broadcastScheduleTimeInput || '--'}.`
+                          : 'Selecciona un jugador con base para habilitar el envío privado.';
+                      }
+                      return broadcastDeliveryMode === 'realtime'
+                        ? 'Se mostrará inmediatamente en una ventana dentro del juego a todos los usuarios.'
+                        : `Se enviará automáticamente en la fecha y hora configurada (${broadcastScheduleDateInput || '--'} ${broadcastScheduleTimeInput || '--'}).`;
+                    })()}
                   </span>
 
                   <button
                     type="submit"
                     data-testid="admin-send-broadcast-message-btn"
-                    disabled={savingBusy}
-                    className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-extrabold transition cursor-pointer shadow-lg ${
-                      broadcastDeliveryMode === 'realtime'
+                    disabled={
+                      savingBusy ||
+                      (broadcastAudienceMode === 'private' && !selectedPrivateTargetPlayerId)
+                    }
+                    className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-extrabold transition cursor-pointer shadow-lg disabled:opacity-50 disabled:cursor-not-allowed ${
+                      broadcastAudienceMode === 'private'
+                        ? 'border-fuchsia-300 bg-fuchsia-500 hover:bg-fuchsia-400 text-slate-950'
+                        : broadcastDeliveryMode === 'realtime'
                         ? 'border-emerald-300 bg-emerald-500 hover:bg-emerald-400 text-slate-950'
                         : 'border-sky-300 bg-sky-500 hover:bg-sky-400 text-slate-950'
                     }`}
                   >
                     <Send className="w-3.5 h-3.5" />
                     <span>
-                      {broadcastDeliveryMode === 'realtime'
+                      {broadcastAudienceMode === 'private'
+                        ? broadcastDeliveryMode === 'realtime'
+                          ? 'Enviar Mensaje Privado'
+                          : 'Programar Mensaje Privado'
+                        : broadcastDeliveryMode === 'realtime'
                         ? 'Enviar Mensaje en Tiempo Real'
                         : 'Programar Mensaje Informativo'}
                     </span>
@@ -6357,14 +6618,14 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </div>
           </form>
 
-          {/* Cola e Historial de Mensajes Informativos (Programados y Enviados) */}
+          {/* Cola e Historial de Mensajes Informativos y Privados (Programados y Enviados) */}
           <div className="rounded-xl bg-slate-950/85 border border-slate-800 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-extrabold uppercase tracking-wider text-slate-200">
-                Mensajes Informativos Configurados y Enviados ({adminBroadcastMessages.length})
+                Mensajes Informativos y Privados Configurados ({adminBroadcastMessages.length})
               </div>
               <span className="text-[11px] text-slate-400">
-                Puedes configurar varios mensajes informativos con distintos tiempos de envío.
+                Puedes configurar mensajes globales para todos o mensajes privados para un jugador específico.
               </span>
             </div>
 
@@ -6382,6 +6643,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               >
                 {adminBroadcastMessages.map((msg) => {
                   const isSent = msg.status === 'sent';
+                  const isPrivateMsg = Boolean(msg.targetPlayerId);
                   const timeLabel =
                     msg.scheduledFor !== null
                       ? new Date(msg.scheduledFor).toLocaleString('es-ES')
@@ -6391,7 +6653,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                       key={msg.id}
                       data-testid={`admin-broadcast-message-item-${msg.id}`}
                       className={`rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${
-                        isSent
+                        isPrivateMsg
+                          ? 'border-fuchsia-500/45 bg-fuchsia-950/15'
+                          : isSent
                           ? 'border-emerald-500/35 bg-emerald-950/15'
                           : 'border-sky-500/45 bg-sky-950/20'
                       }`}
@@ -6399,8 +6663,20 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                       <div className="space-y-1.5 flex-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-xs font-extrabold text-white">
-                            {msg.title || ADMIN_BROADCAST_DEFAULT_TITLE}
+                            {msg.title ||
+                              (isPrivateMsg
+                                ? ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE
+                                : ADMIN_BROADCAST_DEFAULT_TITLE)}
                           </span>
+                          {isPrivateMsg && (
+                            <span
+                              data-testid={`admin-private-message-badge-${msg.id}`}
+                              className="px-2 py-0.5 rounded text-[10px] font-extrabold border bg-fuchsia-500/20 border-fuchsia-400/60 text-fuchsia-200"
+                            >
+                              PRIVADO → {msg.targetUsername || msg.targetPlayerId}
+                              {msg.targetBaseName ? ` (${msg.targetBaseName})` : ''}
+                            </span>
+                          )}
                           <span
                             className={`px-2 py-0.5 rounded text-[10px] font-extrabold border ${
                               isSent
@@ -6409,7 +6685,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                             }`}
                           >
                             {isSent
-                              ? 'ENVIADO A TODOS LOS USUARIOS'
+                              ? isPrivateMsg
+                                ? 'ENVIADO EN PRIVADO'
+                                : 'ENVIADO A TODOS LOS USUARIOS'
                               : `PROGRAMADO PARA ${timeLabel}`}
                           </span>
                           <span className="text-[11px] font-mono text-slate-400">

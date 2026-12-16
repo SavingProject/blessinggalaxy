@@ -106,6 +106,7 @@ import {
   normalizeAdminAccessCountdownConfig,
   normalizeSpaceBgWeightReductionPercent,
   ADMIN_BROADCAST_DEFAULT_TITLE,
+  ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE,
   AdminBroadcastMessageItem,
   getPendingUnreadAdminBroadcastsForUser,
   normalizeAdminBroadcastMessages,
@@ -766,6 +767,7 @@ export default function App() {
           graphicOptimizationEnabled?: GalaxyWorldState['graphicOptimizationEnabled'];
           spaceBgWeightReductionPercent?: GalaxyWorldState['spaceBgWeightReductionPercent'];
           adminBroadcastMessages?: GalaxyWorldState['adminBroadcastMessages'];
+          adminBroadcastMessagesIncludesPrivate?: boolean;
           ramServerOnlyModeEnabled?: GalaxyWorldState['ramServerOnlyModeEnabled'];
           externalWalletEnabled?: GalaxyWorldState['externalWalletEnabled'];
           zoneActivationOverrides?: GalaxyWorldState['zoneActivationOverrides'];
@@ -1215,7 +1217,12 @@ export default function App() {
               ? normalizeSpaceBgWeightReductionPercent(d.spaceBgWeightReductionPercent)
               : cur.spaceBgWeightReductionPercent,
           adminBroadcastMessages: Array.isArray(d.adminBroadcastMessages)
-            ? normalizeAdminBroadcastMessages(d.adminBroadcastMessages)
+            ? d.adminBroadcastMessagesIncludesPrivate
+              ? normalizeAdminBroadcastMessages(d.adminBroadcastMessages)
+              : normalizeAdminBroadcastMessages([
+                  ...d.adminBroadcastMessages,
+                  ...(cur.adminBroadcastMessages || []).filter((m) => Boolean(m.targetPlayerId)),
+                ])
             : cur.adminBroadcastMessages,
           zoneActivationOverrides: d.zoneActivationOverrides ?? cur.zoneActivationOverrides,
           gameplayPricing: d.gameplayPricing ?? cur.gameplayPricing,
@@ -8815,21 +8822,27 @@ export default function App() {
         onChangeLang={setLang}
       />
 
-      {/* VENTANA DENTRO DEL JUEGO: MENSAJE INFORMATIVO DEL ADMINISTRADOR (Tiempo Real y Programado por Fecha/Hora) */}
+      {/* VENTANA DENTRO DEL JUEGO: MENSAJE INFORMATIVO / PRIVADO DEL ADMINISTRADOR */}
       {(() => {
         const unreadBroadcasts: AdminBroadcastMessageItem[] =
           getPendingUnreadAdminBroadcastsForUser(
             world.adminBroadcastMessages,
-            dismissedAdminBroadcastIds
+            dismissedAdminBroadcastIds,
+            Date.now(),
+            currentPlayerId
           );
         const activeBroadcast = unreadBroadcasts[0] || null;
         if (!activeBroadcast) return null;
+        const isPrivateAdminMsg = Boolean(activeBroadcast.targetPlayerId);
         const displayTimestamp =
           activeBroadcast.sentAt || activeBroadcast.scheduledFor || activeBroadcast.createdAt;
-        const formattedDateTime = new Date(displayTimestamp).toLocaleString('es-ES', {
-          dateStyle: 'medium',
-          timeStyle: 'short',
-        });
+        const formattedDateTime = new Date(displayTimestamp).toLocaleString(
+          lang === 'en' ? 'en-US' : 'es-ES',
+          {
+            dateStyle: 'medium',
+            timeStyle: 'short',
+          }
+        );
 
         return (
           <div
@@ -8841,12 +8854,28 @@ export default function App() {
               role="dialog"
               aria-modal="true"
               aria-labelledby="admin-informative-message-title"
-              className="w-full max-w-lg rounded-2xl border-2 border-sky-400/70 bg-gradient-to-b from-slate-900 via-slate-950 to-[#060b19] shadow-[0_0_60px_rgba(56,189,248,0.35)] overflow-hidden animate-in fade-in zoom-in-95 duration-200"
+              className={`w-full max-w-lg rounded-2xl border-2 bg-gradient-to-b from-slate-900 via-slate-950 to-[#060b19] overflow-hidden animate-in fade-in zoom-in-95 duration-200 ${
+                isPrivateAdminMsg
+                  ? 'border-fuchsia-400/75 shadow-[0_0_60px_rgba(217,70,239,0.35)]'
+                  : 'border-sky-400/70 shadow-[0_0_60px_rgba(56,189,248,0.35)]'
+              }`}
             >
               {/* Encabezado Oficial */}
-              <div className="bg-gradient-to-r from-sky-950/90 via-slate-900 to-indigo-950/90 border-b border-sky-500/40 px-5 py-4 flex items-center justify-between gap-3">
+              <div
+                className={`border-b px-5 py-4 flex items-center justify-between gap-3 ${
+                  isPrivateAdminMsg
+                    ? 'bg-gradient-to-r from-fuchsia-950/90 via-slate-900 to-indigo-950/90 border-fuchsia-500/45'
+                    : 'bg-gradient-to-r from-sky-950/90 via-slate-900 to-indigo-950/90 border-sky-500/40'
+                }`}
+              >
                 <div className="flex items-center gap-3">
-                  <div className="h-10 w-10 rounded-xl bg-sky-500/20 border border-sky-400/60 flex items-center justify-center text-sky-300 shadow-inner shrink-0">
+                  <div
+                    className={`h-10 w-10 rounded-xl border flex items-center justify-center shadow-inner shrink-0 ${
+                      isPrivateAdminMsg
+                        ? 'bg-fuchsia-500/20 border-fuchsia-400/60 text-fuchsia-300'
+                        : 'bg-sky-500/20 border-sky-400/60 text-sky-300'
+                    }`}
+                  >
                     <svg
                       className="w-5 h-5"
                       viewBox="0 0 24 24"
@@ -8863,9 +8892,23 @@ export default function App() {
                   </div>
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="inline-block h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                      <span className="text-[10px] font-extrabold uppercase tracking-widest text-sky-300">
-                        Comunicado Oficial · Bless Galaxy
+                      <span
+                        className={`inline-block h-2 w-2 rounded-full animate-pulse ${
+                          isPrivateAdminMsg ? 'bg-fuchsia-400' : 'bg-emerald-400'
+                        }`}
+                      />
+                      <span
+                        className={`text-[10px] font-extrabold uppercase tracking-widest ${
+                          isPrivateAdminMsg ? 'text-fuchsia-300' : 'text-sky-300'
+                        }`}
+                      >
+                        {isPrivateAdminMsg
+                          ? lang === 'en'
+                            ? 'Private Message · Only For You'
+                            : 'Mensaje Privado · Solo Para Ti'
+                          : lang === 'en'
+                          ? 'Official Notice · Bless Galaxy'
+                          : 'Comunicado Oficial · Bless Galaxy'}
                       </span>
                     </div>
                     <h2
@@ -8873,7 +8916,13 @@ export default function App() {
                       data-testid="admin-informative-message-title"
                       className="text-base sm:text-lg font-black tracking-wide text-white"
                     >
-                      {ADMIN_BROADCAST_DEFAULT_TITLE}
+                      {isPrivateAdminMsg
+                        ? lang === 'en'
+                          ? 'Private Message from Administrator'
+                          : ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE
+                        : lang === 'en'
+                        ? 'Informative Message from Administrator'
+                        : ADMIN_BROADCAST_DEFAULT_TITLE}
                     </h2>
                   </div>
                 </div>
@@ -8881,9 +8930,13 @@ export default function App() {
                 {unreadBroadcasts.length > 1 && (
                   <span
                     data-testid="admin-informative-message-queue-counter"
-                    className="px-2.5 py-1 rounded-full bg-sky-500/20 border border-sky-400/50 text-[11px] font-extrabold text-sky-200 shrink-0"
+                    className={`px-2.5 py-1 rounded-full border text-[11px] font-extrabold shrink-0 ${
+                      isPrivateAdminMsg
+                        ? 'bg-fuchsia-500/20 border-fuchsia-400/50 text-fuchsia-200'
+                        : 'bg-sky-500/20 border-sky-400/50 text-sky-200'
+                    }`}
                   >
-                    1 de {unreadBroadcasts.length}
+                    1 {lang === 'en' ? 'of' : 'de'} {unreadBroadcasts.length}
                   </span>
                 )}
               </div>
@@ -8892,7 +8945,10 @@ export default function App() {
               <div className="p-5 sm:p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 border-b border-slate-800/80 pb-2.5">
                   <span className="font-semibold text-slate-300">
-                    Remitente: <strong className="text-sky-300">Administración Central</strong>
+                    {lang === 'en' ? 'Sender:' : 'Remitente:'}{' '}
+                    <strong className={isPrivateAdminMsg ? 'text-fuchsia-300' : 'text-sky-300'}>
+                      {lang === 'en' ? 'Central Administration' : 'Administración Central'}
+                    </strong>
                   </span>
                   <span
                     data-testid="admin-informative-message-datetime"
