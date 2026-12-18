@@ -5,7 +5,10 @@ import path from 'path';
 import crypto from 'crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
-import { translateChatMessageBothLanguages } from './src/game/chatTranslatorServer';
+import {
+  translateChatMessageBothLanguages,
+  translateLongTextBothLanguages,
+} from './src/game/chatTranslatorServer';
 import {
   acceptAllianceProposalState,
   applyTitanusAttackToBase,
@@ -36,6 +39,7 @@ import {
   applyPlayerHitToPirateBlocks,
   getPirateInitialBlocksForLevel,
   calculateTitanusLootDistribution,
+  filterEligibleTitanusAttackerPoints,
   calculateTitanusSuperRayPowerAtDistance,
   canBaseInteractWithBless,
   canDeclareWarByFleetDistance,
@@ -2071,6 +2075,7 @@ function pushGalaxyMessage(params: {
   relatedBaseX?: number | null;
   relatedBaseY?: number | null;
   timestampOverride?: number;
+  isPlayerDirectMessage?: boolean;
 }): GalaxyMessage {
   if (!Array.isArray(world.messages)) {
     world.messages = [];
@@ -2094,6 +2099,7 @@ function pushGalaxyMessage(params: {
       params.relatedBaseX ?? (params.relatedBase ? params.relatedBase.x : null),
     relatedBaseY:
       params.relatedBaseY ?? (params.relatedBase ? params.relatedBase.y : null),
+    ...(params.isPlayerDirectMessage ? { isPlayerDirectMessage: true } : {}),
   };
   world.messages.unshift(msg);
   world.messages.sort((a, b) => b.timestamp - a.timestamp);
@@ -2612,18 +2618,46 @@ function recordTitanusImpactPoint(
   zoneId: number = 1
 ): void {
   if (!attackerOwnerId || attackerOwnerId === TITANUS_FACTION_OWNER_ID) return;
+  let resolvedOwnerId = attackerOwnerId;
+  if (!world.players[resolvedOwnerId]) {
+    const matchingBase = world.bases.find((b) => b.id === resolvedOwnerId && Boolean(b.ownerId));
+    if (matchingBase?.ownerId && world.players[matchingBase.ownerId]) {
+      resolvedOwnerId = matchingBase.ownerId;
+    }
+  }
+  if (
+    !resolvedOwnerId ||
+    resolvedOwnerId === TITANUS_FACTION_OWNER_ID ||
+    resolvedOwnerId === PIRATE_FACTION_OWNER_ID ||
+    resolvedOwnerId.startsWith('faction-') ||
+    !world.players[resolvedOwnerId]
+  ) {
+    return;
+  }
   const ts = getZoneTitanusState(zoneId);
   if (!ts.impactPointsByPlayer) {
     ts.impactPointsByPlayer = {};
   }
-  const player = world.players[attackerOwnerId];
-  const playerName = player?.username || fallbackName || attackerOwnerId;
+  const player = world.players[resolvedOwnerId];
+  const playerName = player?.username || fallbackName || resolvedOwnerId;
   ts.impactPointsByPlayer = recordTitanusImpactPointsForAttacker(
     ts.impactPointsByPlayer,
-    attackerOwnerId,
+    resolvedOwnerId,
     playerName,
     1
   );
+  // Respaldo redundante directo sobre la nave Titanus activa en esta zona para evitar pérdida de puntos
+  const activeZoneTitanus = world.ships.find(
+    (s) => s.isTitanus && getShipZoneId(s) === zoneId
+  );
+  if (activeZoneTitanus) {
+    activeZoneTitanus.titanusImpactPointsByPlayer = recordTitanusImpactPointsForAttacker(
+      activeZoneTitanus.titanusImpactPointsByPlayer || {},
+      resolvedOwnerId,
+      playerName,
+      1
+    );
+  }
   worldDirty = true;
 }
 
@@ -2736,46 +2770,132 @@ function distributeTitanusLootToAttackers(params: {
   titanusX: number;
   titanusY: number;
   zoneId?: number;
-}): { remainingCrystals: number; remainingBlocks: number } {
-  const z = normalizeZoneId(params.zoneId, getZoneIdForPoint(params.titanusX, params.titanusY));
-  const ts = getZoneTitanusState(z);
-  const pointsMap: Record<string, number> = {};
-  for (const [pid, rec] of Object.entries(ts.impactPointsByPlayer || {})) {
-    if (rec && rec.points > 0) {
-      pointsMap[pid] = rec.points;
+  titanusShip?: ShipInstance | null;
+  distributionKind?: 'flee' | 'defeat';
+}): { remainingCrystals: number; remainingBlocks: number; distributedToCount: number } {
+  const shipRef = params.titanusShip || null;
+  const cleanTotalCrystals = Math.max(0, Math.floor(Number(params.totalCrystals) || 0));
+  const cleanTotalBlocks = Math.max(0, Math.floor(Number(params.totalBlocks) || 0));
+
+  // Protección estricta de idempotencia para no duplicar ni omitir repartos
+  if (shipRef) {
+    if (params.distributionKind === 'flee' && shipRef.titanusLowHpLootDistributed) {
+      return {
+        remainingCrystals: Math.max(0, Math.floor(Number(shipRef.cargoCrystals) || 0)),
+        remainingBlocks: Math.max(0, Math.floor(Number(shipRef.titanusStoredBlocks) || 0)),
+        distributedToCount: 0,
+      };
+    }
+    if (params.distributionKind === 'defeat' && shipRef.titanusDefeatLootDistributed) {
+      return {
+        remainingCrystals: 0,
+        remainingBlocks: 0,
+        distributedToCount: 0,
+      };
     }
   }
+
+  const z = normalizeZoneId(
+    params.zoneId ?? shipRef?.zoneId,
+    getZoneIdForPoint(params.titanusX, params.titanusY)
+  );
+  const ts = getZoneTitanusState(z);
+
+  // Consolidar puntos desde el estado de zona y desde el respaldo directo de la nave Titanus
+  const rawMergedPoints: Record<string, number> = {};
+  const mergeRecord = (
+    src?: Record<string, { playerId: string; playerName: string; points: number }> | null
+  ) => {
+    if (!src || typeof src !== 'object') return;
+    for (const [rawId, rec] of Object.entries(src)) {
+      if (!rec || typeof rec.points !== 'number' || !Number.isFinite(rec.points) || rec.points <= 0) {
+        continue;
+      }
+      let resolvedId = rawId;
+      if (!world.players[resolvedId]) {
+        const b = world.bases.find((base) => base.id === resolvedId && Boolean(base.ownerId));
+        if (b?.ownerId && world.players[b.ownerId]) {
+          resolvedId = b.ownerId;
+        }
+      }
+      rawMergedPoints[resolvedId] = Math.max(
+        rawMergedPoints[resolvedId] || 0,
+        Math.floor(rec.points)
+      );
+    }
+  };
+  mergeRecord(ts.impactPointsByPlayer);
+  mergeRecord(shipRef?.titanusImpactPointsByPlayer);
+
+  // Respaldo de último golpe si por algún motivo el mapa quedara vacío
+  if (Object.keys(rawMergedPoints).length === 0 && shipRef) {
+    const lastShip = shipRef.lastAttackerShipId
+      ? world.ships.find((s) => s.id === shipRef.lastAttackerShipId)
+      : null;
+    if (lastShip?.ownerId && world.players[lastShip.ownerId]) {
+      rawMergedPoints[lastShip.ownerId] = 1;
+    } else if (shipRef.lastAttackerBaseId) {
+      const lastBase = world.bases.find((b) => b.id === shipRef.lastAttackerBaseId);
+      if (lastBase?.ownerId && world.players[lastBase.ownerId]) {
+        rawMergedPoints[lastBase.ownerId] = 1;
+      }
+    }
+  }
+
+  // Filtrar estrictamente por jugadores existentes antes del cálculo para que el 100% del botín
+  // correspondiente llegue con seguridad a los jugadores elegibles y nunca se pierda en IDs inválidos
+  const eligiblePlayerIds = new Set<string>(Object.keys(world.players));
+  const pointsMap = filterEligibleTitanusAttackerPoints(rawMergedPoints, eligiblePlayerIds);
+
   const loot = calculateTitanusLootDistribution({
-    storedCrystals: params.totalCrystals,
-    storedBlocks: params.totalBlocks,
+    storedCrystals: cleanTotalCrystals,
+    storedBlocks: cleanTotalBlocks,
     attackerPoints: pointsMap,
     payoutRatio: params.payoutRatio,
   });
 
+  if (shipRef) {
+    if (params.distributionKind === 'flee') {
+      shipRef.titanusLowHpLootDistributed = true;
+    } else if (params.distributionKind === 'defeat') {
+      shipRef.titanusDefeatLootDistributed = true;
+    }
+    shipRef.cargoCrystals = loot.remainingTitanusCrystals;
+    shipRef.titanusStoredBlocks = loot.remainingTitanusBlocks;
+  }
+
+  let distributedToCount = 0;
   for (const [pid, share] of Object.entries(loot.payouts)) {
     const p = world.players[pid];
     if (!p) continue;
-    if (share.crystals > 0) {
-      p.crystals = Math.round(p.crystals + share.crystals);
-      if (p.baseId) {
-        const hb = world.bases.find((b) => b.id === p.baseId);
-        if (hb) {
-          hb.storedCrystals = Math.round(hb.storedCrystals + share.crystals);
-        }
+    const crystalsToAdd = Math.max(0, Math.floor(Number(share.crystals) || 0));
+    const blocksToAdd = Math.max(0, Math.floor(Number(share.blocks) || 0));
+
+    if (crystalsToAdd > 0) {
+      p.crystals = Math.max(0, Math.round((Number(p.crystals) || 0) + crystalsToAdd));
+      const hb =
+        (p.baseId ? world.bases.find((b) => b.id === p.baseId) : null) ||
+        world.bases.find((b) => b.ownerId === pid) ||
+        null;
+      if (hb) {
+        hb.storedCrystals = Math.max(0, Math.round((Number(hb.storedCrystals) || 0) + crystalsToAdd));
       }
     }
-    if (share.blocks > 0) {
-      p.blocks = Math.round(p.blocks + share.blocks);
+    if (blocksToAdd > 0) {
+      p.blocks = Math.max(0, Math.round((Number(p.blocks) || 0) + blocksToAdd));
     }
-    if (!pid.startsWith('faction-') && (share.crystals > 0 || share.blocks > 0)) {
+    if (crystalsToAdd > 0 || blocksToAdd > 0) {
+      distributedToCount += 1;
+    }
+    if (!pid.startsWith('faction-') && (crystalsToAdd > 0 || blocksToAdd > 0)) {
       const myPts = pointsMap[pid] || 0;
-      const pctLabel = Math.round((share.shareRatio || 0) * 100);
+      const pctLabel = Math.max(1, Math.round((share.shareRatio || 0) * 100));
       pushGalaxyMessage({
         recipientId: pid,
         senderId: TITANUS_FACTION_OWNER_ID,
         senderName: `Botín · Super Nave ${TITANUS_SHIP_NAME}`,
-        subject: `Botín de ${TITANUS_SHIP_NAME} Recibido: +${share.crystals.toLocaleString()} Cristal y +${share.blocks.toLocaleString()} Block`,
-        body: `${params.reasonTitle} — Has recibido en tu cuenta el botín de la Super Nave ${TITANUS_SHIP_NAME} (Zona ${z}): +${share.crystals.toLocaleString()} Cristales Energéticos y +${share.blocks.toLocaleString()} Block (correspondiente al ${pctLabel}% del reparto por tus ${myPts.toLocaleString()} puntos de impacto).`,
+        subject: `Botín de ${TITANUS_SHIP_NAME} Recibido: +${crystalsToAdd.toLocaleString()} Cristal y +${blocksToAdd.toLocaleString()} Block`,
+        body: `${params.reasonTitle} — Has recibido en tu cuenta el botín de la Super Nave ${TITANUS_SHIP_NAME} (Zona ${z}): +${crystalsToAdd.toLocaleString()} Cristales Energéticos y +${blocksToAdd.toLocaleString()} Block (correspondiente al ${pctLabel}% del reparto por tus ${myPts.toLocaleString()} puntos de impacto).`,
         category: 'titanus_alert',
         urgent: false,
         read: false,
@@ -2788,9 +2908,20 @@ function distributeTitanusLootToAttackers(params: {
     }
   }
 
+  worldDirty = true;
+  if (distributedToCount > 0) {
+    // Guardado seguro inmediato en disco para garantizar que ningún jugador pierda su botín de Titanus
+    try {
+      saveWorldToDisk(world);
+    } catch {
+      // Fallback: worldDirty permanece activo para el próximo flush periódico
+    }
+  }
+
   return {
     remainingCrystals: loot.remainingTitanusCrystals,
     remainingBlocks: loot.remainingTitanusBlocks,
+    distributedToCount,
   };
 }
 
@@ -4185,15 +4316,19 @@ function simulateWorldTick(dtSec: number): void {
     const deadZoneId = getShipZoneId(dead);
     if (dead.isTitanus) {
       const deadTState = getZoneTitanusState(deadZoneId);
-      distributeTitanusLootToAttackers({
-        totalCrystals: dead.cargoCrystals || 0,
-        totalBlocks: dead.titanusStoredBlocks || 0,
-        payoutRatio: TITANUS_DEFEAT_LOOT_PAYOUT_RATIO,
-        reasonTitle: `¡SUPER NAVE ${TITANUS_SHIP_NAME} DERROTADA! (100% Botín Repartido)`,
-        titanusX: dead.x,
-        titanusY: dead.y,
-        zoneId: deadZoneId,
-      });
+      if (!dead.titanusDefeatLootDistributed) {
+        distributeTitanusLootToAttackers({
+          totalCrystals: dead.cargoCrystals || 0,
+          totalBlocks: dead.titanusStoredBlocks || 0,
+          payoutRatio: TITANUS_DEFEAT_LOOT_PAYOUT_RATIO,
+          reasonTitle: `¡SUPER NAVE ${TITANUS_SHIP_NAME} DERROTADA! (100% Botín Repartido)`,
+          titanusX: dead.x,
+          titanusY: dead.y,
+          zoneId: deadZoneId,
+          titanusShip: dead,
+          distributionKind: 'defeat',
+        });
+      }
       deadTState.carriedOverCrystals = 0;
       deadTState.carriedOverBlocks = 0;
       deadTState.phase = 'cooldown';
@@ -5963,30 +6098,31 @@ function simulateWorldTick(dtSec: number): void {
 
       if (
         ship.energy <= ship.maxEnergy * TITANUS_LOW_ENERGY_RATIO &&
-        ship.titanusPhase === 'roaming'
+        !ship.titanusLowHpLootDistributed
       ) {
-        ship.titanusPhase = 'low_hp_charging';
-        ship.titanusLowHpChargeStartedAt = now;
-        ship.titanusSuperRayChargeStartedAt = null;
-        const centerX = shipZoneBounds.centerX;
-        const centerY = shipZoneBounds.centerY;
-        if (Math.hypot(ship.x - centerX, ship.y - centerY) > 400) {
-          ship.angle = Math.atan2(ship.y - centerY, ship.x - centerX);
+        if (ship.titanusPhase === 'roaming') {
+          ship.titanusPhase = 'low_hp_charging';
+          ship.titanusLowHpChargeStartedAt = now;
+          ship.titanusSuperRayChargeStartedAt = null;
+          const centerX = shipZoneBounds.centerX;
+          const centerY = shipZoneBounds.centerY;
+          if (Math.hypot(ship.x - centerX, ship.y - centerY) > 400) {
+            ship.angle = Math.atan2(ship.y - centerY, ship.x - centerX);
+          }
         }
-        if (!ship.titanusLowHpLootDistributed) {
-          ship.titanusLowHpLootDistributed = true;
-          const afterFleeLoot = distributeTitanusLootToAttackers({
-            totalCrystals: ship.cargoCrystals || 0,
-            totalBlocks: ship.titanusStoredBlocks || 0,
-            payoutRatio: TITANUS_FLEE_LOOT_PAYOUT_RATIO,
-            reasonTitle: `¡${TITANUS_SHIP_NAME} HUYE AL 10% DE ENERGÍA! (80% Botín Repartido)`,
-            titanusX: ship.x,
-            titanusY: ship.y,
-            zoneId: shipZoneId,
-          });
-          ship.cargoCrystals = afterFleeLoot.remainingCrystals;
-          ship.titanusStoredBlocks = afterFleeLoot.remainingBlocks;
-        }
+        const afterFleeLoot = distributeTitanusLootToAttackers({
+          totalCrystals: ship.cargoCrystals || 0,
+          totalBlocks: ship.titanusStoredBlocks || 0,
+          payoutRatio: TITANUS_FLEE_LOOT_PAYOUT_RATIO,
+          reasonTitle: `¡${TITANUS_SHIP_NAME} HUYE AL 10% DE ENERGÍA! (80% Botín Repartido)`,
+          titanusX: ship.x,
+          titanusY: ship.y,
+          zoneId: shipZoneId,
+          titanusShip: ship,
+          distributionKind: 'flee',
+        });
+        ship.cargoCrystals = afterFleeLoot.remainingCrystals;
+        ship.titanusStoredBlocks = afterFleeLoot.remainingBlocks;
         worldDirty = true;
       }
 
@@ -6025,6 +6161,22 @@ function simulateWorldTick(dtSec: number): void {
         ship.y += ship.vy * dtSec;
 
         if (isPointOutsideBaseBand(ship.x, ship.y, shipZoneBandBounds)) {
+          // Garantía final de seguridad antes de que Titanus abandone la zona
+          if (!ship.titanusLowHpLootDistributed) {
+            const safetyFleeLoot = distributeTitanusLootToAttackers({
+              totalCrystals: ship.cargoCrystals || 0,
+              totalBlocks: ship.titanusStoredBlocks || 0,
+              payoutRatio: TITANUS_FLEE_LOOT_PAYOUT_RATIO,
+              reasonTitle: `¡${TITANUS_SHIP_NAME} HUYE AL 10% DE ENERGÍA! (80% Botín Repartido)`,
+              titanusX: ship.x,
+              titanusY: ship.y,
+              zoneId: shipZoneId,
+              titanusShip: ship,
+              distributionKind: 'flee',
+            });
+            ship.cargoCrystals = safetyFleeLoot.remainingCrystals;
+            ship.titanusStoredBlocks = safetyFleeLoot.remainingBlocks;
+          }
           pushCombatFX({
             type: 'titanus_vanish_ray',
             fromX: ship.x,
@@ -10250,15 +10402,19 @@ function simulateWorldTick(dtSec: number): void {
       const dZone = getShipZoneId(defeatedTitanusNow);
       const dTState = getZoneTitanusState(dZone);
       if (dTState && dTState.phase === 'active') {
-        distributeTitanusLootToAttackers({
-          totalCrystals: defeatedTitanusNow.cargoCrystals || 0,
-          totalBlocks: defeatedTitanusNow.titanusStoredBlocks || 0,
-          payoutRatio: TITANUS_DEFEAT_LOOT_PAYOUT_RATIO,
-          reasonTitle: `¡SUPER NAVE ${TITANUS_SHIP_NAME} DERROTADA! (100% Botín Repartido)`,
-          titanusX: defeatedTitanusNow.x,
-          titanusY: defeatedTitanusNow.y,
-          zoneId: dZone,
-        });
+        if (!defeatedTitanusNow.titanusDefeatLootDistributed) {
+          distributeTitanusLootToAttackers({
+            totalCrystals: defeatedTitanusNow.cargoCrystals || 0,
+            totalBlocks: defeatedTitanusNow.titanusStoredBlocks || 0,
+            payoutRatio: TITANUS_DEFEAT_LOOT_PAYOUT_RATIO,
+            reasonTitle: `¡SUPER NAVE ${TITANUS_SHIP_NAME} DERROTADA! (100% Botín Repartido)`,
+            titanusX: defeatedTitanusNow.x,
+            titanusY: defeatedTitanusNow.y,
+            zoneId: dZone,
+            titanusShip: defeatedTitanusNow,
+            distributionKind: 'defeat',
+          });
+        }
         dTState.carriedOverCrystals = 0;
         dTState.carriedOverBlocks = 0;
         dTState.phase = 'cooldown';
@@ -11487,10 +11643,17 @@ async function startServer() {
         saveWorldToDisk(world);
       }
     }
-    // Si hay mensajes informativos/privados del Administrador programados cuya fecha y hora ya se cumplió, enviarlos automáticamente
+    // Si hay mensajes informativos/privados del Administrador programados o recurrentes que acaban de cumplir su tiempo, enviarlos automáticamente
     if (
       Array.isArray(world.adminBroadcastMessages) &&
-      world.adminBroadcastMessages.some((m) => m.status === 'pending')
+      world.adminBroadcastMessages.some(
+        (m) =>
+          m.status === 'pending' ||
+          (Boolean(m.isRecurring) &&
+            typeof m.nextRecurrenceAt === 'number' &&
+            Number.isFinite(m.nextRecurrenceAt) &&
+            now >= m.nextRecurrenceAt)
+      )
     ) {
       const dueCheck = processDueAdminBroadcastMessages(world.adminBroadcastMessages, now);
       if (dueCheck.anyNewlySent) {
@@ -13846,7 +14009,7 @@ async function startServer() {
     res.json({ ok: true, players: playersWithBases });
   });
 
-  app.post('/api/admin/config', (req, res) => {
+  app.post('/api/admin/config', async (req, res) => {
     try {
       const authHeader = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
       const tokenHeader = String(req.headers['x-admin-token'] || '').trim();
@@ -13900,19 +14063,58 @@ async function startServer() {
         | {
             body: string;
             title?: string | null;
+            titleEs?: string | null;
+            titleEn?: string | null;
+            bodyEs?: string | null;
+            bodyEn?: string | null;
+            sourceLang?: 'es' | 'en' | 'other' | null;
             scheduledFor?: number | null;
             targetPlayerId?: string | null;
             targetUsername?: string | null;
             targetBaseId?: string | null;
             targetBaseName?: string | null;
+            isRecurring?: boolean;
+            recurrenceIntervalMinutes?: number | null;
+            recurrenceHasEndTime?: boolean;
+            recurrenceEndsAt?: number | null;
           }
         | undefined = undefined;
       if (addAdminBroadcastMessage && typeof addAdminBroadcastMessage === 'object') {
+        const cleanBodyRaw = String(addAdminBroadcastMessage.body ?? '').trim().slice(0, 2500);
         const rawTargetPlayerId =
           typeof addAdminBroadcastMessage.targetPlayerId === 'string' &&
           addAdminBroadcastMessage.targetPlayerId.trim().length > 0
             ? addAdminBroadcastMessage.targetPlayerId.trim()
             : null;
+        const isRecurring = Boolean(addAdminBroadcastMessage.isRecurring);
+        const rawIntervalMin = Number(addAdminBroadcastMessage.recurrenceIntervalMinutes);
+        const recurrenceIntervalMinutes = isRecurring
+          ? Number.isFinite(rawIntervalMin) && rawIntervalMin >= 1
+            ? Math.max(1, Math.min(43200, Math.floor(rawIntervalMin)))
+            : 60
+          : null;
+        const recurrenceHasEndTime = isRecurring
+          ? Boolean(addAdminBroadcastMessage.recurrenceHasEndTime)
+          : false;
+        const rawEndsAt = Number(addAdminBroadcastMessage.recurrenceEndsAt);
+        const recurrenceEndsAt =
+          isRecurring && recurrenceHasEndTime && Number.isFinite(rawEndsAt) && rawEndsAt > 0
+            ? Math.floor(rawEndsAt)
+            : null;
+
+        if (isRecurring && recurrenceHasEndTime && (!recurrenceEndsAt || recurrenceEndsAt <= Date.now())) {
+          res.status(400).json({
+            ok: false,
+            error: 'La fecha y hora de finalización del mensaje recurrente debe ser futura.',
+          });
+          return;
+        }
+
+        // Traducir automáticamente el contenido del mensaje a Español e Inglés para que cada jugador lo vea en su idioma
+        const translatedBody = cleanBodyRaw
+          ? await translateLongTextBothLanguages(cleanBodyRaw, 2500)
+          : { sourceLang: 'es' as const, textEs: '', textEn: '' };
+
         if (rawTargetPlayerId) {
           const targetPlayer = world.players[rawTargetPlayerId] || null;
           const targetBase =
@@ -13929,7 +14131,10 @@ async function startServer() {
             return;
           }
           resolvedAddAdminBroadcastMessage = {
-            body: String(addAdminBroadcastMessage.body ?? ''),
+            body: cleanBodyRaw,
+            bodyEs: translatedBody.textEs || cleanBodyRaw,
+            bodyEn: translatedBody.textEn || cleanBodyRaw,
+            sourceLang: translatedBody.sourceLang,
             title:
               typeof addAdminBroadcastMessage.title === 'string' &&
               addAdminBroadcastMessage.title.trim().length > 0
@@ -13940,12 +14145,23 @@ async function startServer() {
             targetUsername: targetPlayer.username,
             targetBaseId: targetBase.id,
             targetBaseName: targetBase.name,
+            isRecurring,
+            recurrenceIntervalMinutes,
+            recurrenceHasEndTime,
+            recurrenceEndsAt,
           };
         } else {
           resolvedAddAdminBroadcastMessage = {
-            body: String(addAdminBroadcastMessage.body ?? ''),
+            body: cleanBodyRaw,
+            bodyEs: translatedBody.textEs || cleanBodyRaw,
+            bodyEn: translatedBody.textEn || cleanBodyRaw,
+            sourceLang: translatedBody.sourceLang,
             title: addAdminBroadcastMessage.title ?? null,
             scheduledFor: addAdminBroadcastMessage.scheduledFor ?? null,
+            isRecurring,
+            recurrenceIntervalMinutes,
+            recurrenceHasEndTime,
+            recurrenceEndsAt,
           };
         }
       }
@@ -19945,6 +20161,7 @@ async function startServer() {
             relatedBaseName: myBase?.name,
             relatedBaseX: myBase?.x,
             relatedBaseY: myBase?.y,
+            isPlayerDirectMessage: true,
           });
           saveWorldToDisk(world);
           broadcastStateSnapshot(true);

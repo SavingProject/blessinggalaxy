@@ -210,6 +210,8 @@ interface CommandDrawerModalProps {
   isFreeBaseEligible?: boolean;
   isClaimingFreeBase?: boolean;
   onClaimFreeBase?: (baseId?: string) => Promise<void>;
+  initialSelectedMessageId?: string | null;
+  onClearInitialSelectedMessageId?: () => void;
 }
 
 export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
@@ -253,6 +255,8 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
   isFreeBaseEligible = false,
   isClaimingFreeBase = false,
   onClaimFreeBase,
+  initialSelectedMessageId = null,
+  onClearInitialSelectedMessageId,
 }) => {
   const savedPrefs = currentPlayer.menuPreferences;
   const [newBaseName, setNewBaseName] = useState('');
@@ -272,6 +276,12 @@ export const CommandDrawerModal: React.FC<CommandDrawerModalProps> = ({
     savedPrefs?.historyFilter ?? 'all'
   );
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
+  useEffect(() => {
+    if (activeTab === 'messages' && initialSelectedMessageId) {
+      setSelectedMessageId(initialSelectedMessageId);
+      onClearInitialSelectedMessageId?.();
+    }
+  }, [activeTab, initialSelectedMessageId, onClearInitialSelectedMessageId]);
   const [composeRecipientId, setComposeRecipientId] = useState<string>('');
   const [composeSubject, setComposeSubject] = useState<string>('');
   const [composeBody, setComposeBody] = useState<string>('');

@@ -423,12 +423,20 @@ import {
   normalizeSpaceBgWeightReductionPercent,
   computeOptimizedSpaceBackgroundMetrics,
   ADMIN_BROADCAST_DEFAULT_TITLE,
+  ADMIN_BROADCAST_DEFAULT_TITLE_EN,
   ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE,
+  ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE_EN,
   createAdminBroadcastMessageItem,
   normalizeAdminBroadcastMessages,
   processDueAdminBroadcastMessages,
   filterAdminBroadcastMessagesForViewer,
   getPendingUnreadAdminBroadcastsForUser,
+  getAdminBroadcastDismissKey,
+  getLocalizedAdminBroadcastContent,
+  TITANUS_AFTER_THIRD_APPEARANCE_COOLDOWN_MS,
+  DEFAULT_TITANUS_AFTER_THIRD_APPEARANCE_HOURS,
+  getEffectiveTitanusAfterThirdAppearanceCooldownMs,
+  filterEligibleTitanusAttackerPoints,
   WAR_MODE_BATTLE_ATOMIC_PLASMA_MAX_RADIUS,
   WAR_MODE_OUTSIDE_BATTLE_SHIP_PERIMETER_RADIUS,
   WAR_MODE_TITANUS_ACTIVE_MAX_ZOOM,
@@ -440,6 +448,7 @@ import {
   calculateWarModeWithdrawBlockDistribution,
 } from './rules';
 import { DEFAULT_GAME_LANGUAGE, GAME_TRANSLATIONS } from './i18n';
+import { translateLongTextBothLanguages } from './chatTranslatorServer';
 import {
   createOrGetUniquePlayerInGameWallet,
   getDecryptedPlayerWalletAddress,
@@ -1433,16 +1442,19 @@ test('Super Nave Titanus specification: 3x base size, 50000 HP, 95% accuracy, 12
   });
   assert.equal(typeof freeSectorAngle, 'number');
 
-  // Timing & escape constants: 10m first spawn -> 96h (4 days) -> 15m -> 96h alternating cycle
+  // Timing & escape constants: 10m first spawn -> 96h (4 days) -> 15m -> 5h after 3rd appearance (editable in Admin)
   assert.equal(TITANUS_FIRST_SPAWN_DELAY_MS, 10 * 60 * 1000); // 10 minutes first time
   assert.equal(TITANUS_LONG_RESPAWN_COOLDOWN_MS, 96 * 60 * 60 * 1000); // 96 hours (4 days)
   assert.equal(TITANUS_SHORT_RESPAWN_COOLDOWN_MS, 15 * 60 * 1000); // 15 minutes
+  assert.equal(TITANUS_AFTER_THIRD_APPEARANCE_COOLDOWN_MS, 5 * 60 * 60 * 1000); // 5 hours after 3rd appearance
   assert.equal(TITANUS_RESPAWN_COOLDOWN_MS, 96 * 60 * 60 * 1000);
   assert.equal(getTitanusRespawnDelayMs(0), 10 * 60 * 1000); // First time: 10 minutes
   assert.equal(getTitanusRespawnDelayMs(1), 96 * 60 * 60 * 1000); // After 1st vanish/defeat: 96 hours
   assert.equal(getTitanusRespawnDelayMs(2), 15 * 60 * 1000); // After 2nd vanish/defeat: 15 minutes
-  assert.equal(getTitanusRespawnDelayMs(3), 96 * 60 * 60 * 1000); // After 3rd vanish/defeat: 96 hours
-  assert.equal(getTitanusRespawnDelayMs(4), 15 * 60 * 1000);
+  assert.equal(getTitanusRespawnDelayMs(3), 5 * 60 * 60 * 1000); // After 3rd vanish/defeat: 5 hours
+  assert.equal(getTitanusRespawnDelayMs(4), 96 * 60 * 60 * 1000); // Next cycle 1st -> 96h
+  assert.equal(getTitanusRespawnDelayMs(5), 15 * 60 * 1000); // Next cycle 2nd -> 15m
+  assert.equal(getTitanusRespawnDelayMs(6), 5 * 60 * 60 * 1000); // Next cycle 3rd -> 5h
   assert.equal(TITANUS_SPHERE_DURATION_MS, 2 * 60 * 1000); // 2 minutes
   assert.equal(TITANUS_ACTIVE_DURATION_MS, 20 * 60 * 1000); // 20 minutes
   assert.equal(TITANUS_THRUSTER_COUNT, 5);
@@ -10904,6 +10916,207 @@ test('Admin Mensaje private messaging targets a single player with a base and st
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Titanus loot distribution guarantees 100% defeat and 80% flee payouts to eligible players with Hamilton remainder distribution and zero lost shares', () => {
+  const rawPoints: Record<string, number> = {
+    'player-a': 10,
+    'player-b': 10,
+    'player-c': 10,
+    'faction-pirate': 500,
+    'ghost-deleted': 250,
+  };
+  const eligible = filterEligibleTitanusAttackerPoints(
+    rawPoints,
+    new Set(['player-a', 'player-b', 'player-c'])
+  );
+  assert.deepEqual(Object.keys(eligible).sort(), ['player-a', 'player-b', 'player-c']);
+
+  // 100 crystals & 10 blocks split evenly across 3 equal players -> zero units lost
+  const defeatDist = calculateTitanusLootDistribution({
+    attackerPoints: eligible,
+    storedCrystals: 100,
+    storedBlocks: 10,
+    payoutRatio: 1.0,
+  });
+  const defeatEntries = Object.values(defeatDist.payouts);
+  assert.equal(defeatEntries.length, 3);
+  assert.equal(defeatDist.totalDistributedCrystals, 100);
+  assert.equal(defeatDist.totalDistributedBlocks, 10);
+  assert.equal(
+    defeatEntries.reduce((s, x) => s + x.crystals, 0),
+    100
+  );
+  assert.equal(
+    defeatEntries.reduce((s, x) => s + x.blocks, 0),
+    10
+  );
+
+  // 80% flee loot when Titanus leaves at <= 10% energy -> 80% of 10000 crystals & 500 blocks = 8000 / 400
+  const fleeDist = calculateTitanusLootDistribution({
+    attackerPoints: {
+      'player-a': 75,
+      'player-b': 25,
+    },
+    storedCrystals: 10_000,
+    storedBlocks: 500,
+    payoutRatio: 0.8,
+  });
+  assert.equal(fleeDist.totalDistributedCrystals, 8000);
+  assert.equal(fleeDist.totalDistributedBlocks, 400);
+  assert.equal(fleeDist.payouts['player-a']?.crystals, 6000);
+  assert.equal(fleeDist.payouts['player-a']?.blocks, 300);
+  assert.equal(fleeDist.payouts['player-b']?.crystals, 2000);
+  assert.equal(fleeDist.payouts['player-b']?.blocks, 100);
+});
+
+test('Titanus returns after 5 hours by default after 3rd appearance and Admin can customize and persist this cooldown', () => {
+  const defaultSched = createDefaultAdminSpecialShipsScheduleConfig();
+  assert.equal(
+    defaultSched.titanus.afterThirdAppearanceCooldownHours,
+    DEFAULT_TITANUS_AFTER_THIRD_APPEARANCE_HOURS
+  );
+  assert.equal(DEFAULT_TITANUS_AFTER_THIRD_APPEARANCE_HOURS, 5);
+  assert.equal(getEffectiveTitanusAfterThirdAppearanceCooldownMs(), 5 * 60 * 60 * 1000);
+
+  try {
+    setGlobalAdminSpecialShipsSchedule({
+      ...defaultSched,
+      titanus: {
+        ...defaultSched.titanus,
+        afterThirdAppearanceCooldownHours: 8.5,
+      },
+    });
+    assert.equal(getEffectiveTitanusAfterThirdAppearanceCooldownMs(), 8.5 * 60 * 60 * 1000);
+    assert.equal(getTitanusRespawnDelayMs(3), 8.5 * 60 * 60 * 1000);
+    assert.equal(getTitanusRespawnDelayMs(6), 8.5 * 60 * 60 * 1000);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bless-titanus-3rd-cooldown-'));
+    try {
+      const login = setupOrAuthenticateSingleAdmin({
+        dataDir: tmpDir,
+        username: 'admin',
+        password: 'TitanusCooldown2026!',
+      });
+      const updated = updateAdminBlockchainDashboardConfig({
+        dataDir: tmpDir,
+        sessionToken: login.sessionToken!,
+        specialShipsSchedule: {
+          ...defaultSched,
+          titanus: {
+            ...defaultSched.titanus,
+            afterThirdAppearanceCooldownHours: 7,
+          },
+        },
+      });
+      assert.equal(updated.ok, true);
+      assert.equal(updated.config.specialShipsSchedule?.titanus.afterThirdAppearanceCooldownHours, 7);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  } finally {
+    setGlobalAdminSpecialShipsSchedule(defaultSched);
+  }
+});
+
+test('Admin recurring messages support indefinite and fixed end times, re-appear on each cycle, and auto-translate ES/EN for players and Admin dashboard', async () => {
+  const t0 = 1_800_000_000_000;
+
+  // 1. Indefinite recurring message (every 30 minutes, no end time)
+  const indefiniteMsg = createAdminBroadcastMessageItem({
+    id: 'rec-indef-1',
+    body: 'Mantenimiento programado de servidores hoy.',
+    bodyEs: 'Mantenimiento programado de servidores hoy.',
+    bodyEn: 'Scheduled server maintenance today.',
+    sourceLang: 'es',
+    isRecurring: true,
+    recurrenceIntervalMinutes: 30,
+    recurrenceHasEndTime: false,
+    nowMs: t0,
+  });
+  assert.equal(indefiniteMsg.status, 'sent');
+  assert.equal(indefiniteMsg.recurrenceCount, 1);
+  assert.equal(indefiniteMsg.nextRecurrenceAt, t0 + 30 * 60 * 1000);
+  assert.equal(getAdminBroadcastDismissKey(indefiniteMsg), 'rec-indef-1#r1');
+
+  const esView = getLocalizedAdminBroadcastContent(indefiniteMsg, 'es');
+  const enView = getLocalizedAdminBroadcastContent(indefiniteMsg, 'en');
+  assert.equal(esView.title, ADMIN_BROADCAST_DEFAULT_TITLE);
+  assert.equal(enView.title, ADMIN_BROADCAST_DEFAULT_TITLE_EN);
+  assert.equal(esView.body, 'Mantenimiento programado de servidores hoy.');
+  assert.equal(enView.body, 'Scheduled server maintenance today.');
+
+  const dismissedKeys = [getAdminBroadcastDismissKey(indefiniteMsg)];
+  assert.equal(
+    getPendingUnreadAdminBroadcastsForUser([indefiniteMsg], dismissedKeys, t0 + 5_000, 'player-1').length,
+    0
+  );
+
+  const after30m = processDueAdminBroadcastMessages([indefiniteMsg], t0 + 30 * 60 * 1000);
+  assert.equal(after30m.anyNewlySent, true);
+  assert.equal(after30m.messages[0].recurrenceCount, 2);
+  assert.equal(after30m.messages[0].nextRecurrenceAt, t0 + 60 * 60 * 1000);
+  assert.equal(getAdminBroadcastDismissKey(after30m.messages[0]), 'rec-indef-1#r2');
+  const unreadCycle2 = getPendingUnreadAdminBroadcastsForUser(
+    after30m.messages,
+    dismissedKeys,
+    t0 + 30 * 60 * 1000 + 1000,
+    'player-1'
+  );
+  assert.equal(unreadCycle2.length, 1);
+
+  // 2. Fixed end-time recurring message (every 10 minutes, ends after 25 minutes)
+  const boundedMsg = createAdminBroadcastMessageItem({
+    id: 'rec-bounded-1',
+    body: 'Event active now!',
+    bodyEs: '¡Evento activo ahora!',
+    bodyEn: 'Event active now!',
+    sourceLang: 'en',
+    targetPlayerId: 'player-vip',
+    targetUsername: 'CommanderVIP',
+    isRecurring: true,
+    recurrenceIntervalMinutes: 10,
+    recurrenceHasEndTime: true,
+    recurrenceEndsAt: t0 + 25 * 60 * 1000,
+    nowMs: t0,
+  });
+  assert.equal(getLocalizedAdminBroadcastContent(boundedMsg, 'en').title, ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE_EN);
+  assert.equal(boundedMsg.recurrenceCount, 1);
+  assert.equal(boundedMsg.nextRecurrenceAt, t0 + 10 * 60 * 1000);
+
+  const boundedStep2 = processDueAdminBroadcastMessages([boundedMsg], t0 + 10 * 60 * 1000);
+  assert.equal(boundedStep2.messages[0].recurrenceCount, 2);
+  assert.equal(boundedStep2.messages[0].nextRecurrenceAt, t0 + 20 * 60 * 1000);
+
+  const boundedStep3 = processDueAdminBroadcastMessages(boundedStep2.messages, t0 + 20 * 60 * 1000);
+  assert.equal(boundedStep3.messages[0].recurrenceCount, 3);
+  assert.equal(boundedStep3.messages[0].nextRecurrenceAt, null);
+
+  // 3. Long-text offline translator fallback produces both ES & EN without external network
+  const translatedPair = await translateLongTextBothLanguages(
+    'Hola comandante, protege tu base ahora.',
+    2500,
+    { disableExternal: true }
+  );
+  assert.equal(translatedPair.sourceLang, 'es');
+  assert.ok(translatedPair.textEs.includes('Hola comandante'));
+  assert.ok(translatedPair.textEn.toLowerCase().includes('hello'));
+
+  // 4. Admin Dashboard English UI translations cover key Admin labels
+  assert.equal(translateUiTextToEnglish('Dashboard de Administrador'), 'Admin Dashboard');
+  assert.equal(
+    translateUiTextToEnglish('Panel de Control del Administrador Único'),
+    'Single Administrator Control Panel'
+  );
+  assert.equal(
+    translateUiTextToEnglish('Regreso tras 3ra aparición (Horas)'),
+    'Return After 3rd Appearance (Hours)'
+  );
+  assert.equal(
+    translateUiTextToEnglish('Sin tiempo de terminado (Indefinido)'),
+    'No End Time (Indefinite)'
+  );
+});
+
 
 
 

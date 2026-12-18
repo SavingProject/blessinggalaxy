@@ -302,6 +302,8 @@ export interface ShipInstance {
   titanusLastMiniLaserAt?: number;
   titanusLastSuperRayAt?: number;
   titanusLowHpLootDistributed?: boolean;
+  titanusDefeatLootDistributed?: boolean;
+  titanusImpactPointsByPlayer?: Record<string, { playerId: string; playerName: string; points: number }>;
   titanusDirectionChangedAt?: number | null;
   titanusLastCourseDecisionAt?: number;
   // Ángulos de apunte independientes para las armas de Titanus además del Cañón Grande (4 cañones verdes, 6 lanzadores solares, 10 láseres cortos)
@@ -703,6 +705,7 @@ export interface GalaxyMessage {
   relatedBaseName: string | null;
   relatedBaseX: number | null;
   relatedBaseY: number | null;
+  isPlayerDirectMessage?: boolean;
 }
 
 export interface GalaxyWorldState {
@@ -1126,6 +1129,8 @@ export function createTitanusShipInstance(params: {
     titanusLastMiniLaserAt: 0,
     titanusLastSuperRayAt: now,
     titanusLowHpLootDistributed: false,
+    titanusDefeatLootDistributed: false,
+    titanusImpactPointsByPlayer: {},
     titanusDirectionChangedAt: null,
     titanusLastCourseDecisionAt: now,
     titanusGreenCannonAngles: Array.from(

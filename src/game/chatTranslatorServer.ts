@@ -324,3 +324,95 @@ export async function translateChatMessageBothLanguages(
     translationVersion: CHAT_TRANSLATION_VERSION,
   };
 }
+
+/**
+ * Translates longer multi-line / multi-paragraph text (such as Admin Informative/Private Messages
+ * up to 2,500 chars) naturally into both Spanish ('es') and English ('en'), preserving line breaks.
+ */
+export async function translateLongTextBothLanguages(
+  rawText: string,
+  maxLen: number = 2500,
+  options?: { disableExternal?: boolean }
+): Promise<BidirectionalChatTranslationResult> {
+  const clean = String(rawText || '').trim().slice(0, Math.max(1, maxLen));
+  if (!clean) {
+    return {
+      sourceLang: 'es',
+      textEs: '',
+      textEn: '',
+      translationVersion: CHAT_TRANSLATION_VERSION,
+    };
+  }
+
+  // Split by newlines so paragraphs stay intact and every chunk stays within translation length limits
+  const lines = clean.split(/\r?\n/);
+  const chunkTexts: Array<{ text: string; isLineBreak: boolean }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) {
+      chunkTexts.push({ text: '', isLineBreak: true });
+      continue;
+    }
+    // Split very long single lines on sentence boundaries or length <= 450
+    let remaining = line.trim();
+    while (remaining.length > 450) {
+      let splitAt = remaining.lastIndexOf('. ', 450);
+      if (splitAt < 120) splitAt = remaining.lastIndexOf(' ', 450);
+      if (splitAt < 80) splitAt = 450;
+      else splitAt += 1;
+      chunkTexts.push({ text: remaining.slice(0, splitAt).trim(), isLineBreak: false });
+      remaining = remaining.slice(splitAt).trim();
+    }
+    if (remaining) {
+      chunkTexts.push({ text: remaining, isLineBreak: false });
+    }
+    if (i < lines.length - 1) {
+      chunkTexts.push({ text: '\n', isLineBreak: true });
+    }
+  }
+
+  const translatedChunks = await Promise.all(
+    chunkTexts.map(async (chunk) => {
+      if (chunk.isLineBreak) {
+        return { es: chunk.text || '\n', en: chunk.text || '\n', sourceLang: null as ChatDetectedLang | null };
+      }
+      const res = await translateChatMessageBothLanguages(chunk.text, options);
+      return { es: res.textEs || chunk.text, en: res.textEn || chunk.text, sourceLang: res.sourceLang };
+    })
+  );
+
+  let esCount = 0;
+  let enCount = 0;
+  const esParts: string[] = [];
+  const enParts: string[] = [];
+  for (let i = 0; i < translatedChunks.length; i++) {
+    const cur = translatedChunks[i];
+    const isBreak = chunkTexts[i].isLineBreak;
+    if (cur.sourceLang === 'es') esCount += 1;
+    else if (cur.sourceLang === 'en') enCount += 1;
+    if (isBreak) {
+      esParts.push(cur.es);
+      enParts.push(cur.en);
+    } else {
+      const prev = esParts[esParts.length - 1];
+      const sep = prev && !prev.endsWith('\n') ? ' ' : '';
+      esParts.push(sep + cur.es);
+      enParts.push(sep + cur.en);
+    }
+  }
+
+  const sourceLang: ChatDetectedLang =
+    esCount > enCount
+      ? 'es'
+      : enCount > esCount
+      ? 'en'
+      : detectChatMessageLanguage(clean);
+
+  return {
+    sourceLang,
+    textEs: esParts.join('').trim().slice(0, maxLen) || clean,
+    textEn: enParts.join('').trim().slice(0, maxLen) || clean,
+    translationVersion: CHAT_TRANSLATION_VERSION,
+  };
+}
+

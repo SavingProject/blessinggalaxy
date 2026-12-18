@@ -34,11 +34,15 @@ import {
   FolderUp,
   FileUp,
   Users,
+  Globe,
+  Repeat,
 } from 'lucide-react';
 import {
   ADMIN_BROADCAST_DEFAULT_TITLE,
   ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE,
   AdminBroadcastMessageItem,
+  DEFAULT_TITANUS_AFTER_THIRD_APPEARANCE_HOURS,
+  getLocalizedAdminBroadcastContent,
   normalizeAdminBroadcastMessages,
   processDueAdminBroadcastMessages,
   ADMIN_DASHBOARD_DEFAULT_FONT_SIZE,
@@ -140,6 +144,7 @@ import {
   normalizeAdminUnitStatsConfig,
   setGlobalAdminUnitStatsConfig,
 } from '../game/rules';
+import { type GameLanguage } from '../game/i18n';
 import { DynamicAssetIcon } from './DynamicAssetIcon';
 
 const ADMIN_SESSION_STORAGE_KEY = 'bless_galaxy_single_admin_token_v1';
@@ -175,10 +180,14 @@ interface AdminGameWalletNetworkBalance {
 
 export interface AdminDashboardPageProps {
   onEnterZoneObserver?: (zoneId: number) => void;
+  adminLang?: GameLanguage;
+  onChangeAdminLang?: (lang: GameLanguage) => void;
 }
 
 export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   onEnterZoneObserver,
+  adminLang = 'es',
+  onChangeAdminLang,
 }) => {
   const [loading, setLoading] = useState(true);
   const [hasPasswordSet, setHasPasswordSet] = useState(false);
@@ -378,6 +387,31 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     const min = String(d.getMinutes()).padStart(2, '0');
     return `${hh}:${min}`;
   });
+  const [broadcastIsRecurring, setBroadcastIsRecurring] = useState<boolean>(false);
+  const [broadcastRecurrenceIntervalValue, setBroadcastRecurrenceIntervalValue] =
+    useState<number>(60);
+  const [broadcastRecurrenceIntervalUnit, setBroadcastRecurrenceIntervalUnit] = useState<
+    'minutes' | 'hours' | 'days'
+  >('minutes');
+  const [broadcastRecurrenceHasEndTime, setBroadcastRecurrenceHasEndTime] =
+    useState<boolean>(false);
+  const [broadcastRecurrenceEndDateInput, setBroadcastRecurrenceEndDateInput] = useState<string>(
+    () => {
+      const d = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd}`;
+    }
+  );
+  const [broadcastRecurrenceEndTimeInput, setBroadcastRecurrenceEndTimeInput] = useState<string>(
+    () => {
+      const d = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+      const hh = String(d.getHours()).padStart(2, '0');
+      const min = String(d.getMinutes()).padStart(2, '0');
+      return `${hh}:${min}`;
+    }
+  );
   const [activeAdminTab, setActiveAdminTab] = useState<'general' | 'monitoreo'>('general');
   const [perfMetrics, setPerfMetrics] = useState<AdminPerformanceDiagnosticMetrics>(() =>
     createDefaultPerformanceDiagnosticMetrics()
@@ -1779,6 +1813,43 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       scheduledForMs = ts;
     }
 
+    let recurrenceIntervalMinutes = 60;
+    let recurrenceEndsAt: number | null = null;
+    if (broadcastIsRecurring) {
+      const rawVal = Number(broadcastRecurrenceIntervalValue);
+      if (!Number.isFinite(rawVal) || rawVal <= 0) {
+        setErrorMsg('Indica un intervalo válido mayor que 0 para el mensaje recurrente.');
+        return;
+      }
+      const multiplier =
+        broadcastRecurrenceIntervalUnit === 'days'
+          ? 1440
+          : broadcastRecurrenceIntervalUnit === 'hours'
+          ? 60
+          : 1;
+      recurrenceIntervalMinutes = Math.max(1, Math.min(43200, Math.round(rawVal * multiplier)));
+
+      if (broadcastRecurrenceHasEndTime) {
+        if (!broadcastRecurrenceEndDateInput || !broadcastRecurrenceEndTimeInput) {
+          setErrorMsg('Selecciona la fecha y hora de finalización para el mensaje recurrente.');
+          return;
+        }
+        const endDate = new Date(
+          `${broadcastRecurrenceEndDateInput}T${broadcastRecurrenceEndTimeInput}`
+        );
+        const endTs = endDate.getTime();
+        const startBaseline =
+          scheduledForMs && scheduledForMs > Date.now() ? scheduledForMs : Date.now();
+        if (!Number.isFinite(endTs) || endTs <= startBaseline) {
+          setErrorMsg(
+            'La fecha y hora de finalización debe ser posterior al inicio del envío recurrente.'
+          );
+          return;
+        }
+        recurrenceEndsAt = endTs;
+      }
+    }
+
     setSavingBusy(true);
     try {
       const res = await fetch('/api/admin/config', {
@@ -1792,6 +1863,11 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             title: isPrivate ? ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE : ADMIN_BROADCAST_DEFAULT_TITLE,
             body: cleanBody,
             scheduledFor: scheduledForMs,
+            isRecurring: broadcastIsRecurring,
+            recurrenceIntervalMinutes: broadcastIsRecurring ? recurrenceIntervalMinutes : undefined,
+            recurrenceHasEndTime: broadcastIsRecurring ? broadcastRecurrenceHasEndTime : false,
+            recurrenceEndsAt:
+              broadcastIsRecurring && broadcastRecurrenceHasEndTime ? recurrenceEndsAt : null,
             ...(selectedTarget
               ? {
                   targetPlayerId: selectedTarget.playerId,
@@ -1812,21 +1888,29 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
       }
       setBroadcastBodyInput('');
       syncLocalEditorsFromConfig(data.config, adminUsername);
+      const dateLocale = adminLang === 'en' ? 'en-US' : 'es-ES';
+      const recurrenceDesc = broadcastIsRecurring
+        ? broadcastRecurrenceHasEndTime && recurrenceEndsAt
+          ? ` (Recurrente cada ${recurrenceIntervalMinutes} min hasta ${new Date(
+              recurrenceEndsAt
+            ).toLocaleString(dateLocale)})`
+          : ` (Recurrente cada ${recurrenceIntervalMinutes} min · Sin tiempo de terminado)`
+        : '';
       if (scheduledForMs && scheduledForMs > Date.now()) {
         setFeedbackMsg(
           selectedTarget
             ? `Mensaje Privado programado exclusivamente para ${selectedTarget.username} (${selectedTarget.baseName}) el ${new Date(
                 scheduledForMs
-              ).toLocaleString('es-ES')}.`
+              ).toLocaleString(dateLocale)}${recurrenceDesc}.`
             : `Mensaje Informativo del Administrador programado para enviarse automáticamente a todos los usuarios el ${new Date(
                 scheduledForMs
-              ).toLocaleString('es-ES')}.`
+              ).toLocaleString(dateLocale)}${recurrenceDesc}.`
         );
       } else {
         setFeedbackMsg(
           selectedTarget
-            ? `Mensaje Privado enviado en tiempo real exclusivamente a ${selectedTarget.username} (${selectedTarget.baseName}).`
-            : 'Mensaje Informativo del Administrador enviado en tiempo real a todos los usuarios.'
+            ? `Mensaje Privado enviado en tiempo real exclusivamente a ${selectedTarget.username} (${selectedTarget.baseName})${recurrenceDesc}.`
+            : `Mensaje Informativo del Administrador enviado en tiempo real a todos los usuarios${recurrenceDesc}.`
         );
       }
     } catch (err) {
@@ -3047,7 +3131,39 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              {onChangeAdminLang && (
+                <div
+                  data-testid="admin-login-language-toggle"
+                  data-no-translate="true"
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-cyan-500/40 bg-slate-800/90 p-0.5 text-[11px]"
+                >
+                  <button
+                    type="button"
+                    data-testid="admin-login-lang-es-btn"
+                    onClick={() => onChangeAdminLang('es')}
+                    className={`rounded-md px-2 py-0.5 font-extrabold transition cursor-pointer ${
+                      adminLang === 'es'
+                        ? 'bg-cyan-500 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    ES
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="admin-login-lang-en-btn"
+                    onClick={() => onChangeAdminLang('en')}
+                    className={`rounded-md px-2 py-0.5 font-extrabold transition cursor-pointer ${
+                      adminLang === 'en'
+                        ? 'bg-cyan-500 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    EN
+                  </button>
+                </div>
+              )}
               <div
                 data-testid="admin-login-font-size-controls"
                 className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-1.5 py-1 text-xs text-slate-200"
@@ -3210,6 +3326,45 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Selector de Idioma del Dashboard de Admin (Español Completo / Inglés Completo) */}
+            {onChangeAdminLang && (
+              <div
+                data-testid="admin-language-toggle"
+                className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/45 bg-slate-950/90 px-2 py-1 text-xs text-slate-200"
+              >
+                <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <span className="text-[0.72rem] font-semibold text-slate-300 hidden sm:inline">
+                  Idioma:
+                </span>
+                <div className="inline-flex items-center gap-0.5" data-no-translate="true">
+                  <button
+                    type="button"
+                    data-testid="admin-lang-es-btn"
+                    onClick={() => onChangeAdminLang('es')}
+                    className={`rounded-md px-2 py-0.5 text-[0.72rem] font-extrabold transition cursor-pointer ${
+                      adminLang === 'es'
+                        ? 'bg-cyan-500 text-slate-950 shadow'
+                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    Español
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="admin-lang-en-btn"
+                    onClick={() => onChangeAdminLang('en')}
+                    className={`rounded-md px-2 py-0.5 text-[0.72rem] font-extrabold transition cursor-pointer ${
+                      adminLang === 'en'
+                        ? 'bg-cyan-500 text-slate-950 shadow'
+                        : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    English
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Control de Tamaño de Letra del Dashboard de Admin (mín 11 · máx 17) */}
             <div
               data-testid="admin-font-size-control"
@@ -6264,7 +6419,8 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   >
                     {adminBroadcastMessages.filter((m) => m.status === 'sent').length} ENVIADOS ·{' '}
                     {adminBroadcastMessages.filter((m) => m.status === 'pending').length}{' '}
-                    PROGRAMADOS
+                    PROGRAMADOS ·{' '}
+                    {adminBroadcastMessages.filter((m) => m.isRecurring).length} RECURRENTES
                   </span>
                 </div>
                 <p className="text-xs text-slate-400 mt-0.5">
@@ -6272,8 +6428,11 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   <strong className="text-sky-300">todos los usuarios</strong> o un{' '}
                   <strong className="text-fuchsia-300">mensaje privado a un jugador con base</strong>{' '}
                   (solo le llegará a ese jugador). Puedes enviarlo en{' '}
-                  <strong className="text-emerald-300">tiempo real</strong> o escoger una{' '}
-                  <strong className="text-sky-300">fecha y hora definida</strong>.
+                  <strong className="text-emerald-300">tiempo real</strong>, escoger una{' '}
+                  <strong className="text-sky-300">fecha y hora definida</strong> o configurarlo como{' '}
+                  <strong className="text-amber-300">mensaje recurrente</strong> (por tiempo
+                  determinado o sin tiempo de terminado). Los mensajes escritos en español o inglés
+                  se traducen automáticamente al idioma de cada jugador.
                 </p>
               </div>
             </div>
@@ -6513,6 +6672,154 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {/* Recurrencia del Mensaje: Único vs Recurrente (Indefinido o por tiempo determinado) */}
+                <div
+                  data-testid="admin-broadcast-recurrence-box"
+                  className={`rounded-xl border p-3 space-y-2.5 transition ${
+                    broadcastIsRecurring
+                      ? 'border-amber-400/60 bg-amber-950/25'
+                      : 'border-slate-800 bg-slate-900/50'
+                  }`}
+                >
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      data-testid="admin-broadcast-once-btn"
+                      onClick={() => setBroadcastIsRecurring(false)}
+                      className={`flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-[11px] font-extrabold transition cursor-pointer ${
+                        !broadcastIsRecurring
+                          ? 'border-sky-400 bg-sky-500/20 text-sky-200'
+                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <Send className="w-3 h-3" />
+                      Mensaje Único
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="admin-broadcast-recurring-btn"
+                      onClick={() => setBroadcastIsRecurring(true)}
+                      className={`flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-[11px] font-extrabold transition cursor-pointer ${
+                        broadcastIsRecurring
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200 shadow'
+                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <Repeat className="w-3 h-3" />
+                      Mensaje Recurrente
+                    </button>
+                  </div>
+
+                  {broadcastIsRecurring && (
+                    <div className="space-y-2.5 pt-1">
+                      <div>
+                        <label className="block text-[10px] font-bold text-amber-200 mb-1">
+                          Repetir cada:
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            type="number"
+                            min={1}
+                            max={43200}
+                            step={1}
+                            data-testid="admin-broadcast-recurrence-interval-input"
+                            value={broadcastRecurrenceIntervalValue}
+                            onChange={(e) =>
+                              setBroadcastRecurrenceIntervalValue(
+                                Math.max(1, Math.round(Number(e.target.value) || 1))
+                              )
+                            }
+                            className="w-full rounded-lg border border-amber-500/40 bg-slate-900 px-2.5 py-1.5 text-xs font-mono font-bold text-white focus:border-amber-400 focus:outline-none"
+                          />
+                          <select
+                            data-testid="admin-broadcast-recurrence-unit-select"
+                            value={broadcastRecurrenceIntervalUnit}
+                            onChange={(e) =>
+                              setBroadcastRecurrenceIntervalUnit(
+                                e.target.value as 'minutes' | 'hours' | 'days'
+                              )
+                            }
+                            className="w-full rounded-lg border border-amber-500/40 bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-white focus:border-amber-400 focus:outline-none"
+                          >
+                            <option value="minutes">Minutos</option>
+                            <option value="hours">Horas</option>
+                            <option value="days">Días</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="text-[10px] font-bold text-amber-200 mb-1">
+                          Duración de la recurrencia:
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            data-testid="admin-broadcast-recurrence-indefinite-btn"
+                            onClick={() => setBroadcastRecurrenceHasEndTime(false)}
+                            className={`rounded-lg border px-2 py-1.5 text-[10px] font-extrabold transition cursor-pointer ${
+                              !broadcastRecurrenceHasEndTime
+                                ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                                : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                            }`}
+                          >
+                            Sin tiempo de terminado (Indefinido)
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="admin-broadcast-recurrence-fixed-btn"
+                            onClick={() => setBroadcastRecurrenceHasEndTime(true)}
+                            className={`rounded-lg border px-2 py-1.5 text-[10px] font-extrabold transition cursor-pointer ${
+                              broadcastRecurrenceHasEndTime
+                                ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                                : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                            }`}
+                          >
+                            Por tiempo determinado
+                          </button>
+                        </div>
+                      </div>
+
+                      {broadcastRecurrenceHasEndTime && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label
+                              htmlFor="admin-broadcast-recurrence-end-date-input"
+                              className="block text-[10px] font-bold text-slate-300 mb-1"
+                            >
+                              Fecha de Finalización
+                            </label>
+                            <input
+                              id="admin-broadcast-recurrence-end-date-input"
+                              data-testid="admin-broadcast-recurrence-end-date-input"
+                              type="date"
+                              value={broadcastRecurrenceEndDateInput}
+                              onChange={(e) => setBroadcastRecurrenceEndDateInput(e.target.value)}
+                              className="w-full rounded-lg border border-amber-500/40 bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-white focus:border-amber-400 focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label
+                              htmlFor="admin-broadcast-recurrence-end-time-input"
+                              className="block text-[10px] font-bold text-slate-300 mb-1"
+                            >
+                              Hora de Finalización
+                            </label>
+                            <input
+                              id="admin-broadcast-recurrence-end-time-input"
+                              data-testid="admin-broadcast-recurrence-end-time-input"
+                              type="time"
+                              value={broadcastRecurrenceEndTimeInput}
+                              onChange={(e) => setBroadcastRecurrenceEndTimeInput(e.target.value)}
+                              className="w-full rounded-lg border border-amber-500/40 bg-slate-900 px-2.5 py-1.5 text-xs font-bold text-white focus:border-amber-400 focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Columna derecha: Redacción del Mensaje */}
@@ -6563,6 +6870,13 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         : 'border-slate-700 focus:border-sky-400'
                     }`}
                   />
+                  <div className="rounded-lg border border-cyan-500/30 bg-cyan-950/20 px-3 py-2 text-[11px] text-cyan-200 flex items-center gap-2">
+                    <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                    <span>
+                      <strong>Traducción automática activa:</strong> Los mensajes escritos en español o
+                      inglés se traducen automáticamente al idioma de cada jugador.
+                    </span>
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -6574,16 +6888,35 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                               (p) => p.playerId === selectedPrivateTargetPlayerId
                             ) || null
                           : null;
+                      const recNote = broadcastIsRecurring
+                        ? broadcastRecurrenceHasEndTime
+                          ? ` · Repetición cada ${broadcastRecurrenceIntervalValue} ${
+                              broadcastRecurrenceIntervalUnit === 'days'
+                                ? 'días'
+                                : broadcastRecurrenceIntervalUnit === 'hours'
+                                ? 'horas'
+                                : 'min'
+                            } hasta ${broadcastRecurrenceEndDateInput || '--'} ${
+                              broadcastRecurrenceEndTimeInput || '--'
+                            }`
+                          : ` · Repetición cada ${broadcastRecurrenceIntervalValue} ${
+                              broadcastRecurrenceIntervalUnit === 'days'
+                                ? 'días'
+                                : broadcastRecurrenceIntervalUnit === 'hours'
+                                ? 'horas'
+                                : 'min'
+                            } (Sin límite)`
+                        : '';
                       if (broadcastAudienceMode === 'private') {
                         return selTarget
                           ? broadcastDeliveryMode === 'realtime'
-                            ? `Solo llegará en privado a ${selTarget.username} (${selTarget.baseName}) en tiempo real.`
-                            : `Solo llegará en privado a ${selTarget.username} (${selTarget.baseName}) el ${broadcastScheduleDateInput || '--'} ${broadcastScheduleTimeInput || '--'}.`
+                            ? `Solo llegará en privado a ${selTarget.username} (${selTarget.baseName}) en tiempo real${recNote}.`
+                            : `Solo llegará en privado a ${selTarget.username} (${selTarget.baseName}) el ${broadcastScheduleDateInput || '--'} ${broadcastScheduleTimeInput || '--'}${recNote}.`
                           : 'Selecciona un jugador con base para habilitar el envío privado.';
                       }
                       return broadcastDeliveryMode === 'realtime'
-                        ? 'Se mostrará inmediatamente en una ventana dentro del juego a todos los usuarios.'
-                        : `Se enviará automáticamente en la fecha y hora configurada (${broadcastScheduleDateInput || '--'} ${broadcastScheduleTimeInput || '--'}).`;
+                        ? `Se mostrará inmediatamente en una ventana dentro del juego a todos los usuarios${recNote}.`
+                        : `Se enviará automáticamente en la fecha y hora configurada (${broadcastScheduleDateInput || '--'} ${broadcastScheduleTimeInput || '--'})${recNote}.`;
                     })()}
                   </span>
 
@@ -6597,14 +6930,22 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                     className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-extrabold transition cursor-pointer shadow-lg disabled:opacity-50 disabled:cursor-not-allowed ${
                       broadcastAudienceMode === 'private'
                         ? 'border-fuchsia-300 bg-fuchsia-500 hover:bg-fuchsia-400 text-slate-950'
+                        : broadcastIsRecurring
+                        ? 'border-amber-300 bg-amber-500 hover:bg-amber-400 text-slate-950'
                         : broadcastDeliveryMode === 'realtime'
                         ? 'border-emerald-300 bg-emerald-500 hover:bg-emerald-400 text-slate-950'
                         : 'border-sky-300 bg-sky-500 hover:bg-sky-400 text-slate-950'
                     }`}
                   >
-                    <Send className="w-3.5 h-3.5" />
+                    {broadcastIsRecurring ? (
+                      <Repeat className="w-3.5 h-3.5" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
                     <span>
-                      {broadcastAudienceMode === 'private'
+                      {broadcastIsRecurring
+                        ? 'Configurar Mensaje Recurrente'
+                        : broadcastAudienceMode === 'private'
                         ? broadcastDeliveryMode === 'realtime'
                           ? 'Enviar Mensaje Privado'
                           : 'Programar Mensaje Privado'
@@ -6644,10 +6985,20 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                 {adminBroadcastMessages.map((msg) => {
                   const isSent = msg.status === 'sent';
                   const isPrivateMsg = Boolean(msg.targetPlayerId);
+                  const isRecurringMsg = Boolean(msg.isRecurring);
+                  const dateLocale = adminLang === 'en' ? 'en-US' : 'es-ES';
                   const timeLabel =
                     msg.scheduledFor !== null
-                      ? new Date(msg.scheduledFor).toLocaleString('es-ES')
-                      : new Date(msg.sentAt || msg.createdAt).toLocaleString('es-ES');
+                      ? new Date(msg.scheduledFor).toLocaleString(dateLocale)
+                      : new Date(msg.sentAt || msg.createdAt).toLocaleString(dateLocale);
+                  const localizedMsg = getLocalizedAdminBroadcastContent(msg, adminLang);
+                  const intervalMins = msg.recurrenceIntervalMinutes || 60;
+                  const intervalLabel =
+                    intervalMins % 1440 === 0
+                      ? `${intervalMins / 1440}d`
+                      : intervalMins % 60 === 0
+                      ? `${intervalMins / 60}h`
+                      : `${intervalMins}m`;
                   return (
                     <div
                       key={msg.id}
@@ -6655,6 +7006,8 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                       className={`rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${
                         isPrivateMsg
                           ? 'border-fuchsia-500/45 bg-fuchsia-950/15'
+                          : isRecurringMsg
+                          ? 'border-amber-500/45 bg-amber-950/15'
                           : isSent
                           ? 'border-emerald-500/35 bg-emerald-950/15'
                           : 'border-sky-500/45 bg-sky-950/20'
@@ -6662,11 +7015,8 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                     >
                       <div className="space-y-1.5 flex-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-xs font-extrabold text-white">
-                            {msg.title ||
-                              (isPrivateMsg
-                                ? ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE
-                                : ADMIN_BROADCAST_DEFAULT_TITLE)}
+                          <span className="text-xs font-extrabold text-white" data-no-translate="true">
+                            {localizedMsg.title}
                           </span>
                           {isPrivateMsg && (
                             <span
@@ -6677,6 +7027,36 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                               {msg.targetBaseName ? ` (${msg.targetBaseName})` : ''}
                             </span>
                           )}
+                          {isRecurringMsg && (
+                            <span
+                              data-testid={`admin-recurring-message-badge-${msg.id}`}
+                              className="px-2 py-0.5 rounded text-[10px] font-extrabold border bg-amber-500/20 border-amber-400/60 text-amber-200"
+                            >
+                              RECURRENTE · {intervalLabel} ·{' '}
+                              {msg.recurrenceHasEndTime && msg.recurrenceEndsAt
+                                ? `HASTA ${new Date(msg.recurrenceEndsAt).toLocaleString(dateLocale)}`
+                                : 'Sin límite'}
+                            </span>
+                          )}
+                          {isRecurringMsg && (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold border bg-slate-800/80 border-slate-600 text-slate-200">
+                              ENVÍOS: #{msg.recurrenceCount || (isSent ? 1 : 0)}
+                              {msg.nextRecurrenceAt
+                                ? ` · PRÓXIMO ENVÍO: ${new Date(msg.nextRecurrenceAt).toLocaleString(
+                                    dateLocale
+                                  )}`
+                                : isSent
+                                ? ' · FINALIZADO'
+                                : ''}
+                            </span>
+                          )}
+                          <span
+                            data-no-translate="true"
+                            className="px-1.5 py-0.5 rounded text-[10px] font-extrabold border bg-cyan-500/15 border-cyan-400/40 text-cyan-200"
+                            title="ES ⇄ EN"
+                          >
+                            ES ⇄ EN
+                          </span>
                           <span
                             className={`px-2 py-0.5 rounded text-[10px] font-extrabold border ${
                               isSent
@@ -6696,8 +7076,11 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                               : `Enviado en tiempo real: ${timeLabel}`}
                           </span>
                         </div>
-                        <p className="text-xs text-slate-200 whitespace-pre-wrap break-words leading-relaxed">
-                          {msg.body}
+                        <p
+                          data-no-translate="true"
+                          className="text-xs text-slate-200 whitespace-pre-wrap break-words leading-relaxed"
+                        >
+                          {localizedMsg.body}
                         </p>
                       </div>
 
@@ -6710,7 +7093,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         title="Eliminar o cancelar este mensaje informativo"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>{isSent ? 'Eliminar' : 'Cancelar Envío'}</span>
+                        <span>{isSent && !msg.nextRecurrenceAt ? 'Eliminar' : 'Cancelar Envío'}</span>
                       </button>
                     </div>
                   );
@@ -6797,7 +7180,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-bold text-slate-300 mb-1">
                     Veces que debe aparecer
@@ -6880,6 +7263,47 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   />
                   <span className="block text-[10px] text-slate-400 mt-1">
                     Duración activa: {(specialShipsSchedule.titanus.activeDurationMinutes / 60).toFixed(1)} h
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-rose-200 mb-1">
+                    Regreso tras 3ra aparición (Horas)
+                  </label>
+                  <input
+                    type="number"
+                    min={0.1}
+                    max={720}
+                    step="any"
+                    data-testid="admin-titanus-after-third-hours-input"
+                    value={
+                      specialShipsSchedule.titanus.afterThirdAppearanceCooldownHours ??
+                      DEFAULT_TITANUS_AFTER_THIRD_APPEARANCE_HOURS
+                    }
+                    onChange={(e) => {
+                      const val = Math.max(0.1, Math.min(720, Number(e.target.value) || 0.1));
+                      setSpecialShipsSchedule((prev) => ({
+                        ...prev,
+                        titanus: {
+                          ...prev.titanus,
+                          afterThirdAppearanceCooldownHours: val,
+                        },
+                      }));
+                    }}
+                    className="w-full rounded-lg border border-rose-500/50 bg-slate-900 px-3 py-1.5 text-xs font-mono font-bold text-white focus:border-rose-400 focus:outline-none"
+                  />
+                  <span className="block text-[10px] text-rose-300/90 mt-1">
+                    Después de la 3ra aparición vuelve en{' '}
+                    {(
+                      specialShipsSchedule.titanus.afterThirdAppearanceCooldownHours ??
+                      DEFAULT_TITANUS_AFTER_THIRD_APPEARANCE_HOURS
+                    ).toFixed(1)}{' '}
+                    h (
+                    {Math.round(
+                      (specialShipsSchedule.titanus.afterThirdAppearanceCooldownHours ??
+                        DEFAULT_TITANUS_AFTER_THIRD_APPEARANCE_HOURS) * 60
+                    )}{' '}
+                    min)
                   </span>
                 </div>
               </div>

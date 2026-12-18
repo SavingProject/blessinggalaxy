@@ -3151,11 +3151,20 @@ export function updateAdminBlockchainDashboardConfig(params: {
   addAdminBroadcastMessage?: {
     body: string;
     title?: string | null;
+    titleEs?: string | null;
+    titleEn?: string | null;
+    bodyEs?: string | null;
+    bodyEn?: string | null;
+    sourceLang?: 'es' | 'en' | 'other' | null;
     scheduledFor?: number | null;
     targetPlayerId?: string | null;
     targetUsername?: string | null;
     targetBaseId?: string | null;
     targetBaseName?: string | null;
+    isRecurring?: boolean;
+    recurrenceIntervalMinutes?: number | null;
+    recurrenceHasEndTime?: boolean;
+    recurrenceEndsAt?: number | null;
   } | null;
   deleteAdminBroadcastMessageId?: string | null;
   adminBroadcastMessages?: AdminBroadcastMessageItem[] | null;
@@ -3882,12 +3891,21 @@ export function updateAdminBlockchainDashboardConfig(params: {
     const newItem = createAdminBroadcastMessageItem({
       body: cleanBody,
       title: cleanTitle,
+      titleEs: params.addAdminBroadcastMessage.titleEs ?? null,
+      titleEn: params.addAdminBroadcastMessage.titleEn ?? null,
+      bodyEs: params.addAdminBroadcastMessage.bodyEs ?? null,
+      bodyEn: params.addAdminBroadcastMessage.bodyEn ?? null,
+      sourceLang: params.addAdminBroadcastMessage.sourceLang ?? null,
       scheduledFor,
       nowMs: Date.now(),
       targetPlayerId: cleanTargetPlayerId,
       targetUsername: params.addAdminBroadcastMessage.targetUsername ?? null,
       targetBaseId: params.addAdminBroadcastMessage.targetBaseId ?? null,
       targetBaseName: params.addAdminBroadcastMessage.targetBaseName ?? null,
+      isRecurring: Boolean(params.addAdminBroadcastMessage.isRecurring),
+      recurrenceIntervalMinutes: params.addAdminBroadcastMessage.recurrenceIntervalMinutes ?? null,
+      recurrenceHasEndTime: Boolean(params.addAdminBroadcastMessage.recurrenceHasEndTime),
+      recurrenceEndsAt: params.addAdminBroadcastMessage.recurrenceEndsAt ?? null,
     });
     if (newItem) {
       addedAdminBroadcastMessage = newItem;

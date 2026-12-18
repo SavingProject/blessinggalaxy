@@ -2544,15 +2544,16 @@ export const TITANUS_MIN_SPAWN_DISTANCE_FROM_BASE = 5000; // Nunca sobre una bas
 export const TITANUS_SPHERE_DURATION_MS = 2 * 60 * 1000; // Esfera de poder lumínico azul y blanco dura 2 minutos antes de que salga la nave
 export const TITANUS_FIRST_SPAWN_DELAY_MS = 10 * 60 * 1000; // La primera vez aparecerá después de 10 minutos
 export const TITANUS_LONG_RESPAWN_COOLDOWN_MS = 96 * 60 * 60 * 1000; // Luego que desaparezca o sea destruido volverá a aparecer dentro de 96 horas (4 días)
-export const TITANUS_SHORT_RESPAWN_COOLDOWN_MS = 15 * 60 * 1000; // Luego entonces cuando desaparezca o sea destruido volverá a aparecer en 15 minutos, y luego otra vez en 96 horas
+export const TITANUS_SHORT_RESPAWN_COOLDOWN_MS = 15 * 60 * 1000; // Luego entonces cuando desaparezca o sea destruido volverá a aparecer en 15 minutos
+export const TITANUS_AFTER_THIRD_APPEARANCE_COOLDOWN_MS = 5 * 60 * 60 * 1000; // Después de la 3ra aparición volverá otra vez luego de 5 horas (editable en Admin)
 export const TITANUS_RESPAWN_COOLDOWN_MS = TITANUS_LONG_RESPAWN_COOLDOWN_MS;
 
 /**
  * Calcula el tiempo total hasta la próxima aparición de la Super Nave Titanus según cuántas apariciones han finalizado:
  * - completedAppearances === 0 (primera vez): 10 minutos
- * - completedAppearances === 1 (tras la 1ra desaparición o destrucción): 96 horas (4 días)
- * - completedAppearances === 2 (tras la 2da desaparición o destrucción): 15 minutos
- * - completedAppearances === 3 (tras la 3ra desaparición o destrucción): 96 horas (4 días), alternando sucesivamente.
+ * - completedAppearances === 1 (tras la 1ra desaparición o destrucción): intervalo configurado (por defecto 96 horas / 4 días)
+ * - completedAppearances === 2 (tras la 2da desaparición o destrucción): 15 minutos (si apariciones por ciclo >= 2)
+ * - completedAppearances === 3, 6, 9... (tras cada 3ra aparición): espera 5 horas por defecto (editable en Admin) antes de volver a aparecer.
  */
 export function getTitanusRespawnDelayMs(completedAppearances: number): number {
   const cleanCount = Math.max(0, Math.floor(completedAppearances || 0));
@@ -2563,11 +2564,14 @@ export function getTitanusRespawnDelayMs(completedAppearances: number): number {
       ? TITANUS_FIRST_SPAWN_DELAY_MS
       : Math.min(TITANUS_FIRST_SPAWN_DELAY_MS, intervalMs);
   }
+  if (cleanCount % 3 === 0) {
+    return getEffectiveTitanusAfterThirdAppearanceCooldownMs();
+  }
   const appearancesPerCycle = Math.max(1, sched.appearancesCount);
   if (appearancesPerCycle <= 1) {
     return intervalMs;
   }
-  return cleanCount % appearancesPerCycle === 1
+  return cleanCount % 3 === 1
     ? intervalMs
     : Math.min(TITANUS_SHORT_RESPAWN_COOLDOWN_MS, intervalMs);
 }
@@ -3005,9 +3009,37 @@ export function applyTitanusAttackToBase(params: {
 }
 
 /**
- * Calcula la distribución porcentual del botín de Titanus (100% al ser derrotado o 80% al emprender
+ * Filtra y consolida los puntos de impacto sobre Titanus exclusivamente para jugadores
+ * elegibles existentes, evitando que una parte del botín se pierda en IDs inexistentes o de facciones.
+ */
+export function filterEligibleTitanusAttackerPoints(
+  attackerPoints: Record<string, number>,
+  eligiblePlayerIds: ReadonlySet<string>
+): Record<string, number> {
+  const filtered: Record<string, number> = {};
+  for (const [playerId, rawPts] of Object.entries(attackerPoints || {})) {
+    if (
+      !playerId ||
+      playerId === TITANUS_FACTION_OWNER_ID ||
+      playerId === PIRATE_FACTION_OWNER_ID ||
+      playerId.startsWith('faction-')
+    ) {
+      continue;
+    }
+    if (!eligiblePlayerIds.has(playerId)) continue;
+    const pts = typeof rawPts === 'number' && Number.isFinite(rawPts) ? Math.floor(rawPts) : 0;
+    if (pts > 0) {
+      filtered[playerId] = (filtered[playerId] || 0) + pts;
+    }
+  }
+  return filtered;
+}
+
+/**
+ * Calcula la distribución porcentual exacta del botín de Titanus (100% al ser derrotado o 80% al emprender
  * la huida por poca energía) entre todos los jugadores que participaron en atacarlo según sus
- * puntos de impacto, así como el 50% de recursos con los que reaparecerá si escapa o se retira.
+ * puntos de impacto, usando el método de restos mayores (Hamilton) para que no se pierda ninguna unidad
+ * y cada jugador reciba con seguridad la parte exacta que le corresponde.
  */
 export function calculateTitanusLootDistribution(params: {
   storedCrystals: number;
@@ -3023,9 +3055,9 @@ export function calculateTitanusLootDistribution(params: {
   nextSpawnCarryoverBlocks: number;
   payouts: Record<string, { crystals: number; blocks: number; points: number; shareRatio: number }>;
 } {
-  const cleanCrystals = Math.max(0, Math.floor(params.storedCrystals));
-  const cleanBlocks = Math.max(0, Math.floor(params.storedBlocks));
-  const clampedRatio = Math.max(0, Math.min(1, params.payoutRatio));
+  const cleanCrystals = Math.max(0, Math.floor(Number(params.storedCrystals) || 0));
+  const cleanBlocks = Math.max(0, Math.floor(Number(params.storedBlocks) || 0));
+  const clampedRatio = Math.max(0, Math.min(1, Number(params.payoutRatio) || 0));
 
   const validEntries = Object.entries(params.attackerPoints || {}).filter(
     ([, pts]) => typeof pts === 'number' && Number.isFinite(pts) && pts > 0
@@ -3047,8 +3079,56 @@ export function calculateTitanusLootDistribution(params: {
   const poolCrystals = Math.floor(cleanCrystals * clampedRatio);
   const poolBlocks = Math.floor(cleanBlocks * clampedRatio);
 
-  // Ordenar de mayor a menor cantidad de puntos de impacto
-  validEntries.sort((a, b) => b[1] - a[1]);
+  // Ordenar de mayor a menor cantidad de puntos de impacto (desempate determinista por ID)
+  validEntries.sort((a, b) => (b[1] !== a[1] ? b[1] - a[1] : a[0].localeCompare(b[0])));
+
+  // Método de restos mayores (Hamilton) para reparto exacto sin pérdida ni sesgo al último jugador
+  const allocRecords = validEntries.map(([playerId, pts]) => {
+    const shareRatio = pts / totalPoints;
+    const exactCrystals = poolCrystals * shareRatio;
+    const exactBlocks = poolBlocks * shareRatio;
+    const baseCrystals = Math.floor(exactCrystals);
+    const baseBlocks = Math.floor(exactBlocks);
+    return {
+      playerId,
+      pts,
+      shareRatio,
+      crystals: baseCrystals,
+      blocks: baseBlocks,
+      crystalRem: exactCrystals - baseCrystals,
+      blockRem: exactBlocks - baseBlocks,
+    };
+  });
+
+  let crystalRemainderUnits =
+    poolCrystals - allocRecords.reduce((acc, r) => acc + r.crystals, 0);
+  if (crystalRemainderUnits > 0) {
+    const byCrystalRem = [...allocRecords].sort((a, b) =>
+      b.crystalRem !== a.crystalRem
+        ? b.crystalRem - a.crystalRem
+        : b.pts !== a.pts
+        ? b.pts - a.pts
+        : a.playerId.localeCompare(b.playerId)
+    );
+    for (let i = 0; i < crystalRemainderUnits && i < byCrystalRem.length; i++) {
+      byCrystalRem[i].crystals += 1;
+    }
+  }
+
+  let blockRemainderUnits =
+    poolBlocks - allocRecords.reduce((acc, r) => acc + r.blocks, 0);
+  if (blockRemainderUnits > 0) {
+    const byBlockRem = [...allocRecords].sort((a, b) =>
+      b.blockRem !== a.blockRem
+        ? b.blockRem - a.blockRem
+        : b.pts !== a.pts
+        ? b.pts - a.pts
+        : a.playerId.localeCompare(b.playerId)
+    );
+    for (let i = 0; i < blockRemainderUnits && i < byBlockRem.length; i++) {
+      byBlockRem[i].blocks += 1;
+    }
+  }
 
   const payouts: Record<
     string,
@@ -3057,23 +3137,14 @@ export function calculateTitanusLootDistribution(params: {
   let allocatedCrystals = 0;
   let allocatedBlocks = 0;
 
-  for (let i = 0; i < validEntries.length; i++) {
-    const [playerId, pts] = validEntries[i];
-    const shareRatio = pts / totalPoints;
-    const isLast = i === validEntries.length - 1;
-    const cShare = isLast
-      ? Math.max(0, poolCrystals - allocatedCrystals)
-      : Math.floor(poolCrystals * shareRatio);
-    const bShare = isLast
-      ? Math.max(0, poolBlocks - allocatedBlocks)
-      : Math.floor(poolBlocks * shareRatio);
-    allocatedCrystals += cShare;
-    allocatedBlocks += bShare;
-    payouts[playerId] = {
-      crystals: cShare,
-      blocks: bShare,
-      points: pts,
-      shareRatio: Number(shareRatio.toFixed(4)),
+  for (const rec of allocRecords) {
+    allocatedCrystals += rec.crystals;
+    allocatedBlocks += rec.blocks;
+    payouts[rec.playerId] = {
+      crystals: rec.crystals,
+      blocks: rec.blocks,
+      points: rec.pts,
+      shareRatio: Number(rec.shareRatio.toFixed(4)),
     };
   }
 
@@ -7566,13 +7637,20 @@ export interface AdminAccessCountdownConfig {
 }
 
 export const ADMIN_BROADCAST_DEFAULT_TITLE = 'Mensaje Informativo del Administrador';
+export const ADMIN_BROADCAST_DEFAULT_TITLE_EN = 'Informative Message from Administrator';
 export const ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE = 'Mensaje Privado del Administrador';
+export const ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE_EN = 'Private Message from Administrator';
 export const MAX_ADMIN_BROADCAST_MESSAGES = 50;
 
 export interface AdminBroadcastMessageItem {
   id: string;
   title: string; // Por defecto: "Mensaje Informativo del Administrador" (o "Mensaje Privado del Administrador" si es privado)
   body: string; // Información escrita por el Admin para todos los usuarios o para un jugador específico
+  titleEs?: string | null; // Título traducido al español
+  titleEn?: string | null; // Título traducido al inglés
+  bodyEs?: string | null; // Cuerpo traducido al español
+  bodyEn?: string | null; // Cuerpo traducido al inglés
+  sourceLang?: 'es' | 'en' | 'other' | null;
   createdAt: number; // Timestamp (ms) de creación
   scheduledFor: number | null; // Timestamp (ms) de fecha y hora programada, o null si fue enviado en tiempo real
   sentAt: number | null; // Timestamp (ms) en que se envió (null mientras espera su fecha/hora programada)
@@ -7581,6 +7659,13 @@ export interface AdminBroadcastMessageItem {
   targetUsername?: string | null;
   targetBaseId?: string | null;
   targetBaseName?: string | null;
+  // Configuración de recurrencia opcional (por tiempo determinado o sin tiempo de terminado / indefinido)
+  isRecurring?: boolean;
+  recurrenceIntervalMinutes?: number | null; // Cada cuántos minutos se repite (mín 1, máx 43200)
+  recurrenceHasEndTime?: boolean; // true = por tiempo determinado; false = sin tiempo de terminado (indefinido)
+  recurrenceEndsAt?: number | null; // Timestamp (ms) de finalización cuando recurrenceHasEndTime === true
+  recurrenceCount?: number; // Número de veces que se ha enviado este mensaje recurrente
+  nextRecurrenceAt?: number | null; // Próximo timestamp (ms) de envío recurrente (null si finalizó o no es recurrente)
 }
 
 export interface AdminSpecialShipEntitySchedule {
@@ -7589,13 +7674,17 @@ export interface AdminSpecialShipEntitySchedule {
   activeDurationMinutes: number; // Qué tiempo de duración tiene durante sus apariciones (en minutos)
 }
 
+export interface AdminTitanusShipScheduleConfig extends AdminSpecialShipEntitySchedule {
+  afterThirdAppearanceCooldownHours?: number; // Después de la 3ra aparición, volverá otra vez luego de estas horas (por defecto: 5 horas)
+}
+
 export interface AdminBless2ShipScheduleConfig extends AdminSpecialShipEntitySchedule {
   rankingRewardsByPlace?: number[]; // Cantidades en Block que Bless 2 reparte por posición 1º a 7º en las 4 secciones de Ranking (por defecto: [15, 12, 10, 7, 5, 3, 1])
   clanRankingRewardsByPlace?: number[]; // Cantidades en Block que Bless 2 reparte a los Clanes en 1º, 2º y 3er lugar (por defecto: [150, 100, 50])
 }
 
 export interface AdminSpecialShipsScheduleConfig {
-  titanus: AdminSpecialShipEntitySchedule;
+  titanus: AdminTitanusShipScheduleConfig;
   pirates: AdminSpecialShipEntitySchedule;
   bless: AdminSpecialShipEntitySchedule;
   bless2: AdminBless2ShipScheduleConfig;
@@ -7604,6 +7693,7 @@ export interface AdminSpecialShipsScheduleConfig {
 export const DEFAULT_TITANUS_APPEARANCES_COUNT = 2;
 export const DEFAULT_TITANUS_INTERVAL_MINUTES = 5760; // 96 horas = 5,760 minutos
 export const DEFAULT_TITANUS_ACTIVE_DURATION_MINUTES = 20; // 20 minutos
+export const DEFAULT_TITANUS_AFTER_THIRD_APPEARANCE_HOURS = 5; // 5 horas tras la 3ra aparición
 
 export const DEFAULT_PIRATES_APPEARANCES_COUNT = 15; // 15 naves piratas
 export const DEFAULT_PIRATES_INTERVAL_MINUTES = 360; // 6 horas = 360 minutos
@@ -17499,22 +17589,86 @@ export function computeOptimizedSpaceBackgroundMetrics(params: {
 // SEGMENTO MENSAJE DEL ADMINISTRADOR (TIEMPO REAL Y PROGRAMADO POR FECHA/HORA)
 // ============================================================================
 
+export function getAdminBroadcastDismissKey(
+  msg: Pick<AdminBroadcastMessageItem, 'id' | 'isRecurring' | 'recurrenceCount'>
+): string {
+  if (msg.isRecurring) {
+    const cycleNum = Math.max(1, Math.floor(msg.recurrenceCount || 1));
+    return `${msg.id}#r${cycleNum}`;
+  }
+  return msg.id;
+}
+
 /**
- * Crea un Mensaje Informativo del Administrador para todos los usuarios.
+ * Devuelve el título y cuerpo del Mensaje del Administrador traducidos automáticamente
+ * al idioma configurado por el usuario ('es' o 'en').
+ */
+export function getLocalizedAdminBroadcastContent(
+  msg: Pick<
+    AdminBroadcastMessageItem,
+    'title' | 'body' | 'titleEs' | 'titleEn' | 'bodyEs' | 'bodyEn' | 'targetPlayerId'
+  >,
+  lang: 'es' | 'en'
+): { title: string; body: string } {
+  const isPrivate = Boolean(msg.targetPlayerId);
+  const rawBody = String(msg.body || '').trim();
+  const rawTitle = String(msg.title || '').trim();
+
+  if (lang === 'en') {
+    const resolvedTitle =
+      (typeof msg.titleEn === 'string' && msg.titleEn.trim()) ||
+      (rawTitle === ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE || isPrivate
+        ? ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE_EN
+        : rawTitle === ADMIN_BROADCAST_DEFAULT_TITLE || !rawTitle
+        ? ADMIN_BROADCAST_DEFAULT_TITLE_EN
+        : translateChatMessageText(rawTitle, 'en').translatedText || rawTitle);
+    const resolvedBody =
+      (typeof msg.bodyEn === 'string' && msg.bodyEn.trim()) ||
+      translateChatMessageText(rawBody, 'en').translatedText ||
+      rawBody;
+    return { title: resolvedTitle, body: resolvedBody };
+  }
+
+  const resolvedTitle =
+    (typeof msg.titleEs === 'string' && msg.titleEs.trim()) ||
+    (rawTitle === ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE_EN || isPrivate
+      ? ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE
+      : rawTitle === ADMIN_BROADCAST_DEFAULT_TITLE_EN || !rawTitle
+      ? ADMIN_BROADCAST_DEFAULT_TITLE
+      : translateChatMessageText(rawTitle, 'es').translatedText || rawTitle);
+  const resolvedBody =
+    (typeof msg.bodyEs === 'string' && msg.bodyEs.trim()) ||
+    translateChatMessageText(rawBody, 'es').translatedText ||
+    rawBody;
+  return { title: resolvedTitle, body: resolvedBody };
+}
+
+/**
+ * Crea un Mensaje Informativo o Privado del Administrador (único, programado o recurrente).
  * Si `scheduledFor` es null o menor/igual a `nowMs`, se envía en tiempo real (`status: 'sent'`, `sentAt: nowMs`).
- * Si `scheduledFor` es mayor que `nowMs`, queda programado (`status: 'pending'`, `sentAt: null`)
- * y se enviará automáticamente cuando llegue la fecha y hora configurada.
+ * Si `scheduledFor` es mayor que `nowMs`, queda programado (`status: 'pending'`, `sentAt: null`).
+ * Si `isRecurring` es true, repite cada `recurrenceIntervalMinutes` hasta `recurrenceEndsAt`
+ * (por tiempo determinado) o de forma indefinida cuando `recurrenceHasEndTime` es false.
  */
 export function createAdminBroadcastMessageItem(params: {
   id?: string;
   body: string;
   title?: string | null;
+  titleEs?: string | null;
+  titleEn?: string | null;
+  bodyEs?: string | null;
+  bodyEn?: string | null;
+  sourceLang?: 'es' | 'en' | 'other' | null;
   scheduledFor?: number | null;
   nowMs?: number;
   targetPlayerId?: string | null;
   targetUsername?: string | null;
   targetBaseId?: string | null;
   targetBaseName?: string | null;
+  isRecurring?: boolean;
+  recurrenceIntervalMinutes?: number | null;
+  recurrenceHasEndTime?: boolean;
+  recurrenceEndsAt?: number | null;
 }): AdminBroadcastMessageItem {
   const nowMs =
     typeof params.nowMs === 'number' && Number.isFinite(params.nowMs) && params.nowMs > 0
@@ -17550,6 +17704,31 @@ export function createAdminBroadcastMessageItem(params: {
     : ADMIN_BROADCAST_DEFAULT_TITLE;
   const cleanTitle = rawTitle.length > 0 ? rawTitle.slice(0, 160) : defaultTitle;
 
+  const cleanTitleEs =
+    typeof params.titleEs === 'string' && params.titleEs.trim().length > 0
+      ? params.titleEs.trim().slice(0, 160)
+      : cleanTargetPlayerId
+      ? ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE
+      : ADMIN_BROADCAST_DEFAULT_TITLE;
+  const cleanTitleEn =
+    typeof params.titleEn === 'string' && params.titleEn.trim().length > 0
+      ? params.titleEn.trim().slice(0, 160)
+      : cleanTargetPlayerId
+      ? ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE_EN
+      : ADMIN_BROADCAST_DEFAULT_TITLE_EN;
+  const cleanBodyEs =
+    typeof params.bodyEs === 'string' && params.bodyEs.trim().length > 0
+      ? params.bodyEs.trim().slice(0, 2500)
+      : null;
+  const cleanBodyEn =
+    typeof params.bodyEn === 'string' && params.bodyEn.trim().length > 0
+      ? params.bodyEn.trim().slice(0, 2500)
+      : null;
+  const cleanSourceLang =
+    params.sourceLang === 'es' || params.sourceLang === 'en' || params.sourceLang === 'other'
+      ? params.sourceLang
+      : null;
+
   const parsedScheduled =
     typeof params.scheduledFor === 'number' &&
     Number.isFinite(params.scheduledFor) &&
@@ -17563,10 +17742,45 @@ export function createAdminBroadcastMessageItem(params: {
       ? params.id.trim()
       : `admin-msg-${nowMs}-${Math.random().toString(36).slice(2, 8)}`;
 
+  const isRecurring = Boolean(params.isRecurring);
+  const rawIntervalMin = Number(params.recurrenceIntervalMinutes);
+  const recurrenceIntervalMinutes = isRecurring
+    ? Number.isFinite(rawIntervalMin) && rawIntervalMin >= 1
+      ? Math.max(1, Math.min(43200, Math.floor(rawIntervalMin)))
+      : 60
+    : null;
+  const recurrenceHasEndTime = isRecurring ? Boolean(params.recurrenceHasEndTime) : false;
+  const parsedEndsAt =
+    isRecurring &&
+    recurrenceHasEndTime &&
+    typeof params.recurrenceEndsAt === 'number' &&
+    Number.isFinite(params.recurrenceEndsAt) &&
+    params.recurrenceEndsAt > 0
+      ? Math.floor(params.recurrenceEndsAt)
+      : null;
+  const recurrenceIntervalMs = recurrenceIntervalMinutes ? recurrenceIntervalMinutes * 60 * 1000 : 0;
+  let nextRecurrenceAt: number | null = null;
+  if (isRecurring && recurrenceIntervalMs > 0) {
+    if (isFutureScheduled && parsedScheduled !== null) {
+      nextRecurrenceAt = parsedScheduled;
+    } else {
+      const candidateNext = nowMs + recurrenceIntervalMs;
+      nextRecurrenceAt =
+        !recurrenceHasEndTime || parsedEndsAt === null || candidateNext <= parsedEndsAt
+          ? candidateNext
+          : null;
+    }
+  }
+
   return {
     id,
     title: cleanTitle,
     body: cleanBody,
+    titleEs: cleanTitleEs,
+    titleEn: cleanTitleEn,
+    ...(cleanBodyEs ? { bodyEs: cleanBodyEs } : {}),
+    ...(cleanBodyEn ? { bodyEn: cleanBodyEn } : {}),
+    ...(cleanSourceLang ? { sourceLang: cleanSourceLang } : {}),
     createdAt: nowMs,
     scheduledFor: parsedScheduled,
     sentAt: isFutureScheduled ? null : nowMs,
@@ -17579,13 +17793,25 @@ export function createAdminBroadcastMessageItem(params: {
           targetBaseName: cleanTargetBaseName,
         }
       : {}),
+    ...(isRecurring
+      ? {
+          isRecurring: true,
+          recurrenceIntervalMinutes,
+          recurrenceHasEndTime,
+          recurrenceEndsAt: parsedEndsAt,
+          recurrenceCount: isFutureScheduled ? 0 : 1,
+          nextRecurrenceAt,
+        }
+      : {}),
   };
 }
 
 /**
- * Normaliza la lista de mensajes informativos del Administrador.
+ * Normaliza la lista de mensajes informativos/privados del Administrador.
  * Si algún mensaje programado (`status === 'pending'`) ya alcanzó su fecha y hora (`scheduledFor <= nowMs`),
- * pasa automáticamente a `status: 'sent'` con `sentAt: scheduledFor` para que aparezca a sus destinatarios.
+ * pasa automáticamente a `status: 'sent'`.
+ * Si un mensaje recurrente ya alcanzó su `nextRecurrenceAt`, avanza su `recurrenceCount`, actualiza `sentAt`
+ * y programa su próxima repetición (respetando `recurrenceEndsAt` si tiene tiempo determinado, o indefinidamente si no).
  */
 export function normalizeAdminBroadcastMessages(
   raw?: ReadonlyArray<Partial<AdminBroadcastMessageItem>> | null,
@@ -17640,6 +17866,31 @@ export function normalizeAdminBroadcastMessages(
       : ADMIN_BROADCAST_DEFAULT_TITLE;
     const title = rawTitle.length > 0 ? rawTitle.slice(0, 160) : defaultTitle;
 
+    const titleEs =
+      typeof item.titleEs === 'string' && item.titleEs.trim().length > 0
+        ? item.titleEs.trim().slice(0, 160)
+        : targetPlayerId
+        ? ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE
+        : ADMIN_BROADCAST_DEFAULT_TITLE;
+    const titleEn =
+      typeof item.titleEn === 'string' && item.titleEn.trim().length > 0
+        ? item.titleEn.trim().slice(0, 160)
+        : targetPlayerId
+        ? ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE_EN
+        : ADMIN_BROADCAST_DEFAULT_TITLE_EN;
+    const bodyEs =
+      typeof item.bodyEs === 'string' && item.bodyEs.trim().length > 0
+        ? item.bodyEs.trim().slice(0, 2500)
+        : null;
+    const bodyEn =
+      typeof item.bodyEn === 'string' && item.bodyEn.trim().length > 0
+        ? item.bodyEn.trim().slice(0, 2500)
+        : null;
+    const sourceLang =
+      item.sourceLang === 'es' || item.sourceLang === 'en' || item.sourceLang === 'other'
+        ? item.sourceLang
+        : null;
+
     const createdAt =
       typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) && item.createdAt > 0
         ? Math.floor(item.createdAt)
@@ -17658,7 +17909,7 @@ export function normalizeAdminBroadcastMessages(
       scheduledFor === null ||
       scheduledFor <= nowMs;
 
-    const sentAt = wasSent
+    let sentAt = wasSent
       ? typeof item.sentAt === 'number' && Number.isFinite(item.sentAt) && item.sentAt > 0
         ? Math.floor(item.sentAt)
         : scheduledFor !== null && scheduledFor <= nowMs
@@ -17666,10 +17917,97 @@ export function normalizeAdminBroadcastMessages(
         : createdAt
       : null;
 
+    const isRecurring = Boolean(item.isRecurring);
+    const rawIntervalMin = Number(item.recurrenceIntervalMinutes);
+    const recurrenceIntervalMinutes = isRecurring
+      ? Number.isFinite(rawIntervalMin) && rawIntervalMin >= 1
+        ? Math.max(1, Math.min(43200, Math.floor(rawIntervalMin)))
+        : 60
+      : null;
+    const recurrenceHasEndTime = isRecurring ? Boolean(item.recurrenceHasEndTime) : false;
+    const recurrenceEndsAt =
+      isRecurring &&
+      recurrenceHasEndTime &&
+      typeof item.recurrenceEndsAt === 'number' &&
+      Number.isFinite(item.recurrenceEndsAt) &&
+      item.recurrenceEndsAt > 0
+        ? Math.floor(item.recurrenceEndsAt)
+        : null;
+
+    let recurrenceCount = isRecurring
+      ? typeof item.recurrenceCount === 'number' && Number.isFinite(item.recurrenceCount)
+        ? Math.max(wasSent ? 1 : 0, Math.floor(item.recurrenceCount))
+        : wasSent
+        ? 1
+        : 0
+      : undefined;
+
+    let nextRecurrenceAt: number | null | undefined = undefined;
+    if (isRecurring && recurrenceIntervalMinutes) {
+      const intervalMs = recurrenceIntervalMinutes * 60 * 1000;
+      const rawNext =
+        typeof item.nextRecurrenceAt === 'number' &&
+        Number.isFinite(item.nextRecurrenceAt) &&
+        item.nextRecurrenceAt > 0
+          ? Math.floor(item.nextRecurrenceAt)
+          : null;
+
+      if (!wasSent) {
+        nextRecurrenceAt = scheduledFor;
+      } else if (item.status === 'pending' && scheduledFor !== null && scheduledFor <= nowMs) {
+        // Just transitioned from pending -> sent on its first occurrence
+        recurrenceCount = Math.max(1, recurrenceCount || 1);
+        const candidate = scheduledFor + intervalMs;
+        if (recurrenceHasEndTime && recurrenceEndsAt !== null && candidate > recurrenceEndsAt) {
+          nextRecurrenceAt = null;
+        } else {
+          nextRecurrenceAt = candidate;
+        }
+      } else if (rawNext !== null) {
+        if (nowMs >= rawNext) {
+          if (recurrenceHasEndTime && recurrenceEndsAt !== null && rawNext > recurrenceEndsAt) {
+            nextRecurrenceAt = null;
+          } else {
+            // Advance recurrence up to the latest occurrence <= nowMs (and <= recurrenceEndsAt if bounded)
+            const effectiveLimit =
+              recurrenceHasEndTime && recurrenceEndsAt !== null
+                ? Math.min(nowMs, recurrenceEndsAt)
+                : nowMs;
+            if (rawNext <= effectiveLimit) {
+              const steps = Math.floor((effectiveLimit - rawNext) / intervalMs) + 1;
+              const lastFiredAt = rawNext + (steps - 1) * intervalMs;
+              recurrenceCount = Math.max(1, (recurrenceCount || 1) + steps);
+              sentAt = lastFiredAt;
+              const upcoming = lastFiredAt + intervalMs;
+              nextRecurrenceAt =
+                recurrenceHasEndTime && recurrenceEndsAt !== null && upcoming > recurrenceEndsAt
+                  ? null
+                  : upcoming;
+            } else {
+              nextRecurrenceAt = null;
+            }
+          }
+        } else {
+          nextRecurrenceAt =
+            recurrenceHasEndTime && recurrenceEndsAt !== null && rawNext > recurrenceEndsAt
+              ? null
+              : rawNext;
+        }
+      } else {
+        // Already exhausted or explicit null
+        nextRecurrenceAt = null;
+      }
+    }
+
     normalized.push({
       id,
       title,
       body,
+      titleEs,
+      titleEn,
+      ...(bodyEs ? { bodyEs } : {}),
+      ...(bodyEn ? { bodyEn } : {}),
+      ...(sourceLang ? { sourceLang } : {}),
       createdAt,
       scheduledFor,
       sentAt,
@@ -17680,6 +18018,16 @@ export function normalizeAdminBroadcastMessages(
             targetUsername,
             targetBaseId,
             targetBaseName,
+          }
+        : {}),
+      ...(isRecurring
+        ? {
+            isRecurring: true,
+            recurrenceIntervalMinutes,
+            recurrenceHasEndTime,
+            recurrenceEndsAt,
+            recurrenceCount: recurrenceCount ?? 1,
+            nextRecurrenceAt: nextRecurrenceAt ?? null,
           }
         : {}),
     });
@@ -17698,8 +18046,8 @@ export function normalizeAdminBroadcastMessages(
 }
 
 /**
- * Procesa los mensajes programados del Admin en cada tick para detectar cuáles acaban de alcanzar
- * su fecha y hora configurada (`status === 'pending'` y `scheduledFor <= nowMs`) y enviarlos automáticamente.
+ * Procesa los mensajes programados y recurrentes del Admin en cada tick para detectar cuáles
+ * acaban de alcanzar su fecha/hora programada o su siguiente intervalo de recurrencia.
  */
 export function processDueAdminBroadcastMessages(
   messages: ReadonlyArray<Partial<AdminBroadcastMessageItem>> | null | undefined,
@@ -17720,14 +18068,23 @@ export function processDueAdminBroadcastMessages(
   const newlySentIds = new Set<string>();
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
-    if (
-      m &&
+    if (!m || typeof m.id !== 'string') continue;
+    const isDuePending =
       m.status === 'pending' &&
       typeof m.scheduledFor === 'number' &&
       Number.isFinite(m.scheduledFor) &&
-      nowMs >= m.scheduledFor &&
-      typeof m.id === 'string'
-    ) {
+      nowMs >= m.scheduledFor;
+    const isDueRecurrence =
+      Boolean(m.isRecurring) &&
+      m.status === 'sent' &&
+      typeof m.nextRecurrenceAt === 'number' &&
+      Number.isFinite(m.nextRecurrenceAt) &&
+      nowMs >= m.nextRecurrenceAt &&
+      (!m.recurrenceHasEndTime ||
+        typeof m.recurrenceEndsAt !== 'number' ||
+        m.nextRecurrenceAt <= m.recurrenceEndsAt);
+
+    if (isDuePending || isDueRecurrence) {
       newlySentIds.add(m.id);
     }
   }
@@ -17767,7 +18124,8 @@ export function filterAdminBroadcastMessagesForViewer(
 /**
  * Devuelve los Mensajes del Administrador ya enviados (`status === 'sent'`)
  * que corresponden al jugador actual (globales + privados dirigidos únicamente a `viewerPlayerId`)
- * y que aún no ha cerrado en su ventana dentro del juego, ordenados del más reciente al más antiguo.
+ * y que aún no ha cerrado en su ventana dentro del juego (incluyendo cada nueva ocurrencia de
+ * mensajes recurrentes), ordenados del más reciente al más antiguo.
  */
 export function getPendingUnreadAdminBroadcastsForUser(
   messages: ReadonlyArray<Partial<AdminBroadcastMessageItem>> | null | undefined,
@@ -17783,7 +18141,14 @@ export function getPendingUnreadAdminBroadcastsForUser(
       ? new Set(dismissedIds)
       : new Set<string>();
 
-  return visible.filter((m) => m.status === 'sent' && !dismissedSet.has(m.id));
+  return visible.filter((m) => {
+    if (m.status !== 'sent') return false;
+    const dismissKey = getAdminBroadcastDismissKey(m);
+    if (m.isRecurring) {
+      return !dismissedSet.has(dismissKey);
+    }
+    return !dismissedSet.has(m.id) && !dismissedSet.has(dismissKey);
+  });
 }
 
 // ============================================================================
@@ -17796,6 +18161,7 @@ export function createDefaultAdminSpecialShipsScheduleConfig(): AdminSpecialShip
       appearancesCount: DEFAULT_TITANUS_APPEARANCES_COUNT,
       intervalMinutes: DEFAULT_TITANUS_INTERVAL_MINUTES,
       activeDurationMinutes: DEFAULT_TITANUS_ACTIVE_DURATION_MINUTES,
+      afterThirdAppearanceCooldownHours: DEFAULT_TITANUS_AFTER_THIRD_APPEARANCE_HOURS,
     },
     pirates: {
       appearancesCount: DEFAULT_PIRATES_APPEARANCES_COUNT,
@@ -17850,6 +18216,23 @@ function normalizeSingleSpecialShipSchedule(
   };
 }
 
+function normalizeTitanusSpecialShipSchedule(
+  raw: Partial<AdminTitanusShipScheduleConfig> | null | undefined,
+  fallback: AdminTitanusShipScheduleConfig,
+  maxAppearances: number = 100
+): AdminTitanusShipScheduleConfig {
+  const base = normalizeSingleSpecialShipSchedule(raw, fallback, maxAppearances);
+  const parsedAfterThirdHours = Number(raw?.afterThirdAppearanceCooldownHours);
+  const afterThirdAppearanceCooldownHours =
+    Number.isFinite(parsedAfterThirdHours) && parsedAfterThirdHours > 0
+      ? Number(Math.max(0.1, Math.min(720, parsedAfterThirdHours)).toFixed(2))
+      : fallback.afterThirdAppearanceCooldownHours ?? DEFAULT_TITANUS_AFTER_THIRD_APPEARANCE_HOURS;
+  return {
+    ...base,
+    afterThirdAppearanceCooldownHours,
+  };
+}
+
 function normalizeBless2RewardArray(
   rawList: unknown,
   fallbackList: readonly number[]
@@ -17886,7 +18269,8 @@ function normalizeBless2SpecialShipSchedule(
 /**
  * Normaliza la configuración editable en el Admin para las veces que deben aparecer
  * Titanus, las Naves Piratas, la Nave Bless y la Nave Bless 2, así como cada qué tiempo
- * aparecen, qué tiempo de duración tienen y las cantidades que Bless 2 reparte.
+ * aparecen, qué tiempo de duración tienen, el regreso de Titanus tras la 3ra aparición
+ * y las cantidades que Bless 2 reparte.
  */
 export function normalizeAdminSpecialShipsScheduleConfig(
   raw?: Partial<AdminSpecialShipsScheduleConfig> | null
@@ -17896,7 +18280,7 @@ export function normalizeAdminSpecialShipsScheduleConfig(
     return defaults;
   }
   return {
-    titanus: normalizeSingleSpecialShipSchedule(raw.titanus, defaults.titanus, 100),
+    titanus: normalizeTitanusSpecialShipSchedule(raw.titanus, defaults.titanus, 100),
     pirates: normalizeSingleSpecialShipSchedule(raw.pirates, defaults.pirates, 100),
     bless: normalizeSingleSpecialShipSchedule(raw.bless, defaults.bless, 50),
     bless2: normalizeBless2SpecialShipSchedule(raw.bless2, defaults.bless2, 50),
@@ -17971,6 +18355,13 @@ export function getEffectiveTitanusIntervalMs(): number {
 
 export function getEffectiveTitanusActiveDurationMs(): number {
   return Math.max(60_000, globalAdminSpecialShipsSchedule.titanus.activeDurationMinutes * 60 * 1000);
+}
+
+export function getEffectiveTitanusAfterThirdAppearanceCooldownMs(): number {
+  const hours =
+    globalAdminSpecialShipsSchedule.titanus.afterThirdAppearanceCooldownHours ??
+    DEFAULT_TITANUS_AFTER_THIRD_APPEARANCE_HOURS;
+  return Math.max(60_000, Math.round(hours * 60 * 60 * 1000));
 }
 
 export function getEffectivePirateMaxCount(): number {

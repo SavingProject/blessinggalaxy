@@ -108,6 +108,8 @@ import {
   ADMIN_BROADCAST_DEFAULT_TITLE,
   ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE,
   AdminBroadcastMessageItem,
+  getAdminBroadcastDismissKey,
+  getLocalizedAdminBroadcastContent,
   getPendingUnreadAdminBroadcastsForUser,
   normalizeAdminBroadcastMessages,
   processDueAdminBroadcastMessages,
@@ -134,6 +136,7 @@ import {
 import { getSharedWebsocket3Coordinator } from './game/websocket3Workers';
 import {
   createInitialGalaxyWorld,
+  GalaxyMessage,
   GalaxyWorldState,
   PlayerAccount,
   ShipInstance,
@@ -270,19 +273,46 @@ export default function App() {
     text: string;
   } | null>(null);
   const [lang, setLang] = useState<GameLanguage>(DEFAULT_GAME_LANGUAGE); // Por defecto Inglés ('en')
+  const [adminLang, setAdminLang] = useState<GameLanguage>(() => {
+    try {
+      const saved = localStorage.getItem('bless_galaxy_admin_lang_v1');
+      if (saved === 'en' || saved === 'es') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'es';
+  });
+  const handleChangeAdminLang = useCallback((nextLang: GameLanguage) => {
+    const clean: GameLanguage = nextLang === 'en' ? 'en' : 'es';
+    setAdminLang(clean);
+    try {
+      localStorage.setItem('bless_galaxy_admin_lang_v1', clean);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [adminObservingZoneId, setAdminObservingZoneId] = useState<number | null>(null);
+  const [focusedInboxMessageId, setFocusedInboxMessageId] = useState<string | null>(null);
+  const [incomingDirectMessagePopups, setIncomingDirectMessagePopups] = useState<GalaxyMessage[]>([]);
+  const knownDirectMessageIdsRef = useRef<Set<string>>(new Set());
+  const directMsgTrackingPlayerIdRef = useRef<string | null>(null);
   const t = GAME_TRANSLATIONS[lang];
-  setCurrentGameLanguage(lang);
+  const isAdminPath =
+    typeof window !== 'undefined' &&
+    /^\/admin\/?$/i.test(window.location.pathname || '');
+  const effectiveDocumentLang: GameLanguage =
+    isAdminPath && adminObservingZoneId === null ? adminLang : lang;
+  setCurrentGameLanguage(effectiveDocumentLang);
 
   useEffect(() => {
-    setCurrentGameLanguage(lang);
+    setCurrentGameLanguage(effectiveDocumentLang);
     if (typeof document === 'undefined' || !document.body) return;
     let isSyncing = false;
     const runSync = () => {
       if (isSyncing) return;
       isSyncing = true;
       try {
-        syncElementLanguageTree(document.body, lang);
+        syncElementLanguageTree(document.body, effectiveDocumentLang);
       } finally {
         isSyncing = false;
       }
@@ -299,7 +329,7 @@ export default function App() {
       attributeFilter: ['title', 'placeholder', 'aria-label'],
     });
     return () => observer.disconnect();
-  }, [lang]);
+  }, [effectiveDocumentLang]);
 
   const handleSetAudioVolume = useCallback((nextPercent: number) => {
     const clampedPct = Math.max(0, Math.min(150, Math.round(nextPercent)));
@@ -4011,6 +4041,64 @@ export default function App() {
     }
   }, [activeUrgentWarAlerts, gameState]);
 
+  // Alerta emergente a la derecha cuando otro usuario envía un mensaje por Mensajería
+  useEffect(() => {
+    if (gameState !== 'playing' || !currentPlayerId) {
+      directMsgTrackingPlayerIdRef.current = null;
+      knownDirectMessageIdsRef.current.clear();
+      setIncomingDirectMessagePopups([]);
+      return;
+    }
+
+    const directMsgsForMe = (world.messages || []).filter((m) => {
+      if (!m || m.recipientId !== currentPlayerId) return false;
+      if (!m.senderId || m.senderId === currentPlayerId) return false;
+      if (m.isPlayerDirectMessage) return true;
+      return (
+        m.category === 'system' &&
+        !m.urgent &&
+        !m.senderId.startsWith('faction-') &&
+        m.senderId !== 'system' &&
+        m.senderId !== 'system-admin' &&
+        Boolean(world.players[m.senderId])
+      );
+    });
+
+    // Primera carga del jugador actual: registrar mensajes previos sin disparar popups antiguos
+    if (directMsgTrackingPlayerIdRef.current !== currentPlayerId) {
+      directMsgTrackingPlayerIdRef.current = currentPlayerId;
+      knownDirectMessageIdsRef.current = new Set(directMsgsForMe.map((m) => m.id));
+      setIncomingDirectMessagePopups([]);
+      return;
+    }
+
+    const newlyArrived: GalaxyMessage[] = [];
+    for (const msg of directMsgsForMe) {
+      if (!knownDirectMessageIdsRef.current.has(msg.id)) {
+        knownDirectMessageIdsRef.current.add(msg.id);
+        if (!msg.read) {
+          newlyArrived.push(msg);
+        }
+      }
+    }
+
+    if (newlyArrived.length > 0) {
+      soundEngine.playUpgradeChime();
+      setIncomingDirectMessagePopups((prev) => {
+        const existingIds = new Set(prev.map((p) => p.id));
+        const merged = [...newlyArrived.filter((m) => !existingIds.has(m.id)), ...prev];
+        return merged.slice(0, 4);
+      });
+    } else {
+      // Quitar de la lista emergente mensajes que ya fueron borrados o marcados como leídos
+      const unreadIds = new Set(directMsgsForMe.filter((m) => !m.read).map((m) => m.id));
+      setIncomingDirectMessagePopups((prev) => {
+        const next = prev.filter((p) => unreadIds.has(p.id));
+        return next.length === prev.length ? prev : next;
+      });
+    }
+  }, [world.messages, world.players, currentPlayerId, gameState]);
+
   const handleOpenBlessShipExchange = useCallback(
     (ship: ShipInstance) => {
       if (ship.blessPhase !== 'stopped') {
@@ -4186,10 +4274,6 @@ export default function App() {
       ).length
     : 0;
 
-  const isAdminPath =
-    typeof window !== 'undefined' &&
-    /^\/admin\/?$/i.test(window.location.pathname || '');
-
   // Reloj en vivo mientras el Conteo Regresivo de Acceso, Salida de Batalla o Retiro Automático (2h) está activo
   useEffect(() => {
     const hasAccessCountdown = Boolean(
@@ -4238,11 +4322,22 @@ export default function App() {
     myActiveBattleRoom?.pendingWithdrawRequest?.requestedAt,
   ]);
 
-  // Reloj de verificación de Mensajes Informativos del Administrador programados por fecha y hora:
-  // cuando llega el tiempo definido de cualquier mensaje programado, pasa a estado 'sent' y aparece inmediatamente en la ventana dentro del juego.
+  // Reloj de verificación de Mensajes Informativos/Privados del Administrador programados o recurrentes:
+  // cuando llega el tiempo definido o la próxima repetición, pasa a estado 'sent' y aparece inmediatamente en la ventana dentro del juego.
   useEffect(() => {
     const list = world.adminBroadcastMessages;
-    if (!Array.isArray(list) || !list.some((m) => m.status === 'pending')) return;
+    if (
+      !Array.isArray(list) ||
+      !list.some(
+        (m) =>
+          m.status === 'pending' ||
+          (Boolean(m.isRecurring) &&
+            typeof m.nextRecurrenceAt === 'number' &&
+            Number.isFinite(m.nextRecurrenceAt))
+      )
+    ) {
+      return;
+    }
     const timer = window.setInterval(() => {
       const now = Date.now();
       const curList = worldRef.current?.adminBroadcastMessages || list;
@@ -4266,6 +4361,8 @@ export default function App() {
   if (isAdminPath && adminObservingZoneId === null) {
     return (
       <AdminDashboardPage
+        adminLang={adminLang}
+        onChangeAdminLang={handleChangeAdminLang}
         onEnterZoneObserver={(zoneId) => {
           void enterAdminZoneObserver(zoneId);
         }}
@@ -8331,11 +8428,92 @@ export default function App() {
         </>
       )}
 
+      {/* Ventanita de alerta en la parte derecha cuando otro usuario envía un mensaje por Mensajería */}
+      {gameState === 'playing' && currentPlayer && incomingDirectMessagePopups.length > 0 && (
+        <div
+          data-testid="direct-message-alert-stack"
+          className="fixed right-4 top-24 z-[75] flex flex-col gap-2.5 w-80 max-w-[calc(100vw-2rem)] pointer-events-none"
+        >
+          {incomingDirectMessagePopups.map((msg) => (
+            <div
+              key={msg.id}
+              data-testid={`direct-message-alert-card-${msg.id}`}
+              className="pointer-events-auto rounded-2xl border-2 border-sky-400/80 bg-gradient-to-br from-slate-900/98 via-[#0e1b36]/98 to-slate-950/98 shadow-[0_10px_34px_rgba(14,165,233,0.4)] backdrop-blur-md p-3.5 text-slate-100 animate-in fade-in slide-in-from-right-4 duration-200"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="h-2.5 w-2.5 rounded-full bg-sky-400 shadow-[0_0_10px_#38bdf8] animate-pulse shrink-0" />
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-sky-300 truncate">
+                    {lang === 'en' ? 'New Message Received' : 'Nuevo Mensaje Recibido'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  data-testid={`direct-message-alert-close-btn-${msg.id}`}
+                  aria-label={lang === 'en' ? 'Close message alert' : 'Cerrar alerta de mensaje'}
+                  title={lang === 'en' ? 'Close' : 'Cerrar'}
+                  onClick={() =>
+                    setIncomingDirectMessagePopups((prev) => prev.filter((p) => p.id !== msg.id))
+                  }
+                  className="rounded-lg border border-slate-700/80 bg-slate-800/80 hover:bg-slate-700 px-1.5 py-0.5 text-[11px] font-extrabold text-slate-300 hover:text-white transition cursor-pointer shrink-0"
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="mt-2 space-y-1">
+                <p className="text-xs text-slate-200 leading-snug">
+                  {lang === 'en' ? 'Message sent by' : 'Mensaje enviado por'}{' '}
+                  <strong data-no-translate="true" className="text-white font-extrabold">
+                    {msg.senderName}
+                  </strong>
+                </p>
+                {msg.subject && (
+                  <p className="text-[11px] font-semibold text-sky-200/90 truncate">
+                    {msg.subject}
+                  </p>
+                )}
+              </div>
+
+              <div className="mt-3 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  data-testid={`direct-message-alert-dismiss-btn-${msg.id}`}
+                  onClick={() =>
+                    setIncomingDirectMessagePopups((prev) => prev.filter((p) => p.id !== msg.id))
+                  }
+                  className="rounded-lg border border-slate-700 bg-slate-800/80 hover:bg-slate-700 px-2.5 py-1.5 text-[11px] font-bold text-slate-300 transition cursor-pointer"
+                >
+                  {lang === 'en' ? 'Close' : 'Cerrar'}
+                </button>
+                <button
+                  type="button"
+                  data-testid={`direct-message-alert-view-btn-${msg.id}`}
+                  onClick={() => {
+                    setIncomingDirectMessagePopups((prev) => prev.filter((p) => p.id !== msg.id));
+                    setFocusedInboxMessageId(msg.id);
+                    setActiveDockTab('messages');
+                    if (!msg.read || !msg.alertDismissed) {
+                      void sendAction('mark_message_read', { messageId: msg.id });
+                    }
+                  }}
+                  className="rounded-lg border border-sky-300/80 bg-gradient-to-r from-sky-400 to-cyan-400 hover:from-sky-300 hover:to-cyan-300 px-3.5 py-1.5 text-[11px] font-black uppercase tracking-wide text-slate-950 shadow-md transition cursor-pointer"
+                >
+                  {lang === 'en' ? 'View' : 'Ver'}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Tactical Command Drawer Modal */}
       {gameState === 'playing' && currentPlayer && (
         <CommandDrawerModal
           activeTab={activeDockTab}
           onClose={() => setActiveDockTab(null)}
+          initialSelectedMessageId={focusedInboxMessageId}
+          onClearInitialSelectedMessageId={() => setFocusedInboxMessageId(null)}
           world={world}
           currentPlayer={currentPlayer}
           activeZoneId={activeZoneId}
@@ -8834,6 +9012,8 @@ export default function App() {
         const activeBroadcast = unreadBroadcasts[0] || null;
         if (!activeBroadcast) return null;
         const isPrivateAdminMsg = Boolean(activeBroadcast.targetPlayerId);
+        const localizedBroadcast = getLocalizedAdminBroadcastContent(activeBroadcast, lang);
+        const broadcastDismissKey = getAdminBroadcastDismissKey(activeBroadcast);
         const displayTimestamp =
           activeBroadcast.sentAt || activeBroadcast.scheduledFor || activeBroadcast.createdAt;
         const formattedDateTime = new Date(displayTimestamp).toLocaleString(
@@ -8914,15 +9094,10 @@ export default function App() {
                     <h2
                       id="admin-informative-message-title"
                       data-testid="admin-informative-message-title"
+                      data-no-translate="true"
                       className="text-base sm:text-lg font-black tracking-wide text-white"
                     >
-                      {isPrivateAdminMsg
-                        ? lang === 'en'
-                          ? 'Private Message from Administrator'
-                          : ADMIN_PRIVATE_MESSAGE_DEFAULT_TITLE
-                        : lang === 'en'
-                        ? 'Informative Message from Administrator'
-                        : ADMIN_BROADCAST_DEFAULT_TITLE}
+                      {localizedBroadcast.title}
                     </h2>
                   </div>
                 </div>
@@ -8941,7 +9116,7 @@ export default function App() {
                 )}
               </div>
 
-              {/* Cuerpo del Mensaje estructurado de manera profesional, entendible y leíble */}
+              {/* Cuerpo del Mensaje traducido automáticamente al idioma del jugador */}
               <div className="p-5 sm:p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 border-b border-slate-800/80 pb-2.5">
                   <span className="font-semibold text-slate-300">
@@ -8960,21 +9135,26 @@ export default function App() {
 
                 <div
                   data-testid="admin-informative-message-body"
+                  data-no-translate="true"
                   className="rounded-xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 text-sm sm:text-base text-slate-100 leading-relaxed whitespace-pre-wrap break-words max-h-[55vh] overflow-y-auto shadow-inner font-medium"
                 >
-                  {activeBroadcast.body}
+                  {localizedBroadcast.body}
                 </div>
 
                 <div className="flex items-center justify-end gap-3 pt-2">
                   <button
                     type="button"
                     data-testid="admin-informative-message-close-btn"
-                    onClick={() => handleDismissAdminBroadcastMessage(activeBroadcast.id)}
+                    onClick={() => handleDismissAdminBroadcastMessage(broadcastDismissKey)}
                     className="inline-flex items-center justify-center gap-2 rounded-xl border border-sky-300/80 bg-gradient-to-r from-sky-500 to-cyan-500 hover:from-sky-400 hover:to-cyan-400 px-5 py-2.5 text-xs sm:text-sm font-extrabold text-slate-950 shadow-lg transition cursor-pointer"
                   >
                     <span>
                       {unreadBroadcasts.length > 1
-                        ? 'Entendido · Ver Siguiente Mensaje'
+                        ? lang === 'en'
+                          ? 'Got it · View Next Message'
+                          : 'Entendido · Ver Siguiente Mensaje'
+                        : lang === 'en'
+                        ? 'Got it · Close Message'
                         : 'Entendido · Cerrar Mensaje'}
                     </span>
                   </button>
